@@ -6640,6 +6640,7 @@ export function SessionView({
           selections,
         )
       ) {
+        stoppedPromptRef.current = { generation: streamGenerationRef.current, text: baseText };
         clearComposer();
         // The user's first turn just left the composer (issue
         // #364 + #381 P2). The server clears `unstarted` on the
@@ -6730,11 +6731,24 @@ export function SessionView({
     }
   };
 
+  const stoppedPromptRef = useRef<{ generation: number; text: string } | null>(null);
+
   const handleStop = async () => {
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     try {
+      const prompt = stoppedPromptRef.current;
       await stopSession(projectId, targetSessionId, worktreeId);
+      if (
+        prompt &&
+        prompt.generation === streamGenerationRef.current &&
+        sendContextRef.current?.sessionId === targetSessionId &&
+        currentViewRef.current.sessionId === targetSessionId &&
+        stoppedPromptRef.current === prompt
+      ) {
+        setMessage((draft) => draft || prompt.text);
+        stoppedPromptRef.current = null;
+      }
     } catch (err) {
       setStreamItems((prev) => [
         ...prev,
