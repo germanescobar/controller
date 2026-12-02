@@ -145,6 +145,7 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
+import { getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3821,6 +3822,7 @@ export function SessionView({
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
+  const stoppedPromptRef = useRef<StoppedPrompt | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -4176,6 +4178,11 @@ export function SessionView({
       target.sessionId === context.sessionId
     );
   };
+  const composerHasDraftRef = useRef(false);
+  composerHasDraftRef.current = Boolean(
+    message || composerAttachments.length || activeSkills.length ||
+    activeMentions.length || activeSelections.length
+  );
   const selectedProviderIsAvailable = agentProviders.some(
     (provider) => provider.id === selectedProvider
   );
@@ -6731,7 +6738,7 @@ export function SessionView({
     }
   };
 
-  const stoppedPromptRef = useRef<{ generation: number; text: string } | null>(null);
+
 
   const handleStop = async () => {
     const targetSessionId = activeStreamSessionId ?? sessionId;
@@ -6739,15 +6746,16 @@ export function SessionView({
     try {
       const prompt = stoppedPromptRef.current;
       await stopSession(projectId, targetSessionId, worktreeId);
-      if (
-        prompt &&
-        prompt.generation === streamGenerationRef.current &&
-        sendContextRef.current?.sessionId === targetSessionId &&
-        currentViewRef.current.sessionId === targetSessionId &&
-        stoppedPromptRef.current === prompt
-      ) {
-        setMessage((draft) => draft || prompt.text);
+      const restoredText = getStoppedPromptText(
+        prompt,
+        streamGenerationRef.current,
+        targetMatchesStreamContext(sendContextRef.current, { projectId, worktreeId, sessionId: targetSessionId }) &&
+          viewMatchesStreamContext(sendContextRef.current),
+        composerHasDraftRef.current,
+      );
+      if (stoppedPromptRef.current === prompt) {
         stoppedPromptRef.current = null;
+        if (restoredText !== null) setMessage((draft) => draft || restoredText);
       }
     } catch (err) {
       setStreamItems((prev) => [
