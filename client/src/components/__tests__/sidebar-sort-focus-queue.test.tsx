@@ -39,18 +39,17 @@ function ids(items: FocusQueueItem[]): string[] {
   return items.map((item) => item.session.id);
 }
 
-test("all-finished: oldest-arrival at the top of the finished block (FIFO)", () => {
-  // Finished items are ordered by `lastActiveAt` ascending, so the
-  // user walks them in arrival order — the oldest one first.
+test("all-finished: most recent completion at the top of the finished block", () => {
+  // Finished items use lastActiveAt descending so new completions lead.
   const result = sortFocusQueue([
     item("newest-arrival", "2024-01-03T00:00:00.000Z", false),
     item("oldest-arrival", "2024-01-01T00:00:00.000Z", false),
     item("middle-arrival", "2024-01-02T00:00:00.000Z", false),
   ]);
   assert.deepEqual(ids(result), [
-    "oldest-arrival",
-    "middle-arrival",
     "newest-arrival",
+    "middle-arrival",
+    "oldest-arrival",
   ]);
 });
 
@@ -63,7 +62,7 @@ test("all-running: oldest running at the top, newest at the bottom", () => {
   assert.deepEqual(ids(result), ["oldest", "middle", "newest"]);
 });
 
-test("mixed: finished block (oldest first) sits above the running block", () => {
+test("mixed: finished block (newest first) sits above the running block", () => {
   const result = sortFocusQueue([
     item("running-newest", "2024-01-10T00:00:00.000Z", true),
     item("finished-oldest-arrival", "2024-01-01T00:00:00.000Z", false),
@@ -71,8 +70,8 @@ test("mixed: finished block (oldest first) sits above the running block", () => 
     item("finished-newest-arrival", "2024-01-04T00:00:00.000Z", false),
   ]);
   assert.deepEqual(ids(result), [
-    "finished-oldest-arrival",
     "finished-newest-arrival",
+    "finished-oldest-arrival",
     "running-oldest",
     "running-newest",
   ]);
@@ -90,7 +89,7 @@ test("ties on lastActiveAt fall back to array order within each bucket", () => {
   assert.deepEqual(ids(result), ["a", "b", "c"]);
 });
 
-test("a freshly-finished running session appends to the bottom of the finished block", () => {
+test("a freshly-finished running session moves to the top of the finished block", () => {
   // Two running sessions ("running-newer" is the most recently started,
   // so it sits at the bottom of the running bucket) and one finished
   // session that arrived a long time ago.
@@ -107,16 +106,15 @@ test("a freshly-finished running session appends to the bottom of the finished b
 
   // "running-newer" finishes in the same render. Its `lastActiveAt`
   // is the most recent of the finished pile, so it lands at the
-  // bottom of the finished block (newest-arrival there), just above
-  // the running sessions.
+  // top of the finished block, above older completions.
   const after = sortFocusQueue([
     item("finished-old-arrival", "2024-01-01T00:00:00.000Z", false),
     item("running-older", "2024-01-02T00:00:00.000Z", true),
     item("running-newer", "2024-01-05T00:00:00.000Z", false),
   ]);
   assert.deepEqual(ids(after), [
-    "finished-old-arrival",
     "running-newer",
+    "finished-old-arrival",
     "running-older",
   ]);
 });
@@ -194,8 +192,8 @@ test("awaiting-input: bucket sits above the finished bucket sits above the runni
   ]);
   assert.deepEqual(ids(result), [
     "awaiting",
-    "finished-oldest-arrival",
     "finished-newest-arrival",
+    "finished-oldest-arrival",
     "running-oldest",
     "running-newest",
   ]);
@@ -211,17 +209,17 @@ test("awaiting-input: bucket sits above the finished bucket sits above the runni
 // sub-block so the user isn't bounced back to it on every cycle.
 // ---------------------------------------------------------------------------
 
-test("finished, unvisited: oldest-arrival first at the top of the finished block", () => {
-  // No items visited yet — pure triage pile, sorted oldest-first.
+test("finished, unvisited: newest completion first at the top of the finished block", () => {
+  // No items visited yet — pure triage pile, sorted newest-first.
   const result = sortFocusQueue([
     item("finished-newest-arrival", "2024-01-05T00:00:00.000Z", false),
     item("finished-oldest-arrival", "2024-01-01T00:00:00.000Z", false),
     item("finished-middle-arrival", "2024-01-03T00:00:00.000Z", false),
   ]);
   assert.deepEqual(ids(result), [
-    "finished-oldest-arrival",
-    "finished-middle-arrival",
     "finished-newest-arrival",
+    "finished-middle-arrival",
+    "finished-oldest-arrival",
   ]);
 });
 
@@ -253,8 +251,8 @@ test("finished, visited: sinks below the unvisited triage pile", () => {
     item("unvisited-newer", "2024-01-04T00:00:00.000Z", false),
   ]);
   assert.deepEqual(ids(result), [
-    "unvisited-oldest",
     "unvisited-newer",
+    "unvisited-oldest",
     "visited-older",
     "visited-newer",
   ]);
@@ -280,7 +278,7 @@ test("advancing past a finished session sinks it before choosing the new first r
   // The "before" state has A as unvisited (top of finished).
   // Marking A handled and re-sorting is step one of advance.
   const before = sortFocusQueue([
-    item("a", "2024-01-01T00:00:00.000Z", false),
+    item("a", "2024-01-03T00:00:00.000Z", false),
     item("b", "2024-01-02T00:00:00.000Z", false),
   ]);
   assert.deepEqual(ids(before), ["a", "b"]);
@@ -305,8 +303,8 @@ test("full queue with visits: awaiting → unvisited → visited → running", (
   ]);
   assert.deepEqual(ids(result), [
     "awaiting",
-    "finished-unvisited-older",
     "finished-unvisited-newer",
+    "finished-unvisited-older",
     "finished-visited",
     "running-oldest",
     "running-newest",

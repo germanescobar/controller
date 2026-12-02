@@ -223,10 +223,9 @@ export interface FocusQueueItem {
  *   2. **Finished, unvisited** — the triage pile. Items whose agent
  *      finished and the user has not yet explicitly advanced past that
  *      completion. A new completion after a prior visit returns here.
- *      Merely opening one does not change its position. Oldest-arrival first
- *      (`lastActiveAt` asc) so the user walks the pile in the
- *      order the agents finished. Advancing past a session sinks it
- *      into the next bucket so the user isn't bounced back to it
+ *      Merely opening one does not change its position. Most recent completion
+ *      first (`lastActiveAt` desc) so newly finished work leads the pile.
+ *      Advancing past a session sinks it into the next bucket so the user isn't bounced back to it
  *      on every cycle.
  *   3. **Finished, visited** — items the user has already handled.
  *      Most-recently-handled at the very bottom of this
@@ -266,8 +265,8 @@ export function sortFocusQueue(items: FocusQueueItem[]): FocusQueueItem[] {
     )
     .sort(
       (a, b) =>
-        new Date(a.session.lastActiveAt).getTime() -
-        new Date(b.session.lastActiveAt).getTime(),
+        new Date(b.session.lastActiveAt).getTime() -
+        new Date(a.session.lastActiveAt).getTime(),
     );
 
   const finishedVisited = items
