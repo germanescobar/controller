@@ -1140,3 +1140,18 @@ test("click descends through an open shadow host hit to the target", () => {
   const result = runScript<{ ok: boolean }>(buildClickScript({ selector: "#host >>> #target", refs: {} }), body);
   assert.equal(result.ok, true);
 });
+
+for (const selector of ["#host", "#container"]) {
+  test(`click accepts a shadow-internal hit for ${selector}`, () => {
+    const target = makeEl("button", { id: "target" });
+    const host = makeEl("div", { id: "host", shadowChildren: [target] });
+    const container = makeEl("div", { id: "container", children: [host] });
+    const { toBody } = elApi(makeEl("body", { children: [container] }));
+    const body = toBody() as { elementFromPoint?: () => object; querySelector: (selector: string) => { shadowRoot: { elementFromPoint?: () => object; querySelector: (selector: string) => object } } };
+    const hostNode = body.querySelector("#host");
+    hostNode.shadowRoot.elementFromPoint = () => hostNode.shadowRoot.querySelector("#target");
+    body.elementFromPoint = () => hostNode;
+    const result = runScript<{ ok: boolean }>(buildClickScript({ selector, refs: {} }), body);
+    assert.equal(result.ok, true);
+  });
+}
