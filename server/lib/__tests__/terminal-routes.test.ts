@@ -283,3 +283,66 @@ test("tmux-only terminals (no PTY attached) are reachable from the agent surface
     }
   });
 });
+
+test("explicit creation from zero terminals is visible and concurrent requests reuse the id", async (t) => {
+  if (!tmuxAvailable()) return t.skip("tmux is not available");
+  await withRoutes(async ({ baseUrl, projectId, worktreeId, worktreePath }) => {
+    const { ptyManager } = await import("../../lib/pty-manager.js");
+    const { getTerminalTabs } = await import("../../lib/terminal-tabs.js");
+    const sessionId = `${projectId}:${worktreeId}:agent`;
+    try {
+      const responses = await Promise.all(Array.from({ length: 4 }, () =>
+        command(baseUrl, { cwd: worktreePath, action: "create" })));
+      for (const response of responses) assert.equal(response.status, 200, await response.text());
+      assert.equal(ptyManager.listLiveByPrefix(`${projectId}:${worktreeId}:`).length, 1);
+      const tabs = await getTerminalTabs(projectId, worktreeId);
+      assert.equal(tabs.filter((tab) => tab.id === "agent").length, 1);
+      const invalid = await command(baseUrl, { cwd: worktreePath, action: "create", params: { terminalId: "../other" } });
+      assert.equal(invalid.status, 400);
+    } finally {
+      ptyManager.kill(sessionId);
+    }
+  });
+});
+
+test("creation uses resolved worktree environment and read commands do not spawn", async () => {
+  await withRoutes(async ({ baseUrl, projectId, worktreeId, worktreePath }) => {
+    const { ptyManager } = await import("../../lib/pty-manager.js");
+    const featurePath = path.join(process.env.CONTROLLER_HOME!, "feature");
+    await runGit(worktreePath, ["worktree", "add", "-b", "feature", featurePath]);
+    const { invalidateWorktreeCache } = await import("../../lib/worktrees.js");
+    const feature = { id: "feature-worktree", projectId, name: "feature", path: featurePath,
+      branch: "feature", isMain: false, portOffset: 225, createdAt: new Date().toISOString() };
+    const registryFile = path.join(process.env.CONTROLLER_HOME!, "worktrees.json");
+    const registry = JSON.parse(await fs.readFile(registryFile, "utf8")) as Array<{ id: string }>;
+    await fs.writeFile(registryFile, JSON.stringify([...registry, feature]));
+    invalidateWorktreeCache();
+    const original = ptyManager.getOrCreate;
+    const calls: Array<{ id: string; cwd: string; env?: Record<string, string> }> = [];
+    ptyManager.getOrCreate = (id, cwd, env) => {
+      calls.push({ id, cwd, env });
+      return { isNew: true, buffer: "" };
+    };
+    try {
+      await command(baseUrl, { cwd: worktreePath, action: "list" });
+      await command(baseUrl, { cwd: worktreePath, action: "snapshot", params: { terminalId: "missing" } });
+      assert.equal(calls.length, 0);
+      const response = await command(baseUrl, { cwd: worktreePath, action: "create" });
+      assert.equal(response.status, 200);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].id, `${projectId}:${worktreeId}:agent`);
+      assert.equal(calls[0].cwd, worktreePath);
+      assert.equal(calls[0].env?.WORKTREE_PATH, worktreePath);
+      assert.equal(calls[0].env?.PROJECT_ID, projectId);
+      assert.equal(calls[0].env?.PORT_OFFSET, "0");
+      const featureResponse = await command(baseUrl, { cwd: featurePath, action: "create" });
+      assert.equal(featureResponse.status, 200);
+      assert.equal(calls[1].id, `${projectId}:${feature.id}:agent`);
+      assert.equal(calls[1].cwd, featurePath);
+      assert.equal(calls[1].env?.PORT_OFFSET, "225");
+      assert.equal(calls[1].env?.SOURCE_PATH, worktreePath);
+    } finally {
+      ptyManager.getOrCreate = original;
+    }
+  });
+});

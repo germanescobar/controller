@@ -113,8 +113,15 @@ const RESOLVE_BODY = `
       if (checkObstruction && document.elementFromPoint) {
         var x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
         var hit = document.elementFromPoint(x, y);
+        // Document hit testing returns a shadow host. Descend into open roots
+        // before deciding whether trusted input will reach the selected node.
+        while (hit && hit.shadowRoot && hit.shadowRoot.elementFromPoint) {
+          var innerHit = hit.shadowRoot.elementFromPoint(x, y);
+          if (!innerHit || innerHit === hit) break;
+          hit = innerHit;
+        }
         if (!hit) return 'obscured';
-        if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) return 'obscured';
+        if (hit && hit !== el && !el.contains(hit)) return 'obscured';
       }
       return null;
     }

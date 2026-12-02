@@ -301,6 +301,8 @@ below is run as \`${cliPath} terminal <command>\`:
 - \`${cliPath} terminal list\` — list the terminals open in the current
   worktree. Each row is a terminal id (plus \`[attached]\` when the user is
   watching it). **Terminal ids come from here — don't guess them.**
+- \`${cliPath} terminal create [terminalId]\` — create or reuse a visible tab
+  in this worktree (default id: agent).
 - \`${cliPath} terminal run <terminalId> <command…>\` — send a command to a
   terminal tab. It runs in the tab the user already has open; you read the
   result with \`snapshot\` / \`tail\`.
@@ -313,7 +315,9 @@ below is run as \`${cliPath} terminal <command>\`:
 
 ## How to use it
 
-1. \`list\` to find the terminal id you want.
+1. \`list\` to find the terminal id you want. Reuse a suitable existing terminal.
+   If none is suitable, run \`terminal create [terminalId]\` (default id: agent).
+   Creation is explicit and idempotent; the tab is visible in this worktree.
 2. \`snapshot\` to read where the terminal is right now.
 3. \`run\` to send a command, then \`snapshot\` again or \`tail\` to watch the
    result.
@@ -331,10 +335,8 @@ command you would type yourself.
 
 ## Notes
 
-- You can only reach terminals the user already has open in **this** worktree —
-  not terminals in another worktree or project. Creating a new terminal is a UI
-  action; if a command reports that no terminal with that id is open, ask the
-  user to open the Terminals tab (or run \`list\` to see what's available).
+- Terminals are scoped to **this** worktree. Creation preserves its path and
+  script environment, including PORT_OFFSET. List and snapshot never create terminals.
 - Output is whatever the terminal's rolling buffer holds; very old output may
   have scrolled out of the buffer.
 `;

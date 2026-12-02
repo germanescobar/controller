@@ -60,13 +60,15 @@ const USAGE = `Usage:
   elements view. Refs are populated in both modes.
 
   controller terminal list
+  controller terminal create [terminalId]
   controller terminal run <terminalId> <command…>
   controller terminal snapshot <terminalId> [--lines N]
   controller terminal tail <terminalId> [--follow]
 
   Terminal ids come from \`terminal list\`, which shows the terminals open in
   the current worktree — don't guess them. \`run\` sends a command to a tab the
-  user already has open (the user sees it in the Terminals tab); read the
+  user sees in the Terminals tab. Reuse suitable tabs first; otherwise use
+  \`create [terminalId]\` (default: agent). Repeating an id reuses it. Read the
   result with \`snapshot\` (last \`--lines\` lines, default 200) or \`tail\`
   (new output; \`--follow\` streams until interrupted).
 
@@ -3594,6 +3596,8 @@ function positionalArgs(rest, valueFlags = [], boolFlags = []) {
 export function parseTerminal(argv) {
   const [command, ...rest] = argv;
   switch (command) {
+    case "create":
+      return { action: "create", params: { terminalId: rest[0] ?? "agent" } };
     case "list":
       return { action: "list", params: {} };
     case "run": {
@@ -3630,6 +3634,10 @@ export function parseTerminal(argv) {
 }
 
 function printTerminal(action, result) {
+  if (action === "create") {
+    process.stdout.write(`${result.terminalId}\n`);
+    return;
+  }
   if (action === "list") {
     const terminals = result.terminals ?? [];
     if (terminals.length === 0) {

@@ -209,6 +209,8 @@ test("runIntegrations surfaces server errors as a non-zero exit", async () => {
 test("parseTerminal maps list/run/snapshot/tail to action payloads", async () => {
   const cli = await loadCli();
   assert.deepEqual(cli.parseTerminal(["list"]), { action: "list", params: {} });
+  assert.deepEqual(cli.parseTerminal(["create"]), { action: "create", params: { terminalId: "agent" } });
+  assert.deepEqual(cli.parseTerminal(["create", "dev"]), { action: "create", params: { terminalId: "dev" } });
   // `run` keeps the command verbatim, joining everything after the id.
   assert.deepEqual(
     cli.parseTerminal(["run", "build", "npm", "run", "dev"]),

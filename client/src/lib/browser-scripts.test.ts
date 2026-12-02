@@ -1115,3 +1115,28 @@ test("buildSetFilesScript threads each file's index through to the outcome (issu
   assert.equal(result.files?.[2]?.index, 2);
   assert.equal(result.files?.[2]?.accepted, true);
 });
+
+test("click rejects an ancestor hit that cannot deliver input to the target", () => {
+  // Browsers hit the parent when the target has pointer-events:none. Events
+  // bubble upwards from that parent, never downwards to the target button.
+  const target = makeEl("button", { id: "target" });
+  const parent = makeEl("div", { id: "parent", children: [target] });
+  const { toBody } = elApi(makeEl("body", { children: [parent] }));
+  const body = toBody() as { elementFromPoint?: () => object; querySelector: (selector: string) => object };
+  body.elementFromPoint = () => body.querySelector("#parent");
+  const result = runScript<{ ok: boolean; error?: string }>(buildClickScript({ selector: "#target", refs: {} }), body);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "obscured");
+});
+
+test("click descends through an open shadow host hit to the target", () => {
+  const target = makeEl("button", { id: "target" });
+  const host = makeEl("div", { id: "host", shadowChildren: [target] });
+  const { toBody } = elApi(makeEl("body", { children: [host] }));
+  const body = toBody() as { elementFromPoint?: () => object; querySelector: (selector: string) => { shadowRoot: { elementFromPoint?: () => object; querySelector: (selector: string) => object } } };
+  const hostNode = body.querySelector("#host");
+  hostNode.shadowRoot.elementFromPoint = () => hostNode.shadowRoot.querySelector("#target");
+  body.elementFromPoint = () => hostNode;
+  const result = runScript<{ ok: boolean }>(buildClickScript({ selector: "#host >>> #target", refs: {} }), body);
+  assert.equal(result.ok, true);
+});
