@@ -145,6 +145,7 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
+import { getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3821,6 +3822,7 @@ export function SessionView({
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
+  const stoppedPromptRef = useRef<StoppedPrompt | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -4176,6 +4178,11 @@ export function SessionView({
       target.sessionId === context.sessionId
     );
   };
+  const composerHasDraftRef = useRef(false);
+  composerHasDraftRef.current = Boolean(
+    message || composerAttachments.length || activeSkills.length ||
+    activeMentions.length || activeSelections.length
+  );
   const selectedProviderIsAvailable = agentProviders.some(
     (provider) => provider.id === selectedProvider
   );
@@ -6640,6 +6647,7 @@ export function SessionView({
           selections,
         )
       ) {
+        stoppedPromptRef.current = { generation: streamGenerationRef.current, text: baseText };
         clearComposer();
         // The user's first turn just left the composer (issue
         // #364 + #381 P2). The server clears `unstarted` on the
@@ -6734,7 +6742,23 @@ export function SessionView({
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     try {
+      const prompt = stoppedPromptRef.current;
+      // SSE completion may clear the live context before the HTTP response.
+      const stopContext = targetMatchesStreamContext(sendContextRef.current, {
+        projectId, worktreeId, sessionId: targetSessionId,
+      }) ? sendContextRef.current : null;
       await stopSession(projectId, targetSessionId, worktreeId);
+      const restoredText = getStoppedPromptText(
+        prompt,
+        streamGenerationRef.current,
+        stopContext,
+        currentViewRef.current,
+        composerHasDraftRef.current,
+      );
+      if (stoppedPromptRef.current === prompt) {
+        stoppedPromptRef.current = null;
+        if (restoredText !== null) setMessage((draft) => draft || restoredText);
+      }
     } catch (err) {
       setStreamItems((prev) => [
         ...prev,
