@@ -74,3 +74,17 @@ Other variables Controller provides include `WORKTREE_PATH`, `SOURCE_PATH`,
 
 - [Worktrees](/docs/worktrees) — where `PORT_OFFSET` comes from and how the
   `controller-worktrees` skill combines with `run.sh`.
+
+## Agent-created terminals
+
+Agents should list existing visible terminals and inspect their snapshots before
+starting persistent services. Reuse a suitable tab; when none is suitable,
+`controller terminal create [terminalId]` creates a visible tab in the calling
+worktree (default id: `agent`). Repeating the same id reuses that terminal,
+including concurrent requests. Use a different id when a separate shell is needed.
+
+Creation uses the worktree path and script environment, including `PORT_OFFSET`,
+even when another worktree is selected in the UI. The tab appears when that
+worktree is viewed. `terminal list` and `terminal snapshot` never create shells.
+Use `terminal run <terminalId> <command>` to start the service, then read its
+output with `snapshot` or `tail`.

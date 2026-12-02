@@ -14,16 +14,19 @@
  * live terminal (PTY OR tmux), otherwise the user can see a terminal the
  * agent cannot — the agent surface has to agree with the renderer's
  * tmux-driven tab list or `list` returns 0 in worktrees the user is using.
- * Creating a terminal stays a UI action.
+ * Explicit creation also registers a visible renderer tab.
  */
 
 import { Router, type Request, type Response } from "express";
-import { findWorktreeByPath } from "../lib/worktrees.js";
+import { getProject } from "../lib/projects.js";
+import { buildScriptEnv } from "../lib/project-scripts.js";
+import { setTerminalTabs } from "../lib/terminal-tabs.js";
+import { findWorktreeByPath, isWorktreeUnavailable } from "../lib/worktrees.js";
 import { ptyManager } from "../lib/pty-manager.js";
 
 export const terminalRouter = Router();
 
-const KNOWN_ACTIONS = new Set(["list", "run", "snapshot", "tail"]);
+const KNOWN_ACTIONS = new Set(["list", "create", "run", "snapshot", "tail"]);
 // Same id grammar `normalizeTerminalId` enforces on the WebSocket path.
 const TERMINAL_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const DEFAULT_SNAPSHOT_LINES = 200;
@@ -73,6 +76,28 @@ terminalRouter.post("/command", async (req: Request, res: Response) => {
       worktreeId: worktree.id,
       terminals,
     });
+    return;
+  }
+
+  if (action === "create") {
+    const terminalId = typeof params.terminalId === "string" ? params.terminalId.trim() : "agent";
+    if (!TERMINAL_ID_RE.test(terminalId)) {
+      res.status(400).json({ ok: false, error: "A valid <terminalId> is required" });
+      return;
+    }
+    const project = await getProject(worktree.projectId);
+    if (!project || isWorktreeUnavailable(worktree)) {
+      res.status(409).json({ ok: false, error: "Worktree is unavailable" });
+      return;
+    }
+    const result = ptyManager.getOrCreate(`${prefix}${terminalId}`, worktree.path,
+      buildScriptEnv({ project, worktree }));
+    if (result.error) {
+      res.status(409).json({ ok: false, error: result.error });
+      return;
+    }
+    await setTerminalTabs(worktree.projectId, worktree.id, [{ id: terminalId, label: "Agent terminal" }]);
+    res.json({ ok: true, terminalId, created: result.isNew });
     return;
   }
 

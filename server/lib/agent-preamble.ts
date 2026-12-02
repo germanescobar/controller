@@ -426,7 +426,7 @@ function worktreeIntro(worktree: PreambleWorktree): string {
   ];
   scope.push(
     `This worktree's PORT_OFFSET is ${worktree.portOffset}. Derive service ports from the project's base ports plus this offset. Before starting services, inspect the project run script in .controller/run.sh or the supported legacy locations (.coding-orchestrator/run.sh, conductor.json, or .superset/config.json).`,
-    "Use Controller visible terminals for dev servers, watchers, and other persistent processes. Use the controller-terminal skill to list visible terminals and inspect their existing output before starting a process. Reuse a suitable terminal. If none is available, ask the user to open a terminal in Controller before starting the process. Ordinary file inspection, git commands, and short checks may use native agent shells.",
+    "Use Controller visible terminals for dev servers, watchers, and other persistent processes. Use the controller-terminal skill to list visible terminals and inspect their existing output before starting a process. Reuse a suitable terminal. If none is suitable, use `controller terminal create [terminalId]` to create a visible terminal in this worktree before starting the process. Repeated creation with the same id reuses that terminal. Ordinary file inspection, git commands, and short checks may use native agent shells.",
   );
   if (!worktree.isMain) return scope.join("\n");
   const cli = controllerCliShellPath();

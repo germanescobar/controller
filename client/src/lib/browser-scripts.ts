@@ -113,8 +113,17 @@ const RESOLVE_BODY = `
       if (checkObstruction && document.elementFromPoint) {
         var x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
         var hit = document.elementFromPoint(x, y);
+        // Keep valid host/container hits: mouse events from shadow descendants
+        // propagate through their hosts, but Element.contains cannot cross roots.
+        var reachesTarget = false;
+        while (hit && hit.shadowRoot && hit.shadowRoot.elementFromPoint) {
+          if (hit === el || el.contains(hit)) reachesTarget = true;
+          var innerHit = hit.shadowRoot.elementFromPoint(x, y);
+          if (!innerHit || innerHit === hit) break;
+          hit = innerHit;
+        }
         if (!hit) return 'obscured';
-        if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) return 'obscured';
+        if (!reachesTarget && hit !== el && !el.contains(hit)) return 'obscured';
       }
       return null;
     }
