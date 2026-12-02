@@ -6738,19 +6738,21 @@ export function SessionView({
     }
   };
 
-
-
   const handleStop = async () => {
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     try {
       const prompt = stoppedPromptRef.current;
+      // SSE completion may clear the live context before the HTTP response.
+      const stopContext = targetMatchesStreamContext(sendContextRef.current, {
+        projectId, worktreeId, sessionId: targetSessionId,
+      }) ? sendContextRef.current : null;
       await stopSession(projectId, targetSessionId, worktreeId);
       const restoredText = getStoppedPromptText(
         prompt,
         streamGenerationRef.current,
-        targetMatchesStreamContext(sendContextRef.current, { projectId, worktreeId, sessionId: targetSessionId }) &&
-          viewMatchesStreamContext(sendContextRef.current),
+        stopContext,
+        currentViewRef.current,
         composerHasDraftRef.current,
       );
       if (stoppedPromptRef.current === prompt) {
