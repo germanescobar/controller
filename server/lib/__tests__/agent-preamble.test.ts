@@ -296,17 +296,23 @@ test("full preamble is stable for the same catalog (snapshot)", async () => {
       `     \`monitor_event\`. Bounded by \`--timeout-ms\` (default 5 min,`,
       `     max 1 hr).`,
       "",
-      "Before ending a turn with work still pending, register a Controller",
-      "follow-up and verify the command succeeded. A provider-native wait or",
-      "background task only reports while the current turn remains active; it",
-      "does not resume this Controller session after the turn ends. A monitor",
-      "only resumes the session when `--on-line` matches stdout. Do not promise",
-      "to report a later result unless a Controller follow-up is registered.",
+      "Continue authorized work in the current turn until complete or genuinely blocked.",
+      "Use Controller follow-ups only when work must wait for an external event or",
+      "a future time. Do not end a turn merely to schedule work that can proceed now.",
+      "Failure to register a follow-up (including an unavailable CONTROLLER_SESSION_ID)",
+      "must not block work that can proceed in the current turn.",
+      "",
+      "Before promising to report a later result, register a Controller follow-up",
+      "and verify the command succeeded. A provider-native wait or background task",
+      "only reports while the current turn remains active; it does not resume this",
+      "Controller session after the turn ends. A monitor only resumes the session",
+      "when `--on-line` matches stdout.",
       "",
       "Worked example — open a PR and stay until CI is green:",
       "",
-      "   # Turn 1: write, push, open PR, attach a goal.",
+      "   # Finish implementation, push, open PR, and check CI in this turn.",
       `   gh pr create --fill`,
+      "   # Only if CI is still pending and no actionable work remains:",
       `   ${cliPath} sessions goal set <self> --condition \\`,
       `     "all required CI checks on PR #N are SUCCESS" --max-turns 5`,
       `   ${cliPath} sessions wake <self> "Check gh pr checks <N>; if all`,
@@ -314,7 +320,7 @@ test("full preamble is stable for the same catalog (snapshot)", async () => {
       `     fix, push, and re-set the goal" --delay 30s`,
       "",
       "   # Turn N (after 30s): wake consumer fires the follow-up; the agent",
-      "   # reads CI, fixes any failure, and ends the turn.",
+      "   # reads CI and fixes failures now; yield only while waiting for CI.",
       "",
       "   # Turn N+1: GoalEvaluator judges. If met, the goal clears and the",
       "   # session goes idle; if not, the evaluator enqueues the next turn.",
@@ -494,6 +500,11 @@ test("preamble documents the same-session loop primitives (issue #339)", async (
     // truncated example would teach the agent the wrong surface.
     assert.match(preamble, /sessions goal set/);
     assert.match(preamble, /sessions wake <self>/);
+    assert.match(preamble, /Continue authorized work in the current turn until complete or genuinely blocked/);
+    assert.match(preamble, /Do not end a turn merely to schedule work that can proceed now/);
+    assert.match(preamble, /must not block work that can proceed in the current turn/);
+    assert.match(preamble, /Before promising to report a later result, register a Controller follow-up\nand verify the command succeeded/);
+    assert.doesNotMatch(preamble, /Before ending a turn with work still pending/);
   });
 });
 
