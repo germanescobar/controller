@@ -72,15 +72,22 @@ monitor can also use `--on-line <regex>` to queue a follow-up when a matching
 line appears. Inspect active monitors with `controller sessions monitor list
 self` and stop one with `controller sessions monitor stop <monitorId>`.
 
-Before ending a turn with work still pending, confirm that a Controller
-follow-up was registered. A watch or background task inside Codex or Claude
-Code can return results during the current turn, but does not resume a
+Continue authorized work in the current turn until complete or genuinely blocked.
+Use Controller follow-ups only when work must wait for an external event or a
+future time. Do not end a turn merely to schedule work that can proceed now.
+Failure to register a follow-up, including an unavailable `CONTROLLER_SESSION_ID`,
+must not block work that can proceed in the current turn. Before promising a
+later result, register a Controller follow-up and verify the command succeeded.
+A watch or background task inside Codex or Claude Code can return results during
+the current turn, but does not resume a
 Controller session after that turn ends. Monitor output alone is only logged;
 use `--on-line` to queue a new turn when a matching line arrives.
 
 ## Example: stay with a PR until CI passes
 
-After opening a PR, attach a goal and queue the first check:
+Finish implementation, push, open the PR, and check CI in the current turn.
+Only if CI is still pending and no actionable work remains, attach a goal and
+queue a later check:
 
 ```bash
 gh pr create --fill
@@ -92,8 +99,9 @@ controller sessions wake self \
   --delay 30s
 ```
 
-When the delayed turn runs, the agent checks CI and handles any failure. At
-the end of each turn, Controller evaluates the goal. It clears the goal when
+When the delayed turn runs, the agent checks CI and fixes failures in that turn,
+yielding only while waiting for CI. At the end of each turn, Controller evaluates
+the goal. It clears the goal when
 the checks pass, or queues another turn while the goal remains active, up to
 the turn limit. For a command that announces a final status, a monitor with
 `--on-line` can queue the follow-up as soon as that line appears.
