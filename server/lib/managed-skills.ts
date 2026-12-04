@@ -538,10 +538,14 @@ Invoke the Controller CLI by its absolute path — it is not on your PATH.
 Every command below is run as either \`${cliPath} worktrees <command>\` or
 \`${cliPath} sessions <command>\`.
 
-Usually the user intent will be to create a worktree and start a session
-to ask or work on something specific. If this is the case, treat it as a
-two-step flow: \`worktrees create\` followed by \`sessions start\`. If the
-prompt for the new session is ambiguous, confirm with the user first.
+To delegate a change, prefer \`${cliPath} tasks create --project <project>
+--title <title> --description <text|@file>\`: it creates the worktree, the
+task, and its primary session in one step, and the work shows up on the task
+board. Use the two-step flow below (\`worktrees create\` followed by
+\`sessions start\`) only when the user explicitly wants a bare worktree and
+conversation; a session started in a feature worktree still joins that
+worktree's task. If the prompt for the new session is ambiguous, confirm with
+the user first.
 
 If the user only asks to create a worktree without a clear intent, create
 the worktree first and follow up with the user if they want to create a new

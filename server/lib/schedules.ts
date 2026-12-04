@@ -105,6 +105,8 @@ export interface SchedulesConsumerDeps {
 }
 
 export interface StartScheduledSessionParams {
+  /* The schedule that fired; scheduled runs become tasks on the board. */
+  scheduleId: string;
   projectId: string;
   worktreeId: string;
   prompt: string;
@@ -344,6 +346,7 @@ export async function tryFireSchedule(
   // schedules or the next tick.
   try {
     const { sessionId } = await deps.startSession({
+      scheduleId: claimed.id,
       projectId,
       worktreeId: claimed.worktreeId,
       prompt: claimed.prompt,

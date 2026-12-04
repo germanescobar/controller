@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getProject } from "../lib/projects.js";
+import { getProject, type Project } from "../lib/projects.js";
 import {
   WORKTREE_NAME_REGEX,
   WORKTREE_NAME_MAX_LENGTH,
@@ -1030,55 +1030,11 @@ worktreesRouter.post("/:projectId/worktrees", async (req, res) => {
     branch?: string;
     baseBranch?: string;
   };
-  const name = body?.name;
-  if (!name || typeof name !== "string") {
-    res.status(400).json({ error: "name is required" });
+  const plan = await planWorktreeCreate(project, body ?? {});
+  if ("error" in plan) {
+    res.status(plan.status).json({ error: plan.error });
     return;
   }
-  if (name.length > WORKTREE_NAME_MAX_LENGTH) {
-    res.status(400).json({ error: "name too long" });
-    return;
-  }
-  if (!WORKTREE_NAME_REGEX.test(name)) {
-    res.status(400).json({
-      error: "name must match ^[a-z0-9][a-z0-9._-]*$",
-    });
-    return;
-  }
-  if (isMainWorktreeName(name)) {
-    res.status(400).json({ error: "name 'main' is reserved" });
-    return;
-  }
-
-  // Include the archived rows here: session storage is keyed by
-  // worktree path, so reusing a removed worktree's name would
-  // merge its historical sessions into the new one. The sidebar's
-  // default response already hides these, but the create path
-  // needs the full list to detect the name collision.
-  const existingWorktrees = await getProjectWorktrees(project.id, {
-    includeRemoved: true,
-  });
-  // Session storage is keyed by worktree path, so reusing a removed
-  // worktree's name would merge its historical sessions into the new one.
-  const sameName = existingWorktrees.find((w) => w.name === name);
-  if (sameName) {
-    res.status(409).json({
-      error: sameName.presence === "removed"
-        ? "a removed worktree with this name keeps its conversation history; choose another name"
-        : "worktree with this name already exists",
-    });
-    return;
-  }
-
-  const targetPath = worktreePath(project.id, name);
-  if (existsSync(targetPath)) {
-    res.status(409).json({ error: `path already exists: ${targetPath}` });
-    return;
-  }
-  await fs.mkdir(projectWorktreesDir(project.id), { recursive: true });
-
-  const branch = body.branch?.trim() || name;
-  const baseBranch = body.baseBranch?.trim();
 
   sseHeaders(res);
   let clientConnected = true;
@@ -1090,6 +1046,81 @@ worktreesRouter.post("/:projectId/worktrees", async (req, res) => {
     if (clientConnected) sseSend(res, obj);
   }
 
+  const result = await runWorktreeCreate(project, plan, emit);
+  if ("worktree" in result) emit({ type: "done", exitCode: 0, worktree: result.worktree });
+  else emit({ type: "done", exitCode: result.exitCode });
+  if (clientConnected) res.end();
+});
+
+/** A validated worktree creation request. */
+export interface WorktreeCreatePlan {
+  name: string;
+  branch: string;
+  baseBranch?: string;
+  targetPath: string;
+}
+
+/**
+ * Validate a worktree creation request (name rules, reserved and reused
+ * names, free target path) without touching git. Returns the HTTP status
+ * and message for a rejected request.
+ */
+export async function planWorktreeCreate(
+  project: Project,
+  input: { name?: string; branch?: string; baseBranch?: string }
+): Promise<WorktreeCreatePlan | { status: number; error: string }> {
+  const name = input.name;
+  if (!name || typeof name !== "string") return { status: 400, error: "name is required" };
+  if (name.length > WORKTREE_NAME_MAX_LENGTH) return { status: 400, error: "name too long" };
+  if (!WORKTREE_NAME_REGEX.test(name)) {
+    return { status: 400, error: "name must match ^[a-z0-9][a-z0-9._-]*$" };
+  }
+  if (isMainWorktreeName(name)) return { status: 400, error: "name 'main' is reserved" };
+
+  // Include the archived rows here: session storage is keyed by
+  // worktree path, so reusing a removed worktree's name would
+  // merge its historical sessions into the new one. The sidebar's
+  // default response already hides these, but the create path
+  // needs the full list to detect the name collision.
+  const existingWorktrees = await getProjectWorktrees(project.id, {
+    includeRemoved: true,
+  });
+  const sameName = existingWorktrees.find((w) => w.name === name);
+  if (sameName) {
+    return {
+      status: 409,
+      error: sameName.presence === "removed"
+        ? "a removed worktree with this name keeps its conversation history; choose another name"
+        : "worktree with this name already exists",
+    };
+  }
+
+  const targetPath = worktreePath(project.id, name);
+  if (existsSync(targetPath)) return { status: 409, error: `path already exists: ${targetPath}` };
+  return {
+    name,
+    branch: input.branch?.trim() || name,
+    ...(input.baseBranch?.trim() ? { baseBranch: input.baseBranch.trim() } : {}),
+    targetPath,
+  };
+}
+
+/**
+ * Create the git worktree, register it, and run the project's setup
+ * script, streaming progress through `emit` (`started`, `log`,
+ * `worktree_created`, `error`). A failed setup script is reported but
+ * still returns the worktree, matching the route's long-standing
+ * behavior; only a failed `git worktree add` returns an exit code.
+ * `createdBranch` tells callers that roll back whether the branch is theirs
+ * to delete.
+ */
+export async function runWorktreeCreate(
+  project: Project,
+  plan: WorktreeCreatePlan,
+  emit: (obj: Record<string, unknown>) => void
+): Promise<{ worktree: Worktree; createdBranch: boolean } | { exitCode: number }> {
+  const { name, branch, baseBranch, targetPath } = plan;
+  await fs.mkdir(projectWorktreesDir(project.id), { recursive: true });
   emit({ type: "started", name, branch });
 
   // Resolve baseBranch to a concrete ref. Prefer `origin/<branch>` so a new
@@ -1126,9 +1157,7 @@ worktreesRouter.post("/:projectId/worktrees", async (req, res) => {
       type: "error",
       text: `git worktree add failed (exit ${gitExit})`,
     });
-    emit({ type: "done", exitCode: gitExit });
-    if (clientConnected) res.end();
-    return;
+    return { exitCode: gitExit };
   }
 
   const worktree = await addWorktree({
@@ -1204,9 +1233,30 @@ worktreesRouter.post("/:projectId/worktrees", async (req, res) => {
   }
 
   const final = await getWorktree(project.id, worktree.id);
-  emit({ type: "done", exitCode: 0, worktree: final });
-  if (clientConnected) res.end();
-});
+  return { worktree: final ?? worktree, createdBranch: !branchExists };
+}
+
+/**
+ * Undo `runWorktreeCreate` for a worktree nobody has used yet (e.g. the
+ * first session of a new task failed to start): remove the checkout, the
+ * branch when this create made it, and the registry row.
+ */
+export async function rollbackWorktreeCreate(
+  project: Project,
+  worktree: Worktree,
+  createdBranch: boolean
+): Promise<void> {
+  const removeExit = await runGitExitCode(project.path, ["worktree", "remove", "--force", worktree.path]);
+  if (removeExit !== 0 && existsSync(worktree.path)) {
+    await fs.rm(worktree.path, { recursive: true, force: true });
+  }
+  if (createdBranch && worktree.branch) {
+    await runGitExitCode(project.path, ["branch", "-D", worktree.branch]);
+  }
+  await purgeWorktree(worktree.id);
+  await removeTerminalTabsForWorktree(project.id, worktree.id);
+  emitWorktreeRemoved(project.id, worktree.id);
+}
 
 worktreesRouter.delete(
   "/:projectId/worktrees/:worktreeId",
@@ -1580,7 +1630,7 @@ worktreesRouter.delete(
  * whose git status we couldn't read than refusing every delete when
  * git is misbehaving.
  */
-async function listDirtyFiles(cwd: string): Promise<string[]> {
+export async function listDirtyFiles(cwd: string): Promise<string[]> {
   if (!existsSync(cwd)) return [];
   const output = await runGitCapture(cwd, [
     "status",

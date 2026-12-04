@@ -13,7 +13,10 @@ type ShortcutActionId =
   | "focusDone"
   | "focusAutoAdvance"
   | "filesPanelToggle"
-  | "filesPanelSearch";
+  | "filesPanelSearch"
+  | "commandPalette"
+  | "openCoordinator"
+  | "openBoard";
 
 type ShortcutBindings = Record<ShortcutActionId, string>;
 
@@ -24,6 +27,9 @@ const ACTION_IDS: ReadonlySet<ShortcutActionId> = new Set([
   "focusAutoAdvance",
   "filesPanelToggle",
   "filesPanelSearch",
+  "commandPalette",
+  "openCoordinator",
+  "openBoard",
 ]);
 
 const DEFAULT_BINDINGS: Readonly<Record<ShortcutActionId, string>> = {
@@ -33,6 +39,9 @@ const DEFAULT_BINDINGS: Readonly<Record<ShortcutActionId, string>> = {
   focusAutoAdvance: "ctrl-t",
   filesPanelToggle: "cmd-b",
   filesPanelSearch: "cmd-p",
+  commandPalette: "cmd-k",
+  openCoordinator: "cmd-shift-c",
+  openBoard: "cmd-shift-b",
 };
 
 /**

@@ -11,6 +11,7 @@ machine-readable `/llms.txt`).
 - **Multi-provider support** — plug in different AI coding agents (Anita, Codex, Claude) and switch between them per session.
 - **Project management** — register local project directories and manage them from a sidebar.
 - **Session management** — create, resume, and archive coding sessions within each project. Sessions persist their event history to disk.
+- **Tasks and coordinators** — each project has one coordinator conversation for planning and delegation. Delegated work becomes a task (a worktree, a primary session, a title, and a description). A global task board and a sidebar task queue show what needs you, what is running, and what is ready for review. Agents manage tasks with `controller tasks`. See `docs/content/docs/task-board.mdx` and the design in `docs/design/task-board.md`.
 - **Scheduled sessions** — schedule a session to run later via `controller schedules` (see Usage): either once at a specific time or on a recurring cron schedule. Schedules survive restarts and fire on the next scheduler tick after their target time.
 - **Real-time streaming** — agent output (text, reasoning, tool calls, tool results) is streamed to the browser via SSE.
 - **Model selection** — choose which model to use for each session.
@@ -213,9 +214,9 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 
 1. Open the app in your browser.
 2. Create a project by pointing it at a local directory.
-3. Start a new session, pick a provider and model, and type a prompt.
+3. Open the project's **Coordinator** (the first entry under the project in the sidebar), pick a provider and model, and describe what you want. The coordinator delegates changes as tasks.
 4. Watch the agent work in real time — you'll see its reasoning, tool calls, and text responses streamed into the chat.
-5. Resume previous sessions from the sidebar.
+5. Work through the sidebar's task queue with **Next** and **Done**, or open the **Task Board** to see every task across projects.
 
 ### Scheduling sessions
 

@@ -84,6 +84,16 @@ export function fuzzyMatchFiles(
   return matches;
 }
 
+/**
+ * Score one candidate string against a query with the same fuzzy rules as
+ * the file finder. Returns null when the query does not match.
+ */
+export function fuzzyScore(candidate: string, query: string): number | null {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return 0;
+  return scoreCandidate(candidate.toLowerCase(), normalized)?.score ?? null;
+}
+
 interface CandidateScore {
   score: number;
   indices: number[];

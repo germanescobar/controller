@@ -7,6 +7,7 @@ import type {
 } from "../../shared/controller.ts";
 import { shouldExcludeDirectory } from "./lib/file-excludes.ts";
 import { encodeSelectionsWire } from "../../shared/diff-selection.ts";
+import type { TaskView } from "../../shared/tasks.ts";
 
 export type {
   PrAuthor,
@@ -26,6 +27,8 @@ export interface Project {
   setupCommands?: string;
   runCommands?: string;
   createdAt: string;
+  /* The project's coordinator session, once it has been created. */
+  coordinatorSessionId?: string;
 }
 
 export interface Session {
@@ -42,12 +45,6 @@ export interface Session {
   createdAt: string;
   lastActiveAt: string;
   status: string;
-  focusPinnedAt?: string;
-  focusDoneAt?: string;
-  // True when the user explicitly unpinned the session from the focus
-  // queue. Used by the server to prevent auto-pin from silently
-  // re-pinning a session the user removed.
-  userUnpinned?: boolean;
   parentId?: string;
   // True when this session was created by the UI's empty-message
   // branch shortcut (issue #364 + #381 P2). The session is
@@ -63,8 +60,8 @@ export interface Session {
    * collision is detected; absent on a healthy store. The
    * per-worktree session-list endpoint and the single-session
    * endpoint both carry this when a project id is in scope.
-   * The sidebar's focus-queue dedupe uses it to render a
-   * "duplicate copy" badge on a colliding row.
+   * The sidebar uses it to render a "duplicate copy" badge on a
+   * colliding row.
    */
   duplicates?: Array<{
     worktreeId: string;
@@ -76,7 +73,7 @@ export interface Session {
 
 /**
  * A session without its `messages` history. The session-list endpoint returns
- * these so the sidebar/focus queue avoids downloading every transcript (which
+ * these so the sidebar avoids downloading every transcript (which
  * can total tens of megabytes). The full `Session` is fetched on demand when a
  * session is opened.
  */
@@ -152,7 +149,9 @@ export type ProjectEvent =
   | { type: "session_updated"; projectId: string; worktreeId: string; sessionId: string }
   | { type: "project_added"; project: Project }
   | { type: "project_updated"; project: Project }
-  | { type: "project_removed"; projectId: string };
+  | { type: "project_removed"; projectId: string }
+  | { type: "task_updated"; projectId: string; taskId: string }
+  | { type: "task_removed"; projectId: string; taskId: string };
 
 export interface WorktreeSetupLogResponse {
   log: string | null;
@@ -330,8 +329,7 @@ export type SessionStreamEvent =
   | { type: "anita_event"; event: AnitaStreamEvent }
   | { type: "stderr"; text: string }
   | { type: "done"; exitCode: number | null }
-  | { type: "error"; text: string; raw?: string }
-  | { type: "session_focus"; focusPinnedAt: string | undefined };
+  | { type: "error"; text: string; raw?: string };
 
 export async function fetchProjects(): Promise<Project[]> {
   const res = await fetch(`${BASE}/projects`);
@@ -612,44 +610,6 @@ export async function archiveSession(
     { method: "POST" }
   );
   await throwIfNotOk(res, "Failed to archive session");
-}
-
-async function updateSessionFocus(
-  projectId: string,
-  sessionId: string,
-  action: "focus-pin" | "focus-unpin" | "focus-done",
-  worktreeId?: string
-): Promise<Session> {
-  const res = await fetch(
-    `${BASE}/projects/${projectId}/sessions/${sessionId}/${action}${withWorktree(worktreeId)}`,
-    { method: "POST" }
-  );
-  await throwIfNotOk(res, "Failed to update focus queue");
-  return res.json();
-}
-
-export async function pinSessionFocus(
-  projectId: string,
-  sessionId: string,
-  worktreeId?: string
-): Promise<Session> {
-  return updateSessionFocus(projectId, sessionId, "focus-pin", worktreeId);
-}
-
-export async function unpinSessionFocus(
-  projectId: string,
-  sessionId: string,
-  worktreeId?: string
-): Promise<Session> {
-  return updateSessionFocus(projectId, sessionId, "focus-unpin", worktreeId);
-}
-
-export async function markSessionFocusDone(
-  projectId: string,
-  sessionId: string,
-  worktreeId?: string
-): Promise<Session> {
-  return updateSessionFocus(projectId, sessionId, "focus-done", worktreeId);
 }
 
 export async function fetchEvents(
@@ -2645,4 +2605,109 @@ export async function fetchScheduleRuns(
   await throwIfNotOk(res, "Failed to fetch schedule runs");
   const body = (await res.json()) as unknown;
   return Array.isArray(body) ? (body as ScheduleRun[]) : [];
+}
+
+// --- Tasks (task board) ---
+
+export type { TaskStatus, TaskView } from "../../shared/tasks.ts";
+
+/** List task views. `done: false` returns only active tasks, `true` only Done ones. */
+export async function fetchTasks(filter: { done?: boolean; projectId?: string } = {}): Promise<TaskView[]> {
+  const params = new URLSearchParams();
+  if (filter.done !== undefined) params.set("done", String(filter.done));
+  if (filter.projectId) params.set("projectId", filter.projectId);
+  const qs = params.toString();
+  const res = await fetch(`${BASE}/tasks${qs ? `?${qs}` : ""}`);
+  await throwIfNotOk(res, "Failed to load tasks");
+  const body: unknown = await res.json();
+  if (!Array.isArray(body)) throw new Error("Failed to load tasks");
+  return body as TaskView[];
+}
+
+export async function fetchTask(taskId: string): Promise<TaskView> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}`);
+  await throwIfNotOk(res, "Failed to load the task");
+  return (await res.json()) as TaskView;
+}
+
+/** The task a session belongs to, or null when it belongs to none. */
+export async function fetchTaskForSession(sessionId: string): Promise<TaskView | null> {
+  const res = await fetch(`${BASE}/tasks/by-session/${encodeURIComponent(sessionId)}`);
+  if (res.status === 404) return null;
+  await throwIfNotOk(res, "Failed to load the task");
+  return (await res.json()) as TaskView;
+}
+
+export async function updateTask(
+  taskId: string,
+  patch: { title?: string; description?: string; prUrl?: string }
+): Promise<TaskView> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  await throwIfNotOk(res, "Failed to update the task");
+  return (await res.json()) as TaskView;
+}
+
+async function postTaskAction(taskId: string, action: "done" | "reopen" | "seen", failure: string): Promise<TaskView> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/${action}`, { method: "POST" });
+  await throwIfNotOk(res, failure);
+  return (await res.json()) as TaskView;
+}
+
+export function markTaskDone(taskId: string): Promise<TaskView> {
+  return postTaskAction(taskId, "done", "Failed to mark the task done");
+}
+
+export function reopenTask(taskId: string): Promise<TaskView> {
+  return postTaskAction(taskId, "reopen", "Failed to reopen the task");
+}
+
+export function markTaskSeen(taskId: string): Promise<TaskView> {
+  return postTaskAction(taskId, "seen", "Failed to mark the task seen");
+}
+
+/** One-time import of the radar "handled" timestamps kept in localStorage. */
+export async function importTaskSeenAt(seenAt: Record<string, string>): Promise<{ imported: number }> {
+  const res = await fetch(`${BASE}/tasks/import-seen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seenAt }),
+  });
+  await throwIfNotOk(res, "Failed to import the radar seen state");
+  return (await res.json()) as { imported: number };
+}
+
+export type WorktreeRemovalOffer = { eligible: true } | { eligible: false; reason: string };
+
+/** Whether marking the task Done may offer to remove its worktree. */
+export async function fetchWorktreeRemovalOffer(taskId: string): Promise<WorktreeRemovalOffer> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/worktree-removal`);
+  await throwIfNotOk(res, "Failed to check the task's worktree");
+  return (await res.json()) as WorktreeRemovalOffer;
+}
+
+/** Create an empty session attached to the task; returns where to open it. */
+export async function createTaskSession(
+  taskId: string
+): Promise<{ projectId: string; worktreeId: string; sessionId: string }> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/sessions`, { method: "POST" });
+  await throwIfNotOk(res, "Failed to start a session on the task");
+  return (await res.json()) as { projectId: string; worktreeId: string; sessionId: string };
+}
+
+export interface CoordinatorRef {
+  projectId: string;
+  worktreeId: string;
+  sessionId: string;
+  created: boolean;
+}
+
+/** The project's coordinator, created on first use. */
+export async function ensureCoordinator(projectId: string): Promise<CoordinatorRef> {
+  const res = await fetch(`${BASE}/projects/${encodeURIComponent(projectId)}/coordinator`, { method: "POST" });
+  await throwIfNotOk(res, "Failed to open the coordinator");
+  return (await res.json()) as CoordinatorRef;
 }

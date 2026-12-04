@@ -413,6 +413,22 @@ test("full preamble is stable for the same catalog (snapshot)", async () => {
       `     --on-line '^\\[CI\\] (passed|failed)$'`,
       `   # 5. Later, see your children.`,
       `   ${cliPath} sessions children self`,
+      "",
+      note,
+      "",
+      "Tasks are the unit of delegated work on the Controller task board: one worktree, a",
+      "primary session, a title, and a Markdown description. Their status (Needs attention,",
+      "Running, In Review) is derived from their sessions; only Done is stored.",
+      "",
+      `  - \`${cliPath} tasks create --project <id> --title <t> --description <d|@file> [--agent <a>] [--name <worktree-name> | --worktree <id>]\``,
+      "    creates the worktree, the primary session, and the task in one step and prints the",
+      "    task id and a controller:// link. --worktree reuses an existing feature worktree",
+      "    (several tasks can share one). Called from a task session it records a child task.",
+      `  - \`${cliPath} tasks show <taskId|self>\` prints title, description, status, sessions, parent, and children.`,
+      `  - \`${cliPath} tasks update <taskId|self> [--title <t>] [--description <d|@file>] [--pr-url <url>]\``,
+      `  - \`${cliPath} tasks done <taskId|self>\` / \`${cliPath} tasks reopen <taskId>\``,
+      `  - \`${cliPath} tasks list [--project <id>] [--status <status>] [--parent <taskId|self>]\``,
+      `  - \`${cliPath} sessions start --task <taskId> ...\` attaches an extra session (for example a review) to a task.`,
     ].join("\n");
     assert.equal(preamble, expected);
   });
@@ -529,10 +545,58 @@ test("main-worktree preambles hand changes off and report the link (issue #436)"
     });
     assert.match(main, /Use it for planning, inspection, tests, and running the project/);
     assert.match(main, /Do not edit repository source, documentation, or configuration here/);
-    assert.match(main, /sessions start --worktree <worktreeId> --parent self/);
-    // First turn has no CONTROLLER_SESSION_ID, so point at a lookup that works.
-    assert.match(main, /sessions list --worktree wt-main --json --limit 1/);
+    assert.match(main, /hand it off as a task/);
+    assert.match(main, /tasks create --project <projectId> --title/);
     assert.match(main, /controller:\/\/ link/);
     assert.match(main, /do not implement the change yourself/);
+  });
+});
+
+test("main-worktree hand-off names the real project id when it is known", async () => {
+  await withTempHome(async () => {
+    const main = await buildControllerPreamble({
+      projectId: "proj-42",
+      worktree: { id: "wt-main", name: "main", path: "/repo", isMain: true, portOffset: 0 },
+    });
+    assert.match(main, /tasks create --project proj-42 --title/);
+    assert.match(main, /tasks list --project proj-42/);
+  });
+});
+
+test("every preamble documents the tasks CLI (task board)", async () => {
+  await withTempHome(async () => {
+    const preamble = await buildControllerPreamble();
+    for (const command of ["tasks create", "tasks show <taskId|self>", "tasks update", "tasks done", "tasks list", "sessions start --task"]) {
+      assert.ok(preamble.includes(command), command);
+    }
+  });
+});
+
+test("coordinator preamble delegates with tasks create and tracks with tasks list", async () => {
+  await withTempHome(async () => {
+    const preamble = await buildControllerPreamble({
+      projectId: "proj-42",
+      worktree: { id: "wt-main", name: "main", path: "/repo", isMain: true, portOffset: 0 },
+      role: { kind: "coordinator" },
+    });
+    assert.match(preamble, /You are this project's \*\*coordinator\*\*/);
+    assert.match(preamble, /Delegate each change as a task with .* tasks create --project proj-42/);
+    assert.match(preamble, /Track delegated work with .* tasks list --project proj-42/);
+  });
+});
+
+test("task session preamble names the task and explains self-service commands", async () => {
+  await withTempHome(async () => {
+    const preamble = await buildControllerPreamble({
+      worktree: { id: "wt-a", name: "fix-login", path: "/repo/wt/fix-login", isMain: false, portOffset: 3 },
+      role: { kind: "task", task: { id: "task-1", title: "Fix login" } },
+    });
+    assert.match(preamble, /belongs to the task "Fix login" \(id task-1\)/);
+    assert.match(preamble, /tasks show self/);
+    assert.match(preamble, /tasks update self --description/);
+    assert.match(preamble, /tasks update self --pr-url <url>/);
+    assert.match(preamble, /complete and verified, you may run .* tasks done self/);
+    assert.match(preamble, /spawn a child task/);
+    assert.doesNotMatch(preamble, /You are this project's \*\*coordinator\*\*/);
   });
 });

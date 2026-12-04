@@ -15,6 +15,8 @@ import {
   collisionsRouter,
 } from "./routes/sessions.js";
 import { worktreesRouter } from "./routes/worktrees.js";
+import { tasksRouter } from "./routes/tasks.js";
+import { ensureTasksBackfilled } from "./lib/task-backfill.js";
 import { eventsRouter } from "./routes/events.js";
 import { modelsRouter } from "./routes/models.js";
 import { apiKeysRouter } from "./routes/api-keys.js";
@@ -60,7 +62,7 @@ import {
   makeGoalEvaluatorConsumer,
   type GoalEvaluatorDeps,
 } from "./lib/goal-evaluator.js";
-import { startSessionInProcess } from "./lib/session-start.js";
+import { startScheduledRun } from "./lib/task-schedule.js";
 import { installManagedSkills } from "./lib/managed-skills.js";
 import { recoverStagedSkillBackups } from "./lib/unified-skills.js";
 import { ensureMemoryDirs } from "./lib/memory.js";
@@ -123,6 +125,7 @@ app.use("/api/integrations", integrationsRouter);
 app.use("/api/shortcuts", shortcutsRouter);
 app.use("/api", unifiedSkillsRouter);
 app.use("/api", memoryRouter);
+app.use("/api", tasksRouter);
 
 // Available agent providers (installed AND enabled). Kept for the session
 // picker and the Electron health check; richer status lives at /api/agents.
@@ -374,6 +377,9 @@ async function start(): Promise<void> {
       console.error("Failed to write controller runtime file:", error);
     });
     console.log(`Server running on http://localhost:${boundPort}`);
+    // One-time radar → tasks backfill (design §10). Task routes await the
+    // same promise, so requests during the walk see the finished result.
+    void ensureTasksBackfilled();
   });
 
   // The launcher only offers a liveness hint. Claim ownership here, after
@@ -433,7 +439,7 @@ async function startSharedWork(): Promise<void> {
       {
         listProjects: async () =>
           (await getProjects()).map((p) => ({ id: p.id, path: p.path })),
-        startSession: startSessionInProcess,
+        startSession: (params) => startScheduledRun(params),
       },
       fireAndForget
     )

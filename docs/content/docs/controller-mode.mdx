@@ -1,23 +1,25 @@
 ---
 title: Focus navigation
-description: Triage sessions with On radar, Next, Done, and optional auto-advance.
+description: Triage tasks with the task queue, Next, Done, and optional auto-advance.
 ---
 
-**Focus navigation** helps you triage several agent sessions without losing
-your place. Add important conversations to **On radar**, then use the controls
-beside the conversation to move through the queue.
+**Focus navigation** helps you triage several tasks without losing your place.
+The **task queue** at the top of the sidebar lists every active task across
+projects, and the controls beside the conversation move you through it. See
+[Tasks and coordinators](/docs/task-board) for what a task is.
 
 ## When to use it
 
-- Put long-running or attention-heavy sessions **On radar**.
-- Use **Next** to mark the current session handled and open the queue's new
-  first item.
-- Use **Done** when a session no longer belongs on radar.
+- Use **Next** to mark the current task seen and open the next task that needs
+  you: tasks that need attention first, then unseen In Review tasks, then the
+  rest of In Review. Running tasks are skipped.
+- Use **Done** to move the current task to Done and continue with the next one.
+  Controller offers to remove the task's worktree when nothing would be lost.
 - Turn on **Auto-advance** to start a short countdown after you reply or resolve
   an input request. Choose **Stay** to cancel it.
 
-The focus panel remains available for conversations that are not on radar, so
-you can jump to the next queued session or add the current conversation.
+Conversations that are not part of a task, such as a coordinator, still show
+**Next**, but not **Done**. A Done task shows **Reopen** instead.
 
 ## Keyboard shortcuts
 
@@ -34,8 +36,8 @@ the remaining time and the controls you need:
 - **Stay** — hold focus where it is.
 - **Next** — advance immediately.
 
-The countdown is scheduled whenever you're "done with the current session for
+The countdown is scheduled whenever you're "done with the current task for
 now": after sending a message, clicking **Allow** on a tool-approval card, or
-submitting structured input. **Deny** keeps you on the current session. If
+submitting structured input. **Deny** keeps you on the current task. If
 another qualifying action happens during a countdown, the timer restarts
 instead of creating a second countdown.

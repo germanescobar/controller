@@ -570,7 +570,7 @@ test("first turn on a branched session starts a fresh provider thread and captur
       assert.match(invocations[0], /First assistant reply/);
       assert.match(invocations[0], /Review the proposal above/);
       assert.match(invocations[0], /Do not edit repository source, documentation, or configuration here/);
-      assert.match(invocations[0], /sessions start --worktree <worktreeId> --parent self/);
+      assert.match(invocations[0], /tasks create --project [^ ]+ --title/);
 
       const session = await readSessionFile(projectPath, controllerId);
       assert.equal(

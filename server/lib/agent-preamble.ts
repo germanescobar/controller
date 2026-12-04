@@ -44,6 +44,7 @@ import { gatewayList, type ListedConnection } from "./integration-gateway.js";
 import { buildMemoryBlock } from "./memory.js";
 import { listUnifiedSkills } from "./unified-skills.js";
 import type { SkillMetadata } from "./skills.js";
+import type { Task } from "../../shared/tasks.js";
 
 export interface PreambleWorktree {
   portOffset: number;
@@ -68,7 +69,17 @@ export interface ControllerPreambleOptions {
    * worktree. This is prompt guidance, not a filesystem permission boundary.
    */
   worktree?: PreambleWorktree;
+  /*
+   * The conversation's role on the task board (design §7): the project's
+   * coordinator, or a session that belongs to a task. Absent for other
+   * conversations (e.g. ad-hoc main-worktree sessions).
+   */
+  role?: PreambleRole;
 }
+
+export type PreambleRole =
+  | { kind: "coordinator" }
+  | { kind: "task"; task: Pick<Task, "id" | "title"> };
 
 // Some providers (Codex) sanitize or rebuild env vars before spawning user
 // commands, so the bare `controller` command is not guaranteed to resolve on
@@ -414,7 +425,51 @@ export async function buildControllerPreamble(
     loopPrimitivesIntro(),
     "",
     sessionsListIntro(),
-    ...(options?.worktree ? ["", worktreeIntro(options.worktree)] : []),
+    "",
+    tasksIntro(),
+    ...(options?.worktree ? ["", worktreeIntro(options.worktree, options.projectId)] : []),
+    ...(options?.role ? ["", roleIntro(options.role, options.projectId)] : []),
+  ].join("\n");
+}
+
+/* The `controller tasks` surface, available to every conversation. */
+function tasksIntro(): string {
+  const cli = controllerCliShellPath();
+  return [
+    controllerCliNote(),
+    "",
+    "Tasks are the unit of delegated work on the Controller task board: one worktree, a",
+    "primary session, a title, and a Markdown description. Their status (Needs attention,",
+    "Running, In Review) is derived from their sessions; only Done is stored.",
+    "",
+    `  - \`${cli} tasks create --project <id> --title <t> --description <d|@file> [--agent <a>] [--name <worktree-name> | --worktree <id>]\``,
+    "    creates the worktree, the primary session, and the task in one step and prints the",
+    "    task id and a controller:// link. --worktree reuses an existing feature worktree",
+    "    (several tasks can share one). Called from a task session it records a child task.",
+    `  - \`${cli} tasks show <taskId|self>\` prints title, description, status, sessions, parent, and children.`,
+    `  - \`${cli} tasks update <taskId|self> [--title <t>] [--description <d|@file>] [--pr-url <url>]\``,
+    `  - \`${cli} tasks done <taskId|self>\` / \`${cli} tasks reopen <taskId>\``,
+    `  - \`${cli} tasks list [--project <id>] [--status <status>] [--parent <taskId|self>]\``,
+    `  - \`${cli} sessions start --task <taskId> ...\` attaches an extra session (for example a review) to a task.`,
+  ].join("\n");
+}
+
+function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
+  const cli = controllerCliShellPath();
+  if (role.kind === "coordinator") {
+    return [
+      "You are this project's **coordinator**: the conversation where the user plans and delegates work.",
+      `Delegate each change as a task with ${cli} tasks create --project ${projectId} --title "<short title>" --description "<complete task context>". It creates the worktree and starts the task's agent.`,
+      `Track delegated work with ${cli} tasks list --project ${projectId}, read one with tasks show <taskId>, and send follow-ups to its primary session with sessions send.`,
+      "Do not implement delegated changes yourself.",
+    ].join("\n");
+  }
+  return [
+    `This conversation belongs to the task "${role.task.title}" (id ${role.task.id}).`,
+    `Read the full task description with ${cli} tasks show self.`,
+    `Keep the description current as the work evolves: ${cli} tasks update self --description <d|@file>. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
+    `Once the work is complete and verified, you may run ${cli} tasks done self.`,
+    `If you discover separate work that needs its own branch, spawn a child task with ${cli} tasks create instead of doing it here.`,
   ].join("\n");
 }
 
@@ -425,7 +480,7 @@ export async function buildControllerPreamble(
  * The hand-off is complete: the new conversation owns the work, and this one
  * reports where it went instead of also doing it (issue #436).
  */
-function worktreeIntro(worktree: PreambleWorktree): string {
+function worktreeIntro(worktree: PreambleWorktree, projectId = "<projectId>"): string {
   const scope = [
     `This conversation is bound to the \`${worktree.name}\` worktree at \`${worktree.path}\`.`,
     "Only edit files inside it. Other worktrees belong to their own conversations: do not edit, commit, stash, or otherwise change their files.",
@@ -441,14 +496,12 @@ function worktreeIntro(worktree: PreambleWorktree): string {
     "",
     "This is the project's main worktree. Use it for planning, inspection, tests, and running the project. Do not edit repository source, documentation, or configuration here.",
     "",
-    "When the user asks for a change, hand it off to a new conversation in a feature worktree:",
+    "When the user asks for a change, hand it off as a task:",
     "",
-    `  1. Create a worktree (or pick an existing one): ${cli} worktrees create --name <name>. Use the worktree id it prints.`,
-    `  2. Start the new conversation with a concise title and the complete task: ${cli} sessions start --worktree <worktreeId> --parent self --title "<short task title>" "<task with all the context it needs>". It starts working immediately.`,
-    `     On this conversation's first turn \`--parent self\` is not available yet; use \`--parent <id>\` with the id from ${cli} sessions list --worktree ${worktree.id} --json --limit 1.`,
-    "  3. Tell the user where the work went: the worktree name and the controller:// link that sessions start printed. Then end your turn.",
+    `  1. Create the task with a concise title and the complete context: ${cli} tasks create --project ${projectId} --title "<short task title>" --description "<task with all the context it needs>". It creates a feature worktree and starts the task's agent immediately.`,
+    "  2. Tell the user where the work went: the task title and the controller:// link that tasks create printed. Then end your turn.",
     "",
-    "After the hand-off, do not implement the change yourself, here or in that worktree. If the user asks for status, check it with sessions children self; send follow-up work with sessions send.",
+    `After the hand-off, do not implement the change yourself, here or in that worktree. If the user asks for status, check it with tasks list --project ${projectId} or tasks show <taskId>; send follow-up work to the task's primary session with sessions send.`,
   ].join("\n");
 }
 

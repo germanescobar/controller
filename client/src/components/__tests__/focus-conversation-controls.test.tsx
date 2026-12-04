@@ -9,11 +9,12 @@ import type {
   SessionChildSummary,
   SessionSummary,
 } from "../../api.ts";
+import type { TaskStatus } from "../../../../shared/tasks.ts";
 
 function render(
   variant: "sidebar" | "desktop",
   options: {
-    isOnRadar?: boolean;
+    taskStatus?: TaskStatus | null;
     countdown?: boolean;
     autoAdvance?: boolean;
     parent?: SessionSummary | null;
@@ -36,11 +37,11 @@ function render(
     <FocusConversationControls
       variant={variant}
       bindings={null}
-      isOnRadar={options.isOnRadar ?? true}
+      taskStatus={options.taskStatus === undefined ? "in_review" : options.taskStatus}
       autoAdvance={options.autoAdvance ?? true}
       onNext={() => {}}
       onDone={() => {}}
-      onAddToRadar={() => {}}
+      onReopen={() => {}}
       onToggleAutoAdvance={() => {}}
       countdown={options.countdown ? {
         scheduledAt: Date.now(),
@@ -106,10 +107,16 @@ test("desktop controls render as a top-right floating panel", () => {
   assert.match(html, />Done</);
 });
 
-test("an unpinned session keeps the panel with Next and Add to radar", () => {
-  const html = render("desktop", { isOnRadar: false });
-  assert.match(html, /Add to radar/);
+test("a conversation outside any task keeps Next but has no Done", () => {
+  const html = render("desktop", { taskStatus: null });
   assert.match(html, />Next</);
+  assert.doesNotMatch(html, />Done</);
+  assert.doesNotMatch(html, />Reopen</);
+});
+
+test("a Done task offers Reopen instead of Done", () => {
+  const html = render("desktop", { taskStatus: "done" });
+  assert.match(html, />Reopen</);
   assert.doesNotMatch(html, />Done</);
 });
 
@@ -274,8 +281,7 @@ test("parent row anchor is still rendered when no onOpenConversation callback is
 });
 
 test("parent and children rows render below the Next/Done action row", () => {
-  // Issue #384: the rows are stacked *below* the Add to radar /
-  // Done / Next row, in the same vertical style as the rest of
+  // Issue #384: the rows are stacked *below* the Done / Next row, in the same vertical style as the rest of
   // the panel. The order matters — relationships should never
   // push the action row offscreen.
   const html = render("desktop", {

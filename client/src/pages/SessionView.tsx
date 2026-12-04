@@ -1,7 +1,7 @@
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
 import { diffLines } from "diff";
-import { ArrowLeft, ArrowDown, ArrowUp, Loader2, Copy, Check, ChevronDown, ChevronRight, TerminalSquare, MessageSquare, Square, Diff, PanelRight, Zap, Plus, X, Paperclip, FileText, FileCode, Folder, FolderOpen, StepForward, Play, Sparkles, Globe2, RefreshCw, Pencil, Archive, GitFork } from "lucide-react";
+import { ArrowLeft, ArrowDown, ArrowUp, Loader2, Copy, Check, ChevronDown, ChevronRight, TerminalSquare, MessageSquare, Square, Diff, PanelRight, Zap, Plus, X, Paperclip, FileText, FileCode, Folder, FolderOpen, StepForward, Play, Sparkles, Globe2, RefreshCw, Pencil, Archive, GitFork, ListChecks } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { visit, SKIP } from "unist-util-visit";
@@ -34,6 +34,7 @@ import { Terminal, type TerminalHandle } from "@/components/terminal";
 import { TerminalMobileControls } from "@/components/terminal-mobile-controls";
 import { PrPanel } from "@/components/PrPanel";
 import { PullRequestBadge, PullRequestStateIcon } from "@/components/PullRequestBadge";
+import { TaskDetailsPanel } from "../components/TaskDetailsPanel.tsx";
 import { FocusConversationControls } from "@/components/focus-conversation-controls";
 import { JumpToBottomButton } from "@/components/JumpToBottomButton";
 import { useSessionRelationships } from "@/lib/session-relationships.ts";
@@ -83,8 +84,6 @@ import {
   branchSession,
   steerSession,
   submitSessionUserInput,
-  pinSessionFocus,
-  unpinSessionFocus,
   updateSessionTitle,
   fetchSessionQueue,
   enqueueSessionMessage,
@@ -111,6 +110,7 @@ import {
   type SessionAttachment,
   type UserInputQuestion,
   submitToolApproval,
+  type TaskView,
   type ToolApprovalDecision,
 } from "../api.ts";
 import { canonicalProviderId } from "../lib/provider-id.ts";
@@ -199,7 +199,16 @@ interface SessionViewProps {
   onToggleAutoAdvance?: () => void;
   onFocusDone?: () => void;
   onFocusSkip?: () => void;
-  onFocusPinnedChange?: () => void;
+  /*
+   * The task this conversation belongs to (design §5); `null` when it is
+   * not a task's, `undefined` while it is still being looked up.
+   */
+  task?: TaskView | null;
+  /* Receives a task updated from the details panel. */
+  onTaskChange?: (task: TaskView) => void;
+  onReopenTask?: (task: TaskView) => void;
+  /* Start a new conversation in the task's worktree (it joins the task). */
+  onNewTaskSession?: (task: TaskView) => void;
   // Opens the archive confirmation dialog for the current session.
   // Owned by the parent because it shares its `archiveConfirmOpen`
   // state with the mobile header archive button (App.tsx) so a single
@@ -3754,7 +3763,10 @@ export function SessionView({
   onToggleAutoAdvance,
   onFocusDone,
   onFocusSkip,
-  onFocusPinnedChange,
+  task = null,
+  onTaskChange,
+  onReopenTask,
+  onNewTaskSession,
   onTitleChange,
   onFocusAdvanceAfterSend,
   focusAdvanceCountdown = null,
@@ -3933,7 +3945,6 @@ export function SessionView({
   const [selectedMode, setSelectedMode] = useState<"default" | "plan">(
     initialComposerDraft.mode ?? "default"
   );
-  const [isFocusPinned, setIsFocusPinned] = useState(false);
   const [sessionTitle, setSessionTitle] = useState<string | undefined>();
   // True while this session has no user turn yet (the UI's
   // empty-message branch shortcut creates it that way — issue #364
@@ -4622,15 +4633,6 @@ export function SessionView({
     if (currentViewRef.current.sessionId !== nextSessionId) {
       pendingAttachedSessionIdRef.current = nextSessionId;
       onSessionCreated(nextSessionId);
-      // Server auto-pins every brand-new session to the focus queue
-      // (issue #81). We just need to (a) reflect that locally so the
-      // session chrome renders the right state and (b) nudge the
-      // sidebar to refresh so the new pin shows up in the queue.
-      // We deliberately do NOT call `pinSessionFocus` here: an explicit
-      // pin would clobber the server's `userUnpinned` flag and could
-      // re-pin a session the user has previously removed.
-      setIsFocusPinned(true);
-      onFocusPinnedChange?.();
       // A focus-mode send from the new-thread composer couldn't schedule
       // the advance at send time (no session id yet). Now that the brand-new
       // session is pinned and identified, schedule it (issue #120).
@@ -4859,7 +4861,6 @@ export function SessionView({
             }
             setSelectedReasoningEffort(session.reasoningEffort || "medium");
             setSelectedServiceTier(session.serviceTier || "flex");
-            setIsFocusPinned(Boolean(session.focusPinnedAt));
             setSessionTitle(session.title);
             setTitleDialogOpen(false);
             // Branch-route unstarted flag (issue #364 + #381 P2).
@@ -4894,7 +4895,6 @@ export function SessionView({
           if (!cancelled) setProviderResolved(true);
         });
     } else {
-      setIsFocusPinned(false);
       setSessionTitle(undefined);
       setTitleDialogOpen(false);
       setSessionTranscript({ sessionId: null, events: [] });
@@ -5576,6 +5576,14 @@ export function SessionView({
     }
   }, [pullRequest, rightTab, mobilePanel]);
 
+  // The Task tab only exists while the session belongs to a task.
+  useEffect(() => {
+    if (task === null && (rightTab === "task" || mobilePanel === "task")) {
+      setRightTab("terminal");
+      if (mobilePanel === "task") setMobilePanel("terminal");
+    }
+  }, [task, rightTab, mobilePanel]);
+
   // Auto-switch away from Changes tab when there are no changes
   useEffect(() => {
     if (gitDiffLoaded && gitDiffFiles.length === 0 && branchDiffFiles.length === 0 && rightTab === "changes") {
@@ -6153,9 +6161,6 @@ export function SessionView({
             setStreamItems((prev) => [...prev, { type: "error", text, at: Date.now() }]);
           }
         }
-      } else if (data.type === "session_focus") {
-        if (isVisible()) setIsFocusPinned(Boolean(data.focusPinnedAt));
-        onFocusPinnedChange?.();
       } else if (data.type === "anita_event") {
         const adaEvent = data.event;
         if (adaEvent.type === "run.started") {
@@ -7667,23 +7672,6 @@ export function SessionView({
     [visibleStreamItems]
   );
 
-  const handleHeaderFocusPin = async () => {
-    if (!sessionId) return;
-    try {
-      if (isFocusPinned) {
-        await unpinSessionFocus(projectId, sessionId, worktreeId);
-        setIsFocusPinned(false);
-        toast.success("Session removed from radar");
-      } else {
-        await pinSessionFocus(projectId, sessionId, worktreeId);
-        setIsFocusPinned(true);
-        toast.success("Session added to radar");
-      }
-      onFocusPinnedChange?.();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update focus queue");
-    }
-  };
   const conversationFocusCountdown = getConversationCountdown(
     focusAdvanceCountdown,
     sessionId,
@@ -7775,6 +7763,7 @@ export function SessionView({
 
   const mobileSidebarTabs: { id: MobilePanel; label: string; icon: React.ReactNode }[] = [
     { id: "agent" as const, label: "Agent", icon: <MessageSquare className="h-4 w-4" /> },
+    ...(task ? [{ id: "task" as const, label: "Task", icon: <ListChecks className="h-4 w-4" /> }] : []),
     { id: "terminal" as const, label: "Terminal", icon: <TerminalSquare className="h-4 w-4" /> },
     ...(gitDiffFiles.length > 0 || branchDiffFiles.length > 0
       ? [{ id: "changes" as const, label: "Changes", icon: <Diff className="h-4 w-4" /> }]
@@ -7830,11 +7819,11 @@ export function SessionView({
                 <FocusConversationControls
                   variant="sidebar"
                   bindings={shortcutBindings}
-                  isOnRadar={isFocusPinned}
+                  taskStatus={task?.status ?? null}
                   autoAdvance={autoAdvance}
                   onNext={() => { onMobileSidebarClose?.(); onFocusSkip(); }}
                   onDone={() => { onMobileSidebarClose?.(); onFocusDone(); }}
-                  onAddToRadar={handleHeaderFocusPin}
+                  onReopen={() => { if (task) onReopenTask?.(task); }}
                   onToggleAutoAdvance={onToggleAutoAdvance}
                   countdown={conversationFocusCountdown}
                   parent={relationships?.parentSession ?? null}
@@ -8072,11 +8061,11 @@ export function SessionView({
             <FocusConversationControls
               variant="desktop"
               bindings={shortcutBindings}
-              isOnRadar={isFocusPinned}
+              taskStatus={task?.status ?? null}
               autoAdvance={autoAdvance}
               onNext={onFocusSkip}
               onDone={onFocusDone}
-              onAddToRadar={handleHeaderFocusPin}
+              onReopen={() => { if (task) onReopenTask?.(task); }}
               onToggleAutoAdvance={onToggleAutoAdvance}
               countdown={conversationFocusCountdown}
               parent={relationships?.parentSession ?? null}
@@ -9319,6 +9308,19 @@ export function SessionView({
           >
             {/* Tab bar — desktop only; mobile uses the header tabs */}
             <div className="hidden md:flex h-9 shrink-0 items-center border-b border-border bg-[#1c1c1e] px-2 gap-1">
+              {task && (
+                <button
+                  onClick={() => requestRightTab("task", { keepMobile: true })}
+                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    rightTab === "task"
+                      ? "bg-accent/30 text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <ListChecks className="h-3 w-3" />
+                  Task
+                </button>
+              )}
               <button
                 onClick={() => requestRightTab("terminal", { keepMobile: true })}
                 className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
@@ -9536,6 +9538,19 @@ export function SessionView({
                     preview={sourcePreview}
                     projectId={projectId}
                     worktreeId={worktreeId}
+                  />
+                </div>
+              )}
+              {rightTab === "task" && task && (
+                <div className="absolute inset-0 overflow-hidden bg-background">
+                  <TaskDetailsPanel
+                    task={task}
+                    activeSessionId={sessionId}
+                    onTaskChange={(updated) => onTaskChange?.(updated)}
+                    onDone={() => onFocusDone?.()}
+                    onReopen={() => onReopenTask?.(task)}
+                    onOpenSession={(target) => onOpenConversation?.(target)}
+                    onNewSession={() => onNewTaskSession?.(task)}
                   />
                 </div>
               )}

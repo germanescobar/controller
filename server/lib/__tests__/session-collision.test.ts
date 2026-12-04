@@ -47,7 +47,6 @@ import { projectStoreDir } from "../paths.js";
 import { getProjectWorktrees, invalidateWorktreeCache } from "../worktrees.js";
 import { getSession, saveSession, appendEvent, getProjectSessionSummaries, type SessionState } from "../sessions.js";
 import { getSessionSummaries } from "../sessions.js";
-import { buildSessionFocus, writeSessionFocus } from "../focus-state.js";
 
 function withTempHome(run: (home: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(path.join(os.tmpdir(), "session-collision-test-"));
@@ -391,7 +390,7 @@ test("getSessionSummaries populates `duplicates` on every copy of a colliding id
   });
 });
 
-test("project sidebar summaries match fresh per-worktree reads for focus, collisions, ordering and archives", async () => {
+test("project sidebar summaries match fresh per-worktree reads for collisions, ordering and archives", async () => {
   await withTempHome(async (home) => {
     const mainPath = path.join(home, "main");
     const featurePath = path.join(home, "feature");
@@ -408,18 +407,12 @@ test("project sidebar summaries match fresh per-worktree reads for focus, collis
     plantSessionInWorktree(featurePath, makeSession({ id: "shared", worktreeId: "wt-feature" }));
     plantSessionInWorktree(mainPath, makeSession({ id: "recent", worktreeId: "wt-main", lastActiveAt: "2026-10-18T00:00:00.000Z" }));
     plantSessionInWorktree(featurePath, makeSession({ id: "archived", worktreeId: "wt-feature", status: "archived" }));
-    await writeSessionFocus(buildSessionFocus("shared", {
-      focusPinnedAt: "2026-10-17T00:00:00.000Z",
-      focusDoneAt: undefined,
-      userUnpinned: undefined,
-    }));
     const worktrees = await getProjectWorktrees("proj-1");
     const bulk = await getProjectSessionSummaries("proj-1", worktrees);
     for (const worktree of worktrees) {
       assert.deepEqual(bulk[worktree.id], await getSessionSummaries(worktree.path, "proj-1"));
     }
     assert.deepEqual(bulk["wt-main"].map((session) => session.id), ["recent", "shared"]);
-    assert.equal(bulk["wt-main"][1].focusPinnedAt, "2026-10-17T00:00:00.000Z");
     assert.equal(bulk["wt-main"][1].duplicates?.[0].worktreeId, "wt-feature");
     assert.deepEqual(bulk["wt-feature"].map((session) => session.id), ["shared"]);
   });

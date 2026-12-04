@@ -26,7 +26,10 @@ export type ShortcutActionId =
   | "focusDone"
   | "focusAutoAdvance"
   | "filesPanelToggle"
-  | "filesPanelSearch";
+  | "filesPanelSearch"
+  | "commandPalette"
+  | "openCoordinator"
+  | "openBoard";
 
 export interface ShortcutActionSpec {
   id: ShortcutActionId;
@@ -39,26 +42,26 @@ export interface ShortcutActionSpec {
 export const SHORTCUT_ACTIONS: ShortcutActionSpec[] = [
   {
     id: "focusAdvanceNext",
-    label: "Next session",
+    label: "Next task",
     description:
-      "Advance to the next focus-queue session. While an advance countdown is pending, this commits the advance immediately instead of waiting.",
+      "Mark the current task seen and open the next task in the queue (Needs attention, then In Review). While an advance countdown is pending, this commits the advance immediately instead of waiting.",
   },
   {
     id: "focusStay",
-    label: "Stay on session",
-    description: "Cancel a pending focus-queue advance countdown.",
+    label: "Stay on task",
+    description: "Cancel a pending advance countdown.",
   },
   {
     id: "focusDone",
-    label: "Mark session done",
+    label: "Mark task done",
     description:
-      "Remove the active session from the focus queue. No-op when no session is open.",
+      "Move the current task to Done and open the next one. No-op when the open conversation is not part of a task.",
   },
   {
     id: "focusAutoAdvance",
     label: "Toggle auto-advance",
     description:
-      "Toggle the post-reply auto-advance countdown on or off. When off, replies stay on the current session until you hit Next or Mark Done manually. Next always advances regardless of this setting.",
+      "Toggle the post-reply auto-advance countdown on or off. When off, replies stay on the current task until you hit Next or Mark Done manually. Next always advances regardless of this setting.",
   },
   {
     id: "filesPanelToggle",
@@ -71,6 +74,23 @@ export const SHORTCUT_ACTIONS: ShortcutActionSpec[] = [
     label: "Find file",
     description:
       "Open a fuzzy file finder scoped to the active worktree. Type to filter by path; Enter jumps to the selected file in the Files panel.",
+  },
+  {
+    id: "commandPalette",
+    label: "Go to…",
+    description: "Open the palette to jump to any project coordinator or task by fuzzy search.",
+  },
+  {
+    id: "openCoordinator",
+    label: "Open coordinator",
+    description:
+      "Open the coordinator of the current task's project (or of the active project), creating it on first use.",
+  },
+  {
+    id: "openBoard",
+    label: "Open task board",
+    description:
+      "Open the task board. On the board, use the arrow keys or h/j/k/l to move, Enter to open a task, and d to mark it Done.",
   },
 ];
 
@@ -97,6 +117,9 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   focusAutoAdvance: "ctrl-t",
   filesPanelToggle: "cmd-b",
   filesPanelSearch: "cmd-p",
+  commandPalette: "cmd-k",
+  openCoordinator: "cmd-shift-c",
+  openBoard: "cmd-shift-b",
 };
 
 /** Reserved OS / browser chords we warn about (but don't block). */

@@ -27,7 +27,7 @@ import { realpathSync, statSync } from "node:fs";
  */
 
 /*
- * Ids used as file-name components (sessions, schedules, queues, focus and
+ * Ids used as file-name components (sessions, schedules, queues, tasks, and
  * goal sidecars) must never escape their store directory (issue #453).
  * Express decodes route params, so `..%2F..%2Fx` would otherwise resolve
  * outside the store. Real ids are uuids (Claude, Codex, schedules) or
@@ -162,27 +162,25 @@ export function worktreesRegistryFile(): string {
   return path.join(orchestratorHome(), "worktrees.json");
 }
 
-// --- Session Focus ---
+// --- Tasks ---
 
-/**
- * Directory holding per-session focus sidecars. Controller-owned
- * focus-queue state lives here, keyed by the provider-generated
- * (globally unique) session id, rather than on the
- * orchestrator-owned `.coding-agent/sessions/<id>.json` file. The
- * separation survives any future provider that re-introduces an
- * on-disk writer (it would silently drop unknown top-level
- * fields) and legacy resumed sessions the agent still
- * co-writes via the `.coding-agent/sessions/` fallback. See
- * #139 / #165.
- */
-export function sessionFocusDir(): string {
-  return path.join(orchestratorHome(), "focus");
+/** Directory holding one JSON record per task (`<taskId>.json`). */
+export function tasksDir(): string {
+  return path.join(orchestratorHome(), "tasks");
 }
 
-/** Per-session focus sidecar, keyed by the session id. */
-export function sessionFocusFile(sessionId: string): string {
-  assertSafeId(sessionId, "session");
-  return path.join(sessionFocusDir(), `${sessionId}.json`);
+/** Per-task record, keyed by the task id. */
+export function taskFile(taskId: string): string {
+  assertSafeId(taskId, "task");
+  return path.join(tasksDir(), `${taskId}.json`);
+}
+
+/**
+ * Marker written once the one-time radar → tasks backfill has run, so it
+ * never runs twice. Lives outside `tasksDir()` so listing tasks never sees it.
+ */
+export function tasksBackfillMarkerFile(): string {
+  return path.join(orchestratorHome(), "tasks-backfill.json");
 }
 
 // --- Session Goals (issue #339) ---

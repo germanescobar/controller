@@ -25,6 +25,11 @@ export interface StartSessionInProcessParams {
   provider?: string;
   model?: string;
   mode?: "default" | "plan";
+  title?: string;
+  /* Session that spawned this one (`--parent`). */
+  parentId?: string;
+  /* Task the new session joins. */
+  taskId?: string;
 }
 
 export async function startSessionInProcess(
@@ -42,6 +47,9 @@ export async function startSessionInProcess(
     model: params.model,
     mode: params.mode ?? "default",
     attachmentIds: [],
+    title: params.title,
+    parentId: params.parentId,
+    taskId: params.taskId,
   });
 
   // The shim resolves `settled` via the capturing response; surface any
@@ -52,7 +60,7 @@ export async function startSessionInProcess(
 
   const { status, body } = await settled;
   if (status >= 400 || typeof body.sessionId !== "string" || !body.sessionId) {
-    throw new Error(body.error ?? `Failed to start scheduled session (HTTP ${status})`);
+    throw new Error(body.error ?? `Failed to start session (HTTP ${status})`);
   }
   return { sessionId: body.sessionId, url: body.url ?? "" };
 }

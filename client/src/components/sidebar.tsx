@@ -11,13 +11,12 @@ import {
   Settings,
   Trash2,
   Pencil,
-  MessageSquare,
   Archive,
   Loader2,
-  CheckCircle2,
   RotateCw,
   AlertTriangle,
   HelpCircle,
+  Compass,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PullRequestBadge } from "@/components/PullRequestBadge";
@@ -30,7 +29,6 @@ import {
   deleteWorktree,
   archiveSession,
   fetchArchiveBlockers,
-  markSessionFocusDone,
   updateSessionTitle,
   fetchWorktreeSetupLog,
   runWorktreeSetup,
@@ -42,7 +40,10 @@ import {
   type WorktreeSetupEvent,
   type ArchiveBlocker,
   type RuntimeSnapshot,
+  type TaskView,
 } from "../api.ts";
+import { TaskQueue } from "@/components/task-queue";
+import { SessionProviderIcon } from "@/components/provider-icon";
 import {
   groupSessionsByParent,
   isSubtreeExpandedByDefault,
@@ -70,7 +71,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { canonicalProviderId } from "@/lib/provider-id";
 import { DOCS_URL } from "@/lib/links";
 import { SidebarRefreshQueue, type SidebarRefreshScopes } from "../lib/sidebar-refresh-queue.ts";
 
@@ -121,17 +121,17 @@ interface SidebarProps {
   onShowArchived: (projectId: string) => void;
   /** Confirm before deleting the active editor's project or worktree. */
   onBeforeRemove?: (target: { projectId: string; worktreeId?: string }) => boolean;
-  /**
-   * The canonical sorted focus queue, owned by App (which overlays
-   * per-session handled timestamps and runs `sortFocusQueue`). The
-   * sidebar uses this for rendering and App uses its first row for
-   * navigation. The sidebar still emits a *raw* version
-   * of this via `onFocusQueueChange` so App can apply its visit
-   * overlay in one place.
-   */
-  focusQueue?: FocusQueueItem[];
-  onFocusQueueChange?: (queue: FocusQueueItem[]) => void;
-  focusRefreshKey?: number;
+  /* Active tasks for the queue (design §4). */
+  tasks: TaskView[];
+  boardOpen: boolean;
+  onOpenBoard: () => void;
+  onOpenTask: (task: TaskView) => void;
+  onMarkTaskDone: (task: TaskView) => void;
+  onOpenTaskPullRequest: (task: TaskView) => void;
+  /* Open (creating on first use) the project's coordinator session. */
+  onOpenCoordinator: (projectId: string) => void;
+  /* Bumped by App to force a full sidebar reload. */
+  refreshKey?: number;
   // The scopes that need re-fetching, accumulated by App.tsx across
   // the 50 ms debounce window. The sidebar fans out into one
   // targeted refresh per scope instead of re-walking every worktree
@@ -141,7 +141,7 @@ interface SidebarProps {
   //
   // Publishing every scope (not just the last event) matters because
   // a burst that lands within the debounce window can touch multiple
-  // distinct targets — e.g. a focus pin in worktree A and a session
+  // distinct targets — e.g. a session added in worktree A and a session
   // update in worktree B. Publishing only the last event would drop
   // A's update; the accumulated list preserves it. `counter` is
   // monotonic so the sidebar effect re-fires on identical payloads.
@@ -162,296 +162,6 @@ interface WorktreeWithSessions extends Worktree {
 interface ProjectWithWorktrees extends Project {
   worktrees: WorktreeWithSessions[];
   isExpanded: boolean;
-}
-
-export interface FocusQueueItem {
-  projectId: string;
-  projectName: string;
-  worktreeId: string;
-  worktreeName: string;
-  /** The worktree's PR, shown on the radar row when present. */
-  linkedPr?: Worktree["linkedPr"];
-  session: SessionSummary;
-  active: boolean;
-  /**
-   * True when the agent has paused on a user-input request or has
-   * a pending tool approval. Drives the highest-priority bucket in
-   * `sortFocusQueue` and the priority preference in
-   * `pickNextFocusItem`. Independent of `active`: Claude's
-   * structured-input pause kills the child so the session shows as
-   * inactive but still owes the user a reply.
-   */
-  awaitingInput?: boolean;
-  /**
-   * ISO timestamp of the last time the user explicitly advanced past
-   * this session with Next or auto-advance. Drives the
-   * visited/unvisited split in `sortFocusQueue` — finished sessions
-   * the user has not handled since their latest completion sit at the top
-   * ("triage pile"), and advancing past one sinks it below the unvisited
-   * pile so the user isn't bounced back to them on every cycle.
-   * Independent of `lastActiveAt`, which still tracks agent
-   * activity and ordering within the unfinished queue.
-   */
-  lastVisitedAt?: string;
-  /**
-   * Other per-worktree stores that hold a record for the same
-   * session id (issue #437). Populated by the server when a
-   * collision is detected and folded in by
-   * `dedupeFocusItemsBySessionId`; absent when the session is
-   * unique. The row UI uses this to render a "duplicate copy"
-   * badge and offer a "go to owner" hint.
-   */
-  duplicates?: Array<{
-    worktreeId: string;
-    worktreeName: string;
-    lastActiveAt: string;
-    eventsSize: number;
-  }>;
-}
-
-/**
- * Order radar (focus-pinned) sessions into priority buckets so the
- * most urgent items float to the top:
- *
- *   1. **Awaiting input** — items whose agent has paused on a
- *      `user.input_requested` prompt or has at least one pending
- *      tool approval. The user owes a reply to these; they sit at
- *      the very top, oldest-arrival first (`lastActiveAt` asc).
- *      The `active` flag doesn't matter here — Claude's
- *      structured-input pause kills the child so a session can be
- *      inactive and still awaiting.
- *   2. **Finished, unvisited** — the triage pile. Items whose agent
- *      finished and the user has not yet explicitly advanced past that
- *      completion. A new completion after a prior visit returns here.
- *      Merely opening one does not change its position. Most recent completion
- *      first (`lastActiveAt` desc) so newly finished work leads the pile.
- *      Advancing past a session sinks it into the next bucket so the user isn't bounced back to it
- *      on every cycle.
- *   3. **Finished, visited** — items the user has already handled.
- *      Most-recently-handled at the very bottom of this
- *      sub-bucket (`lastVisitedAt` asc, ties on array order) so
- *      the freshest look sits closest to the running pile below.
- *   4. **Running (active)** — sessions where the agent is still
- *      working. Oldest-running first, so the most recently
- *      started running session lands at the very bottom of the
- *      queue (`lastActiveAt` asc).
- *
- * Within each bucket, ties on the sort key fall back to the
- * caller's array order (Array#sort is stable).
- *
- * Pure: does not mutate the input.
- */
-export function sortFocusQueue(items: FocusQueueItem[]): FocusQueueItem[] {
-  const hasUnseenCompletion = (item: FocusQueueItem) => {
-    if (!item.lastVisitedAt) return true;
-    return (
-      new Date(item.session.lastActiveAt).getTime() >
-      new Date(item.lastVisitedAt).getTime()
-    );
-  };
-
-  const awaiting = items
-    .filter((item) => item.awaitingInput)
-    .sort(
-      (a, b) =>
-        new Date(a.session.lastActiveAt).getTime() -
-        new Date(b.session.lastActiveAt).getTime(),
-    );
-
-  const finishedUnvisited = items
-    .filter(
-      (item) =>
-        !item.awaitingInput && !item.active && hasUnseenCompletion(item),
-    )
-    .sort(
-      (a, b) =>
-        new Date(b.session.lastActiveAt).getTime() -
-        new Date(a.session.lastActiveAt).getTime(),
-    );
-
-  const finishedVisited = items
-    .filter(
-      (item) =>
-        !item.awaitingInput && !item.active && !hasUnseenCompletion(item),
-    )
-    .sort(
-      (a, b) =>
-        new Date(a.lastVisitedAt!).getTime() -
-        new Date(b.lastVisitedAt!).getTime(),
-    );
-
-  const running = items
-    .filter((item) => !item.awaitingInput && item.active)
-    .sort(
-      (a, b) =>
-        new Date(a.session.lastActiveAt).getTime() -
-        new Date(b.session.lastActiveAt).getTime(),
-    );
-
-  return [...awaiting, ...finishedUnvisited, ...finishedVisited, ...running];
-}
-
-/**
- * Mark one queue item as handled, then return the queue in its new
- * canonical order. Navigation intentionally happens after this step
- * so Next and auto-advance always open the new first row.
- */
-export function markFocusItemHandled(
-  items: FocusQueueItem[],
-  sessionId: string,
-  handledAt: string,
-): FocusQueueItem[] {
-  return sortFocusQueue(
-    items.map((item) =>
-      item.session.id === sessionId
-        ? { ...item, lastVisitedAt: handledAt }
-        : item,
-    ),
-  );
-}
-
-/**
- * Dedupe focus-queue items by session id (issue #437). A
- * colliding session id appears once per worktree store that
- * holds it; without dedupe the focus queue would show the same
- * conversation in two rows. The kept row follows the same
- * owner-pick rule the server uses: most-recently-active copy,
- * ties broken by events-file size, then worktree id lexically. The dropped copies
- * contribute to the kept row's `duplicates` field so the UI
- * can still render a "duplicate copy" badge.
- */
-export function dedupeFocusItemsBySessionId(
-  items: FocusQueueItem[]
-): FocusQueueItem[] {
-  const byId = new Map<string, FocusQueueItem>();
-  for (const item of items) {
-    if (!item || !item.session || typeof item.session.id !== "string") continue;
-    const existing = byId.get(item.session.id);
-    if (!existing) {
-      byId.set(item.session.id, item);
-      continue;
-    }
-    const winner = pickLocalFocusOwner(existing, item);
-    const loser = winner === existing ? item : existing;
-    byId.set(item.session.id, winner);
-    if (loser.worktreeId && loser.worktreeId !== winner.worktreeId) {
-      const list = Array.isArray(winner.duplicates)
-        ? winner.duplicates.slice()
-        : [];
-      list.push({
-        worktreeId: loser.worktreeId,
-        worktreeName: loser.worktreeName,
-        lastActiveAt: loser.session.lastActiveAt,
-        eventsSize: 0,
-      });
-      winner.duplicates = list;
-    }
-  }
-  // Preserve the input order so the focus queue doesn't reshuffle
-  // on every re-render. The first occurrence of each id wins the
-  // ordering slot; subsequent occurrences are folded into the
-  // first's `duplicates`.
-  const seen = new Set<string>();
-  const out: FocusQueueItem[] = [];
-  for (const item of items) {
-    if (!item || !item.session || typeof item.session.id !== "string") continue;
-    if (seen.has(item.session.id)) continue;
-    seen.add(item.session.id);
-    out.push(byId.get(item.session.id)!);
-  }
-  return out;
-}
-
-/**
- * Local owner-pick used by the focus-queue dedupe. Mirrors the
- * server's `pickOwner` (most-recently-active, then largest events
- * file, then lexically smallest worktree id) so the row the user sees on
- * On Radar matches the row the CLI's `sessions list` would
- * print.
- */
-function pickLocalFocusOwner(
-  a: FocusQueueItem,
-  b: FocusQueueItem
-): FocusQueueItem {
-  const aActive = new Date(a.session.lastActiveAt ?? 0).getTime();
-  const bActive = new Date(b.session.lastActiveAt ?? 0).getTime();
-  if (Number.isFinite(aActive) && Number.isFinite(bActive) && aActive !== bActive) {
-    return aActive > bActive ? a : b;
-  }
-  const aSize = b.duplicates?.find((copy) => copy.worktreeId === a.worktreeId)?.eventsSize ?? 0;
-  const bSize = a.duplicates?.find((copy) => copy.worktreeId === b.worktreeId)?.eventsSize ?? 0;
-  if (aSize !== bSize) return aSize > bSize ? a : b;
-  const aId = a.worktreeId ?? "";
-  const bId = b.worktreeId ?? "";
-  return aId <= bId ? a : b;
-}
-
-function CodexLogo({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className={className}
-      fill="currentColor"
-    >
-      <path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654 2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997z" />
-    </svg>
-  );
-}
-
-function ClaudeLogo({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className={className}
-      fill="currentColor"
-    >
-      <path d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z" />
-    </svg>
-  );
-}
-
-function AnitaLogo({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      className={className}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <circle cx="11" cy="4" r="2" />
-      <circle cx="18" cy="8" r="2" />
-      <circle cx="20" cy="16" r="2" />
-      <path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />
-    </svg>
-  );
-}
-
-function SessionProviderIcon({
-  provider,
-  className,
-}: {
-  provider?: string;
-  className?: string;
-}) {
-  // Anita is the default provider — sessions created by the Anita CLI don't
-  // persist a `provider` field, so a missing/empty value means "anita".
-  // The legacy "ada" id resolves to "anita" too.
-  if (canonicalProviderId(provider) === "anita") {
-    return <AnitaLogo className={className} />;
-  }
-  if (provider === "codex") {
-    return <CodexLogo className={className} />;
-  }
-  if (provider === "claude") {
-    return <ClaudeLogo className={className} />;
-  }
-  return <MessageSquare className={className} />;
 }
 
 function worktreeVisibilityKey(projectId: string, worktreeId: string): string {
@@ -484,6 +194,44 @@ export function DestructiveConfirmButton({
         label ?? "Delete"
       )}
     </Button>
+  );
+}
+
+/*
+ * The project's coordinator, pinned as the first entry of an expanded
+ * project (design §4). Opening it creates the coordinator on first use.
+ */
+function CoordinatorEntry({
+  active,
+  running,
+  needsAttention,
+  onOpen,
+}: {
+  active: boolean;
+  running: boolean;
+  needsAttention: boolean;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      data-testid="sidebar-coordinator"
+      className={cn(
+        "flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors",
+        active
+          ? "bg-sidebar-accent text-sidebar-foreground"
+          : "text-sidebar-foreground/80 hover:bg-sidebar-accent",
+      )}
+    >
+      <Compass className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate text-left">Coordinator</span>
+      {needsAttention ? (
+        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-label="Needs attention" />
+      ) : running ? (
+        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-muted-foreground" aria-label="Running" />
+      ) : null}
+    </button>
   );
 }
 
@@ -531,9 +279,14 @@ export function Sidebar({
   onProjectsChanged,
   onSettings,
   onBeforeRemove,
-  focusQueue: focusQueueProp,
-  onFocusQueueChange,
-  focusRefreshKey,
+  tasks,
+  boardOpen,
+  onOpenBoard,
+  onOpenTask,
+  onMarkTaskDone,
+  onOpenTaskPullRequest,
+  onOpenCoordinator,
+  refreshKey,
   pendingProjectRefreshes,
 }: SidebarProps) {
   const [projectData, setProjectData] = useState<ProjectWithWorktrees[]>([]);
@@ -545,8 +298,7 @@ export function Sidebar({
   // at least one pending tool approval. The runtime map reports this
   // independently of `active` (Claude's structured-input pause kills
   // the child process, so the session is `active: false` but still
-  // needs the user's attention). Surfaced at the very top of the
-  // focus queue.
+  // needs the user's attention). Drives the coordinator's attention dot.
   const [awaitingInputSessionIds, setAwaitingInputSessionIds] = useState<
     Set<string>
   >(new Set());
@@ -558,8 +310,7 @@ export function Sidebar({
   // expanded. The set is keyed by parent id; a parent with no
   // entry is collapsed (or auto-expanded on first render via
   // `isSubtreeExpandedByDefault`). The state is per-component
-  // instance — the sidebar starts fresh on every mount, which
-  // matches the existing focus-queue behavior.
+  // instance — the sidebar starts fresh on every mount.
   const [expandedSubtreeIds, setExpandedSubtreeIds] = useState<
     Set<string>
   >(new Set());
@@ -699,54 +450,6 @@ export function Sidebar({
     streamError: string | null;
   } | null>(null);
   const setupRunCancelRef = useRef<(() => void) | null>(null);
-
-  // Raw focus items: project/worktree/session metadata plus the
-  // runtime flags (active, awaitingInput). Computed here because
-  // the sidebar owns the projectData / runtime fetches. App applies
-  // the visit-timestamp overlay and runs the canonical sort; the
-  // sorted queue comes back via `focusQueueProp` and is what we
-  // render.
-  const rawFocusItems = useMemo<FocusQueueItem[]>(() => {
-    const items = projectData.flatMap((project) =>
-      project.worktrees.flatMap((worktree) =>
-        worktree.sessions
-          .filter((session) => Boolean(session.focusPinnedAt))
-          .map((session) => ({
-            projectId: project.id,
-            projectName: project.name,
-            worktreeId: worktree.id,
-            worktreeName: worktree.name,
-            linkedPr: worktree.linkedPr,
-            session,
-            active: activeSessionIds.has(session.id),
-            awaitingInput: awaitingInputSessionIds.has(session.id) || undefined,
-            // Issue #437: the server stamps `duplicates` on every
-            // copy of a colliding session id (the field lists the
-            // other worktree stores). We carry it through here so
-            // the focus-queue row can render a "duplicate copy"
-            // badge and offer a "go to owner" hint.
-            duplicates: Array.isArray(session.duplicates)
-              ? session.duplicates
-              : undefined,
-          })),
-      ),
-    );
-    return dedupeFocusItemsBySessionId(items);
-  }, [activeSessionIds, awaitingInputSessionIds, projectData]);
-
-  // The canonical, sorted queue lives in App (it has the visit
-  // overlay + final sort). On the very first paint (before App has
-  // emitted its first sorted value) fall back to a local sort using
-  // the raw items so the sidebar has something to render.
-  const fallbackQueue = useMemo(
-    () => sortFocusQueue(rawFocusItems),
-    [rawFocusItems],
-  );
-  const focusQueue = focusQueueProp ?? fallbackQueue;
-
-  useEffect(() => {
-    onFocusQueueChange?.(rawFocusItems);
-  }, [rawFocusItems, onFocusQueueChange]);
 
   const refreshActiveSessions = useCallback(async () => {
     // One bulk request replaces the previous per-session /runtime polling loop
@@ -963,7 +666,7 @@ export function Sidebar({
 
   useEffect(() => {
     loadAll().catch(() => {});
-  }, [loadAll, focusRefreshKey, projects, archivedIds]);
+  }, [loadAll, refreshKey, projects, archivedIds]);
 
   // Reconcile the newly active project's entire subtree. The queue
   // serializes this with full and lifecycle refreshes.
@@ -1176,22 +879,6 @@ export function Sidebar({
     }
   };
 
-  const handleFocusDone = async (item: FocusQueueItem) => {
-    try {
-      await markSessionFocusDone(
-        item.projectId,
-        item.session.id,
-        item.worktreeId,
-      );
-      toast.success("Session marked done");
-      await loadAll();
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to update focus queue",
-      );
-    }
-  };
-
   const openSetupLog = async (
     projectId: string,
     projectName: string,
@@ -1370,85 +1057,15 @@ export function Sidebar({
   return (
     <aside className="flex h-full flex-col border-r border-border bg-sidebar" style={{ width: "100%" }}>
       <ScrollArea className="flex-1 overflow-hidden px-3">
-        <div className="flex items-center justify-between gap-2 py-3">
-          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            On radar
-          </span>
-        </div>
-
-        <div className="flex flex-col gap-1 pb-3">
-          {focusQueue.length === 0 ? (
-            <span className="px-3 py-2 text-xs text-muted-foreground">
-              No sessions on radar
-            </span>
-          ) : (
-            focusQueue.map((item) => (
-              <div
-                key={`${item.projectId}:${item.worktreeId}:${item.session.id}`}
-                className="group/focus flex items-center"
-              >
-                <button
-                  onClick={() =>
-                    onSelectSession(
-                      item.projectId,
-                      item.session.id,
-                      item.worktreeId,
-                    )
-                  }
-                  className={cn(
-                    "flex flex-1 items-start justify-between gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors min-w-0",
-                    item.session.id === activeSessionId
-                      ? "bg-sidebar-accent text-sidebar-foreground"
-                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent",
-                  )}
-                >
-                  <span className="flex min-w-0 flex-1 items-start gap-2">
-                    <SessionProviderIcon
-                      provider={item.session.provider}
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-left">
-                        {item.session.title || item.session.id.slice(0, 8)}
-                      </span>
-                      <span className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
-                        <span className="min-w-0 flex-1 truncate text-left">
-                          {item.projectName} / {item.worktreeName}
-                        </span>
-                        {item.linkedPr && (
-                          <PullRequestBadge
-                            nested
-                            number={item.linkedPr.number}
-                            state={item.linkedPr.state}
-                            onClick={() =>
-                              onOpenPullRequest(item.projectId, item.worktreeId, item.session.id)
-                            }
-                            className="text-[11px]"
-                          />
-                        )}
-                      </span>
-                    </span>
-                  </span>
-                  {item.active ? (
-                    <Loader2 className="hidden h-3 w-3 shrink-0 animate-spin text-muted-foreground md:inline md:group-hover/focus:hidden" />
-                  ) : null}
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleFocusDone(item);
-                    }}
-                    className="inline-flex shrink-0 rounded p-0.5 text-muted-foreground hover:text-sidebar-foreground transition-colors md:hidden md:group-hover/focus:inline-flex"
-                    title="Mark done"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  </span>
-                </button>
-              </div>
-            ))
-          )}
-        </div>
+        <TaskQueue
+          tasks={tasks}
+          activeSessionId={activeSessionId}
+          boardOpen={boardOpen}
+          onOpenBoard={onOpenBoard}
+          onOpenTask={onOpenTask}
+          onMarkDone={onMarkTaskDone}
+          onOpenPullRequest={onOpenTaskPullRequest}
+        />
 
         <Separator />
 
@@ -1521,12 +1138,37 @@ export function Sidebar({
 
                 {project.isExpanded && (
                   <div className="ml-4 flex flex-col">
+                    <CoordinatorEntry
+                      active={Boolean(
+                        project.coordinatorSessionId &&
+                          project.coordinatorSessionId === activeSessionId,
+                      )}
+                      running={Boolean(
+                        project.coordinatorSessionId &&
+                          activeSessionIds.has(project.coordinatorSessionId),
+                      )}
+                      needsAttention={Boolean(
+                        project.coordinatorSessionId &&
+                          awaitingInputSessionIds.has(project.coordinatorSessionId),
+                      )}
+                      onOpen={() => onOpenCoordinator(project.id)}
+                    />
                     {project.worktrees.length === 0 ? (
                       <span className="px-4 py-1.5 text-xs text-muted-foreground">
                         No worktrees
                       </span>
                     ) : (
-                      project.worktrees.map((worktree) => {
+                      project.worktrees.map((listedWorktree) => {
+                        // The coordinator is pinned above the tree, so
+                        // the main worktree does not list it again.
+                        const worktree = listedWorktree.isMain && project.coordinatorSessionId
+                          ? {
+                              ...listedWorktree,
+                              sessions: listedWorktree.sessions.filter(
+                                (session) => session.id !== project.coordinatorSessionId,
+                              ),
+                            }
+                          : listedWorktree;
                         const storedVisibleSessionCount =
                           visibleSessionCounts[
                             worktreeVisibilityKey(project.id, worktree.id)
@@ -1610,18 +1252,23 @@ export function Sidebar({
                                 )}
                               >
                               <ServerToggleButton projectId={project.id} worktree={worktree} />
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onNewThread(project.id, worktree.id);
-                                }}
-                                disabled={worktree.presence === "missing" || worktree.presence === "removed"}
-                                title={`New conversation in ${worktree.name}`}
-                                aria-label={`New conversation in ${worktree.name}`}
-                                className="rounded p-1 text-muted-foreground hover:text-sidebar-foreground transition-all"
-                              >
-                                <PenSquare className="h-3.5 w-3.5" />
-                              </button>
+                              {/* Feature-worktree conversations belong to tasks: they start from
+                                  `tasks create` or "New session on this task", so the task is
+                                  known before the agent runs. Only main offers a free conversation. */}
+                              {worktree.isMain && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onNewThread(project.id, worktree.id);
+                                  }}
+                                  disabled={worktree.presence === "missing" || worktree.presence === "removed"}
+                                  title={`New conversation in ${worktree.name}`}
+                                  aria-label={`New conversation in ${worktree.name}`}
+                                  className="rounded p-1 text-muted-foreground hover:text-sidebar-foreground transition-all"
+                                >
+                                  <PenSquare className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {!worktree.isMain && worktree.presence !== "removed" && (
                                 <button
                                   onClick={(e) => {

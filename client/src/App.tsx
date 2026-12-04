@@ -13,19 +13,24 @@ import {
 import { toast } from "sonner";
 import {
   archiveSession,
+  createTaskSession,
+  deleteWorktree,
+  ensureCoordinator,
   fetchProjects,
-  markSessionFocusDone,
+  fetchWorktreeRemovalOffer,
+  markTaskDone,
+  markTaskSeen,
+  reopenTask,
   subscribeProjectEvents,
   type Project,
   type ProjectEvent,
+  type TaskView,
 } from "./api.ts";
 import type { ControllerLinkTarget } from "../../shared/conversation-links.ts";
-import {
-  Sidebar,
-  markFocusItemHandled,
-  sortFocusQueue,
-  type FocusQueueItem,
-} from "./components/sidebar.tsx";
+import { Sidebar } from "./components/sidebar.tsx";
+import { TaskBoard } from "./components/TaskBoard.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
+import { useNavigationShortcuts } from "./lib/useNavigationShortcuts.ts";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { ProjectSetup } from "./pages/ProjectSetup.tsx";
 import { EditProject } from "./pages/EditProject.tsx";
@@ -40,16 +45,13 @@ import {
   useShortcutBindingsContext,
 } from "./lib/useShortcutBindings.tsx";
 import { FileIndexProvider } from "./lib/useFileIndex.tsx";
-import { pickFirstFocusItem } from "./lib/focus-advance.ts";
+import { TasksProvider, useTaskForSession, useTasks } from "./lib/useTasks.tsx";
+import { pickNextTask } from "../../shared/tasks.ts";
 import {
   confirmNewEditsAfterAwait,
   editorWillUnmount,
   focusDestinationNeedsConfirmation,
 } from "./lib/dirty-navigation.ts";
-import {
-  loadSavedVisitedAt,
-  persistVisitedAt,
-} from "./lib/focus-visited-storage.ts";
 
 /**
  * Time the conversation panel shows its auto-advance countdown before
@@ -74,6 +76,7 @@ export type View =
   | { page: "edit-project"; projectId: string }
   | { page: "session"; projectId: string; worktreeId?: string; sessionId?: string }
   | { page: "archived-worktrees"; projectId: string }
+  | { page: "board" }
   | { page: "settings"; section: SettingsSection };
 
 class AppErrorBoundary extends Component<
@@ -128,7 +131,9 @@ export function App() {
   return (
     <ShortcutBindingsProvider>
       <FileIndexProvider>
-        <AppBody />
+        <TasksProvider>
+          <AppBody />
+        </TasksProvider>
       </FileIndexProvider>
     </ShortcutBindingsProvider>
   );
@@ -153,32 +158,15 @@ function AppBody() {
   const sessionSidebarTriggerRef = useRef<HTMLButtonElement>(null);
   const [mobileSessionHeading, setMobileSessionHeading] = useState<{ sessionId: string; title: string; context: string } | null>(null);
   const [prPanelRequest, setPrPanelRequest] = useState<{ worktreeId: string; id: number } | null>(null);
-  const [focusQueue, setFocusQueue] = useState<FocusQueueItem[]>([]);
-  const [focusRefreshKey, setFocusRefreshKey] = useState(0);
-  // Per-session "last handled" timestamp. Updated only when the user
-  // advances past a session with Next or committed auto-advance. Drives
-  // the visited/unvisited split in `sortFocusQueue` — finished
-  // sessions the user has not handled sit at the top of the
-  // finished block ("triage pile"), and advancing past one sinks it below
-  // the unvisited pile so the user isn't bounced back to them on
-  // every cycle. The persisted key retains its historical "visited"
-  // name for backwards compatibility.
-  //
-  // Hydrated from localStorage on first paint and persisted on
-  // every update so the triage pile survives a reload. Without
-  // persistence, a reload re-surfaces every pinned session as
-  // "fresh" again and loses the user's triage progress.
-  const [visitedAt, setVisitedAt] = useState<Record<string, string>>(
-    () => loadSavedVisitedAt(window.localStorage),
-  );
-  // Write-through to localStorage whenever `visitedAt` changes. A
-  // dedicated effect is cleaner than wrapping the setter because
-  // Watching the state guarantees we persist exactly the value that
-  // just became canonical. Persistence failures are swallowed inside
-  // `persistVisitedAt`; the in-memory state still works.
-  useEffect(() => {
-    persistVisitedAt(window.localStorage, visitedAt);
-  }, [visitedAt]);
+  const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
+  const tasksStore = useTasks();
+  const tasksRef = useRef<TaskView[]>(tasksStore.tasks);
+  tasksRef.current = tasksStore.tasks;
+  // Offer shown after a task moves to Done (design §3).
+  const [worktreeRemoval, setWorktreeRemoval] = useState<TaskView | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // Lets memoized handlers (Next) reach the latest `completeTask`.
+  const completeTaskRef = useRef<(task: TaskView) => Promise<TaskView | null>>(async () => null);
   // Post-reply auto-advance countdown: on by default. When off,
   // replies stay on the current session until the user hits Next,
   // Mark Done, or re-enables the toggle. The Next chord always
@@ -217,8 +205,6 @@ function AppBody() {
     { added: number; deleted: number } | null
   >(null);
   const pendingFocusAdvanceRef = useRef<PendingFocusAdvance | null>(null);
-  const focusQueueRef = useRef<FocusQueueItem[]>([]);
-  const visitedAtRef = useRef(visitedAt);
   const advanceTimerRef = useRef<number | null>(null);
   // The view to return to when settings is closed (the last non-settings view).
   const preSettingsViewRef = useRef<View>({ page: "empty" });
@@ -230,14 +216,6 @@ function AppBody() {
   const confirmDiscardSourceEdits = () =>
     !sourceEditorDirtyRef.current ||
     window.confirm("You have unsaved changes in this file. Discard them and continue?");
-
-  useEffect(() => {
-    focusQueueRef.current = focusQueue;
-  }, [focusQueue]);
-
-  useEffect(() => {
-    visitedAtRef.current = visitedAt;
-  }, [visitedAt]);
 
   const setView = (v: View, confirmed = false): boolean => {
     const current = viewRef.current;
@@ -265,77 +243,40 @@ function AppBody() {
 
   const closeSidebar = () => setSidebarOpen(false);
 
-  const handleFocusQueueChange = useCallback(
-    (queue: FocusQueueItem[]) => {
-      // Overlay the per-session handled timestamps onto the items the
-      // sidebar emitted, then sort via the shared helper. The sidebar
-      // builds the raw items (it owns the runtime / projectData
-      // fetches); App owns the visit tracking and the canonical
-      // ordering.
-      const withVisits = queue.map((item) => {
-        const visited = visitedAtRef.current[item.session.id];
-        if (visited === item.lastVisitedAt) return item;
-        return { ...item, lastVisitedAt: visited };
-      });
-      const sorted = sortFocusQueue(withVisits);
-      focusQueueRef.current = sorted;
-      setFocusQueue(sorted);
-    },
-    [],
-  );
-
-  /**
-   * Open a pinned focus item by switching the view to its session
-   * and closing the mobile sidebar if it's open. Hoisted above
-   * `commitPendingAdvance` so the countdown can reuse it.
-   */
-  const openFocusItem = useCallback((item: FocusQueueItem, confirmed = false) => {
-    if (!setView({
-      page: "session",
-      projectId: item.projectId,
-      worktreeId: item.worktreeId,
-      sessionId: item.session.id,
-    }, confirmed)) return false;
-    setActiveProjectId(item.projectId);
+  /** Open a task's primary session; returns false when navigation was cancelled. */
+  const openTask = useCallback((task: TaskView, confirmed = false) => {
+    const sessionId = task.primarySessionId ?? task.sessionIds[0];
+    if (!setView({ page: "session", projectId: task.projectId, worktreeId: task.worktreeId, sessionId }, confirmed)) {
+      return false;
+    }
+    setActiveProjectId(task.projectId);
     closeSidebar();
     return true;
   }, []);
 
   /**
-   * Compute the next focus item from the reordered queue, then
-   * commit the reorder only after navigation passes the editor guard.
+   * Next (design §8): mark the current task seen, then open the first queue
+   * item in Needs attention → In Review order, skipping Running tasks.
    */
-  const advancePastFocusItem = useCallback(
-    (sessionId: string) => {
-      const currentQueue = focusQueueRef.current;
-      const isPinned = currentQueue.some(
-        (item) => item.session.id === sessionId,
-      );
-      let reordered = currentQueue;
-
-      if (isPinned) {
-        const handledAt = new Date().toISOString();
-        reordered = markFocusItemHandled(
-          currentQueue,
-          sessionId,
-          handledAt,
-        );
+  const advancePastTask = useCallback(
+    (sessionId: string | undefined) => {
+      const current = tasksStore.taskForSession(sessionId);
+      const next = pickNextTask(tasksRef.current, current?.id);
+      if (next && !openTask(next)) return;
+      if (current) {
+        markTaskSeen(current.id)
+          .then(tasksStore.applyTask)
+          .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Failed to mark the task seen"));
       }
-
-      const next = pickFirstFocusItem(reordered, sessionId);
-      if (next && !openFocusItem(next)) return;
-      if (isPinned) {
-        const handledAt = reordered.find((item) => item.session.id === sessionId)?.lastVisitedAt;
-        if (handledAt) {
-          const nextVisitedAt = { ...visitedAtRef.current, [sessionId]: handledAt };
-          visitedAtRef.current = nextVisitedAt;
-          setVisitedAt(nextVisitedAt);
-        }
-        focusQueueRef.current = reordered;
-        setFocusQueue(reordered);
+      if (!next) toast.info("No other tasks need you right now");
+      // A merged or closed PR suggests Done; offer it as an accept action.
+      else if (next.prSuggestion) {
+        toast(`PR ${next.prSuggestion} — mark "${next.title}" Done?`, {
+          action: { label: "Mark Done", onClick: () => void completeTaskRef.current(next) },
+        });
       }
     },
-    [openFocusItem],
+    [openTask, tasksStore],
   );
 
   /**
@@ -353,8 +294,8 @@ function AppBody() {
       window.clearTimeout(advanceTimerRef.current);
       advanceTimerRef.current = null;
     }
-    advancePastFocusItem(pending.sentFromSessionId);
-  }, [advancePastFocusItem]);
+    advancePastTask(pending.sentFromSessionId);
+  }, [advancePastTask]);
 
   /**
    * Cancel a scheduled focus advance: clear the pending state and
@@ -498,6 +439,21 @@ function AppBody() {
     };
   }, [activeProjectId, scheduleEventsRefetch]);
 
+  /* Open the project's coordinator, creating it on first use (design §2.1). */
+  const handleOpenCoordinator = async (projectId: string) => {
+    try {
+      const coordinator = await ensureCoordinator(projectId);
+      if (coordinator.created) loadProjects();
+      handleSelectSession(projectId, coordinator.sessionId, coordinator.worktreeId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to open the coordinator");
+    }
+  };
+
+  const handleOpenBoard = () => {
+    if (setView({ page: "board" })) closeSidebar();
+  };
+
   const handleSelectProject = (projectId: string) => {
     if (setView({ page: "session", projectId })) setActiveProjectId(projectId);
   };
@@ -604,15 +560,22 @@ function AppBody() {
   };
 
   const activeView = view;
-  const currentFocusIndex =
-    activeView.page === "session" && activeView.sessionId
-      ? focusQueue.findIndex(
-          (item) =>
-            item.projectId === activeView.projectId &&
-            item.worktreeId === (activeView.worktreeId ?? item.worktreeId) &&
-            item.session.id === activeView.sessionId
-        )
-      : -1;
+  const currentTask = useTaskForSession(activeView.page === "session" ? activeView.sessionId : undefined) ?? null;
+
+  // Leaving a task (opening another task's session, a non-task session, or
+  // another view) marks it seen, so its unseen dot clears once you have
+  // looked at it. Merely opening a task does not.
+  const currentTaskId = currentTask?.id;
+  const previousTaskIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const previousTaskId = previousTaskIdRef.current;
+    previousTaskIdRef.current = currentTaskId;
+    if (!previousTaskId || previousTaskId === currentTaskId) return;
+    if (!tasksRef.current.find((task) => task.id === previousTaskId)?.unseen) return;
+    markTaskSeen(previousTaskId)
+      .then(tasksStore.applyTask)
+      .catch((error: unknown) => console.warn("Failed to mark the task seen", error));
+  }, [currentTaskId, tasksStore.applyTask]);
 
   // Clear the mobile diff summary whenever the active session changes
   // (or closes). SessionView re-syncs it via `onDiffSummary` once the
@@ -622,34 +585,6 @@ function AppBody() {
     setMobileDiffSummary(null);
   }, [activeView.page === "session" ? activeView.sessionId : null]);
 
-  // When handled timestamps change, re-sort the queue so handled items
-  // sink below the unvisited triage pile. Avoid an infinite loop
-  // by checking that the timestamps are actually different before
-  // triggering the sort.
-  useEffect(() => {
-    setFocusQueue((current) => {
-      const withVisits = current.map((item) => {
-        const visited = visitedAt[item.session.id];
-        if (visited === item.lastVisitedAt) return item;
-        return { ...item, lastVisitedAt: visited };
-      });
-      const sorted = sortFocusQueue(withVisits);
-      // Bail if nothing actually changed (same array reference,
-      // same item references). `sortFocusQueue` returns a fresh
-      // array even when order is unchanged, so we compare items.
-      if (
-        sorted.length === current.length &&
-        sorted.every((item, i) => item === current[i])
-      ) {
-        focusQueueRef.current = current;
-        return current;
-      }
-      focusQueueRef.current = sorted;
-      return sorted;
-    });
-  }, [visitedAt]);
-
-  const currentFocusItem = currentFocusIndex >= 0 ? focusQueue[currentFocusIndex] : null;
   const handleFocusSkip = () => {
     // If a countdown is already scheduled, `N` (and the **Next**
     // button) commit it immediately rather than skipping to a
@@ -658,13 +593,7 @@ function AppBody() {
       commitPendingAdvance();
       return;
     }
-    if (focusQueue.length === 0) {
-      toast.info("Focus queue is empty");
-      return;
-    }
-    const sentFromId =
-      currentFocusItem?.session.id ?? (activeView.page === "session" ? activeView.sessionId : undefined) ?? "";
-    advancePastFocusItem(sentFromId);
+    advancePastTask(activeView.page === "session" ? activeView.sessionId : undefined);
   };
 
   // Toggle the post-reply auto-advance countdown. Persists to
@@ -701,17 +630,8 @@ function AppBody() {
 
     try {
       await archiveSession(projectId, sessionId, worktreeId);
-      setFocusQueue((prev) =>
-        prev.filter(
-          (item) =>
-            !(
-              item.projectId === projectId &&
-              item.worktreeId === (worktreeId ?? item.worktreeId) &&
-              item.session.id === sessionId
-            )
-        )
-      );
-      setFocusRefreshKey((key) => key + 1);
+      setSidebarRefreshKey((key) => key + 1);
+      void tasksStore.refresh();
       loadProjects();
       const stillViewingSession = viewRef.current.page === "session" &&
         viewRef.current.projectId === projectId &&
@@ -726,59 +646,98 @@ function AppBody() {
     }
   };
 
+  /*
+   * Move a task to Done (design §3): marks it seen, offers worktree removal
+   * when nothing would be lost, and returns the updated task.
+   */
+  const completeTask = async (task: TaskView): Promise<TaskView | null> => {
+    try {
+      const done = await markTaskDone(task.id);
+      tasksStore.applyTask(done);
+      const offer = await fetchWorktreeRemovalOffer(task.id).catch(() => null);
+      if (offer?.eligible) setWorktreeRemoval(done);
+      return done;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to mark the task done");
+      return null;
+    }
+  };
+
+  completeTaskRef.current = completeTask;
+
+  /* Done (design §8): move the current task to Done, then open the next one. */
   const handleFocusDone = async () => {
     if (activeView.page !== "session" || !activeView.sessionId) return;
-    const projectId = activeView.projectId;
-    const worktreeId = currentFocusItem?.worktreeId ?? activeView.worktreeId;
+    const task = currentTask;
+    if (!task) {
+      toast.info("This conversation is not part of a task");
+      return;
+    }
+    if (task.status === "done") return;
     const sessionId = activeView.sessionId;
-    const nextQueue = focusQueue.filter(
-      (item) =>
-        !(
-          item.projectId === projectId &&
-          item.worktreeId === worktreeId &&
-          item.session.id === sessionId
-        )
-    );
-    const nextItem = nextQueue[0];
+    const nextTask = pickNextTask(tasksRef.current.filter((candidate) => candidate.id !== task.id), task.id);
     const willUnmountEditor = focusDestinationNeedsConfirmation(
       activeView,
-      nextItem && {
-        page: "session",
-        projectId: nextItem.projectId,
-        worktreeId: nextItem.worktreeId,
-        sessionId: nextItem.session.id,
-      },
+      nextTask
+        ? {
+            page: "session",
+            projectId: nextTask.projectId,
+            worktreeId: nextTask.worktreeId,
+            sessionId: nextTask.primarySessionId ?? nextTask.sessionIds[0],
+          }
+        : undefined,
     );
     if (willUnmountEditor && !confirmDiscardSourceEdits()) return;
     const approvedRevision = sourceEditorRevisionRef.current;
     const wasDirtyAtApproval = sourceEditorDirtyRef.current;
 
+    if (!(await completeTask(task))) return;
+    if (!nextTask) {
+      toast.success("All tasks handled");
+      return;
+    }
+    const stillViewingSession = viewRef.current.page === "session" && viewRef.current.sessionId === sessionId;
+    if (stillViewingSession && (!willUnmountEditor || confirmNewEditsAfterAwait(
+      approvedRevision,
+      sourceEditorRevisionRef.current,
+      wasDirtyAtApproval,
+      sourceEditorDirtyRef.current,
+      confirmDiscardSourceEdits,
+    ))) {
+      openTask(nextTask, willUnmountEditor);
+    }
+  };
+
+  /* "New session on this task": an empty session already attached to it. */
+  const handleNewTaskSession = async (task: TaskView) => {
     try {
-      await markSessionFocusDone(projectId, sessionId, worktreeId);
-      focusQueueRef.current = nextQueue;
-      setFocusQueue(nextQueue);
-      setFocusRefreshKey((key) => key + 1);
-
-      if (nextQueue.length === 0) {
-        toast.success("Focus queue complete");
-        return;
-      }
-
-      const stillViewingSession = viewRef.current.page === "session" &&
-        viewRef.current.projectId === projectId &&
-        viewRef.current.worktreeId === activeView.worktreeId &&
-        viewRef.current.sessionId === sessionId;
-      if (stillViewingSession && (!willUnmountEditor || confirmNewEditsAfterAwait(
-        approvedRevision,
-        sourceEditorRevisionRef.current,
-        wasDirtyAtApproval,
-        sourceEditorDirtyRef.current,
-        confirmDiscardSourceEdits,
-      ))) {
-        openFocusItem(nextItem, willUnmountEditor);
-      }
+      const created = await createTaskSession(task.id);
+      handleSelectSession(created.projectId, created.sessionId, created.worktreeId);
+      setSidebarRefreshKey((key) => key + 1);
+      void tasksStore.refresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update focus queue");
+      toast.error(err instanceof Error ? err.message : "Failed to start a session on the task");
+    }
+  };
+
+  const handleReopenTask = async (task: TaskView) => {
+    try {
+      tasksStore.applyTask(await reopenTask(task.id));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reopen the task");
+    }
+  };
+
+  const confirmWorktreeRemoval = async () => {
+    const task = worktreeRemoval;
+    setWorktreeRemoval(null);
+    if (!task) return;
+    try {
+      await deleteWorktree(task.projectId, task.worktreeId);
+      setSidebarRefreshKey((key) => key + 1);
+      toast.success(`Removed worktree ${task.worktreeName}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to remove the worktree");
     }
   };
 
@@ -804,7 +763,7 @@ function AppBody() {
       // cache which row it is. The commit resolves the new first item
       // after demoting the current session and applying any live queue
       // updates that arrived during the countdown.
-      if (!pickFirstFocusItem(focusQueueRef.current, sentFromSessionId)) return;
+      if (!pickNextTask(tasksRef.current, tasksStore.taskForSession(sentFromSessionId)?.id)) return;
       // Replace any existing pending advance (the user sent again
       // before the previous countdown finished). The new origin
       // session is what matters; we restart the clock.
@@ -824,8 +783,7 @@ function AppBody() {
     [
       autoAdvance,
       commitPendingAdvance,
-      cancelPendingAdvance,
-      shortcutBindings.bindings,
+      tasksStore,
     ],
   );
 
@@ -853,6 +811,19 @@ function AppBody() {
     onToggleAutoAdvance: handleToggleAutoAdvance,
     onCancelAdvance: pendingFocusAdvance ? cancelPendingAdvance : undefined,
     onCommitAdvance: pendingFocusAdvance ? commitPendingAdvance : undefined,
+  });
+
+  // Task-board navigation chords (design §8): Go to… palette, coordinator
+  // of the current task's project (or the active project), and the board.
+  useNavigationShortcuts({
+    bindings: shortcutBindings.bindings,
+    onOpenPalette: () => setPaletteOpen(true),
+    onOpenCoordinator: () => {
+      const projectId = currentTask?.projectId ?? activeProjectId;
+      if (projectId) void handleOpenCoordinator(projectId);
+      else toast.info("Open a project or task first");
+    },
+    onOpenBoard: handleOpenBoard,
   });
 
   const sessionViewKey =
@@ -918,9 +889,16 @@ function AppBody() {
             if (target.worktreeId && view.worktreeId !== target.worktreeId) return true;
             return confirmDiscardSourceEdits();
           }}
-          onFocusQueueChange={handleFocusQueueChange}
-          focusQueue={focusQueue}
-          focusRefreshKey={focusRefreshKey}
+          tasks={tasksStore.tasks}
+          boardOpen={activeView.page === "board"}
+          onOpenBoard={handleOpenBoard}
+          onOpenTask={(task) => openTask(task)}
+          onMarkTaskDone={(task) => void completeTask(task)}
+          onOpenTaskPullRequest={(task) =>
+            handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)
+          }
+          onOpenCoordinator={(projectId) => void handleOpenCoordinator(projectId)}
+          refreshKey={sidebarRefreshKey}
           pendingProjectRefreshes={pendingProjectRefreshes}
         />
       </div>
@@ -1035,7 +1013,6 @@ function AppBody() {
             onBackgroundComplete={(sessionId) => {
               loadProjects();
             }}
-            onOpenConversation={handleOpenConversation}
             prPanelRequestId={
               prPanelRequest && prPanelRequest.worktreeId === activeView.worktreeId
                 ? prPanelRequest.id
@@ -1047,8 +1024,12 @@ function AppBody() {
             onToggleAutoAdvance={handleToggleAutoAdvance}
             onFocusDone={handleFocusDone}
             onFocusSkip={handleFocusSkip}
-            onFocusPinnedChange={() => setFocusRefreshKey((key) => key + 1)}
-            onTitleChange={() => setFocusRefreshKey((key) => key + 1)}
+            task={currentTask}
+            onTaskChange={tasksStore.applyTask}
+            onReopenTask={(task) => void handleReopenTask(task)}
+            onNewTaskSession={(task) => void handleNewTaskSession(task)}
+            onOpenConversation={handleOpenConversation}
+            onTitleChange={() => setSidebarRefreshKey((key) => key + 1)}
             onArchive={handleArchiveCurrentSession}
             onDiffSummary={setMobileDiffSummary}
             onSourceEditorDirtyChange={(dirty) => {
@@ -1081,6 +1062,17 @@ function AppBody() {
           />
         )}
 
+        {activeView.page === "board" && (
+          <TaskBoard
+            onOpenTask={(task) => openTask(task)}
+            onMarkDone={(task) => void completeTask(task)}
+            onReopen={(task) => void handleReopenTask(task)}
+            onOpenPullRequest={(task) =>
+              handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)
+            }
+          />
+        )}
+
         {activeView.page === "archived-worktrees" && (
           <ArchivedWorktrees
             projectId={activeView.projectId}
@@ -1094,6 +1086,34 @@ function AppBody() {
 
         <StatusBar />
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        projects={projects}
+        tasks={tasksStore.tasks}
+        onOpenCoordinator={(projectId) => void handleOpenCoordinator(projectId)}
+        onOpenTask={(task) => openTask(task)}
+      />
+
+      <AlertDialog open={worktreeRemoval !== null} onOpenChange={(open) => { if (!open) setWorktreeRemoval(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove the worktree too?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {worktreeRemoval
+                ? `"${worktreeRemoval.title}" is done. Its worktree ${worktreeRemoval.worktreeName} is clean and its branch is pushed or merged. The conversation history is kept.`
+                : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep worktree</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => void confirmWorktreeRemoval()}>
+              Remove worktree
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={archiveConfirmOpen} onOpenChange={setArchiveConfirmOpen}>
         <AlertDialogContent>

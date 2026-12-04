@@ -33,7 +33,7 @@
  * behavior and keeping the mobile full-screen mode intact.
  */
 
-export type RightPanelTab = "terminal" | "changes" | "files" | "preview" | "pr";
+export type RightPanelTab = "terminal" | "changes" | "files" | "preview" | "pr" | "task";
 export type MobilePanel = "agent" | RightPanelTab;
 
 export interface RightPanelState {

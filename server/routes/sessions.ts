@@ -11,6 +11,7 @@ import {
   isWorktreeUnavailable,
   resolveWorktree,
   worktreeNotFoundPayload,
+  type Worktree,
 } from "../lib/worktrees.js";
 import { isSafeId, projectStoreDir } from "../lib/paths.js";
 import { rejectUnsafeIdParam } from "./safe-id-param.js";
@@ -29,7 +30,6 @@ import {
   getEvents,
   getEventsTail,
   archiveSession,
-  updateSessionFocus,
   updateSessionTitle,
   saveSession,
   appendEvent,
@@ -40,12 +40,6 @@ import {
   type AttachmentMetadata,
   type SessionSummary,
 } from "../lib/sessions.js";
-import {
-  buildSessionFocus,
-  readSessionFocus,
-  resolveSessionFocusState,
-  writeSessionFocus,
-} from "../lib/focus-state.js";
 import { getApiKeyEnvVars } from "../lib/api-keys.js";
 import { childProcessEnv } from "../lib/shell-env.js";
 import { controllerAgentEnv } from "../lib/controller-cli.js";
@@ -53,6 +47,7 @@ import { escapeFollowUpMarkerLabel } from "../../shared/follow-up-markers.js";
 import {
   buildControllerPreamble,
   framePreambleForPrompt,
+  type PreambleRole,
 } from "../lib/agent-preamble.js";
 import {
   getAgentProvider,
@@ -116,6 +111,13 @@ import {
 } from "../lib/session-queue.js";
 import { acceptCodexSteer } from "../lib/codex-steer.js";
 import { locateSessionById } from "../lib/session-locator.js";
+import { findTaskBySessionId } from "../lib/tasks.js";
+import {
+  recordTaskSessionTurn,
+  validateRequestedTask,
+  type TaskSessionTurn,
+} from "../lib/task-sessions.js";
+import type { Task } from "../../shared/tasks.js";
 import {
   CollisionError,
   findSessionCollisions,
@@ -805,6 +807,8 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
     // the coordinator pattern from #351 reads it. Set once; never
     // mutated afterwards.
     parentId?: string;
+    // Optional task to attach the new session to (`sessions start --task`).
+    taskId?: string;
     // Optional per-session agent-inactivity timeout in ms (issue
     // #386). When the session is expected to run a long synchronous
     // run with long quiet periods between tool calls, the client can
@@ -889,6 +893,7 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
         serviceTier: body.serviceTier,
         resumeSessionId: body.resumeSessionId,
         parentId: body.parentId,
+        taskId: body.taskId,
         // Forward the per-session inactivity timeout (issue #386);
         // `makeHeadlessSessionStartRequest` validates positive
         // numbers and drops anything else before forwarding to the
@@ -1118,15 +1123,6 @@ sessionsRouter.post("/:projectId/sessions/branch", async (req, res) => {
     status: "active",
     unstarted: true,
   });
-  // 3. Pre-warm the focus sidecar so the branch shows up pinned in the
-  // sidebar like every other brand-new session. Without this the
-  // sidecar stays absent until the first user turn triggers
-  // `persistSessionStart`'s focus write.
-  const existingFocus = await readSessionFocus(newSessionId);
-  if (!existingFocus) {
-    const focus = resolveSessionFocusState(null);
-    await writeSessionFocus(buildSessionFocus(newSessionId, focus));
-  }
   // Tell other windows' sidebars about the new session so they can
   // insert it into the tree without polling.
   emitSessionAdded(req.params.projectId, targetWorktreeId, newSessionId);
@@ -1184,6 +1180,9 @@ export function makeHeadlessSessionStartRequest(
     // create-new-session path; queue-replay passes `resumeSessionId`
     // and never sets `parentId`.
     parentId?: string;
+    // Task the new session joins (`sessions start --task`, `tasks create`).
+    // Only honored on the create-new-session path.
+    taskId?: string;
     // Per-session agent-inactivity timeout in ms (issue #386).
     // Forwarded as a query string so the SSE handler can resolve it
     // before arming the watchdog. Persisted on the session file
@@ -1228,6 +1227,7 @@ export function makeHeadlessSessionStartRequest(
   // a new-session-only API.
   if (body.resumeSessionId) query.resumeSessionId = body.resumeSessionId;
   if (body.parentId) query.parentId = body.parentId;
+  if (body.taskId) query.taskId = body.taskId;
   // Per-session inactivity timeout (issue #386). Always forward when
   // the caller supplied a positive number — even when it matches the
   // default — so the SSE handler sees the user's intent explicitly
@@ -1603,6 +1603,28 @@ async function startSessionStream(
   const providerId = canonicalProviderId(
     (req.query.provider as string) || parentProviderId || DEFAULT_PROVIDER_ID
   );
+  // Task-board role (design §7). A brand-new session may join a task
+  // (`sessions start --task`, `tasks create`); a resumed one keeps the task
+  // it already belongs to. The coordinator is recognized by its id.
+  const requestedTaskId = controllerSessionId
+    ? undefined
+    : (req.query.taskId as string | undefined)?.trim() || undefined;
+  let sessionTask: Task | null = null;
+  if (requestedTaskId) {
+    const validated = await validateRequestedTask(requestedTaskId, project.id, worktree.id);
+    if ("error" in validated) {
+      res.status(validated.status).json({ error: validated.error });
+      return;
+    }
+    sessionTask = validated.task;
+  } else if (controllerSessionId) {
+    sessionTask = await findTaskBySessionId(controllerSessionId);
+  }
+  const preambleRole: PreambleRole | undefined = sessionTask
+    ? { kind: "task", task: sessionTask }
+    : controllerSessionId && project.coordinatorSessionId === controllerSessionId
+      ? { kind: "coordinator" }
+      : undefined;
   // Resolve the requested model. A client-supplied `--model` always wins.
   // For brand-new sessions only, fall back to the user's saved default for
   // the resolved provider (Settings → Agents → Default model). Without
@@ -1697,6 +1719,7 @@ async function startSessionStream(
       isMain: worktree.isMain,
       portOffset: worktree.portOffset ?? 0,
     },
+    role: preambleRole,
   });
   const usesSystemPrompt = providerId === "anita";
   // Resolve the `@`-mentions (issue #312) before composing the prompt so
@@ -1776,6 +1799,9 @@ async function startSessionStream(
       autoApprove,
       parentId,
       requestedTitle,
+      requestedTaskId,
+      taskId: sessionTask?.id,
+      worktree,
       // Branched-session plumbing (issue #382). The Codex path has
       // its own `persistSessionStart`, so it needs the same two
       // facts the SSE path derives above: which Controller id the
@@ -1851,9 +1877,11 @@ async function startSessionStream(
       // `CONTROLLER_SESSION_ID` is the *Controller* id — that's what
       // `--parent self` / `wake self` resolve against, not the
       // provider's thread id (they diverge on branched sessions).
-      ...controllerAgentEnv(
-        { sessionId: controllerSessionId, portOffset: worktree.portOffset ?? 0 }
-      ),
+      ...controllerAgentEnv({
+        sessionId: controllerSessionId,
+        taskId: sessionTask?.id,
+        portOffset: worktree.portOffset ?? 0,
+      }),
     },
     command: resolvedCommand,
     attachments,
@@ -1924,6 +1952,9 @@ async function startSessionStream(
   }
 
   const worktreePath = worktree.path;
+  // Non-null alias for the closures below, where TypeScript drops the
+  // narrowing from the not-found check above.
+  const boundWorktree: Worktree = worktree;
   const worktreeId = worktree.id;
 
   /**
@@ -1985,15 +2016,6 @@ async function startSessionStream(
     // including an intentional absence the user cleared, survive later turns.
     const existing = await getSession(worktreePath, sessionId);
     const title = existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText);
-    // Focus state lives in a Controller-owned sidecar, not on the
-    // session file: any provider that writes the session file
-    // (e.g. Anita on legacy resumed sessions) would silently drop
-    // our fields on every save, so a brand-new session's
-    // auto-pin would vanish within ~1s. See issue #139 / #140 /
-    // #165.
-    const existingFocus = await readSessionFocus(sessionId);
-    const focus = resolveSessionFocusState(existingFocus);
-    await writeSessionFocus(buildSessionFocus(sessionId, focus));
     await saveSession(worktreePath, {
       id: sessionId,
       title,
@@ -2056,17 +2078,22 @@ async function startSessionStream(
         ? { agentInactivityTimeoutMs: inactivityTimeoutMs }
         : {}),
     });
+    await recordTaskTurnSafely({
+      projectId: req.params.projectId,
+      worktree: boundWorktree,
+      sessionId,
+      isNewSession: !existing,
+      requestedTaskId,
+      parentSessionId: existing?.parentId ?? parentId,
+      title,
+      firstMessage: historyText,
+    });
     // Notify other clients (sidebar in another window) about the new
     // session so they can add it to the tree without polling. Only
     // emitted for brand-new sessions — resumed sessions don't need a
     // sidebar insert (issue #210).
     if (!existing) {
       emitSessionAdded(req.params.projectId, worktreeId, sessionId);
-    }
-    // Notify the client if the session was auto-pinned so it can update
-    // the focus-queue indicator without a full page reload.
-    if (focus.focusPinnedAt && !existingFocus?.focusPinnedAt) {
-      sseSend({ type: "session_focus", focusPinnedAt: focus.focusPinnedAt });
     }
   }
 
@@ -2782,6 +2809,11 @@ async function streamCodexPlanSession(
     // uses; only honored on brand-new sessions.
     parentId?: string;
     requestedTitle?: string;
+    // Task-board plumbing: the task a new session joins, the task the
+    // session belongs to (for `CONTROLLER_TASK_ID`), and its worktree.
+    requestedTaskId?: string;
+    taskId?: string;
+    worktree: Worktree;
     // Branched-session plumbing (issue #382). `controllerSessionId`
     // is the events-file key / URL id — it equals `resumeSessionId`
     // for every ordinary session and diverges from it on a branched
@@ -2821,6 +2853,9 @@ async function streamCodexPlanSession(
     autoApprove,
     parentId,
     requestedTitle,
+    requestedTaskId,
+    taskId,
+    worktree,
     controllerSessionId,
     branchedFirstTurn,
     agentInactivityTimeoutMs,
@@ -2923,11 +2958,6 @@ async function streamCodexPlanSession(
     // including an intentional absence the user cleared, survive later turns.
     const existing = await getSession(worktreePath, sessionId);
     const title = existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText);
-    // Focus state lives in a Controller-owned sidecar; see the
-    // SSE-stream persistSessionStart for the rationale (issue #139).
-    const existingFocus = await readSessionFocus(sessionId);
-    const focus = resolveSessionFocusState(existingFocus);
-    await writeSessionFocus(buildSessionFocus(sessionId, focus));
     await saveSession(worktreePath, {
       id: sessionId,
       title,
@@ -2980,11 +3010,18 @@ async function streamCodexPlanSession(
         ? { agentInactivityTimeoutMs: inactivityTimeoutMs }
         : {}),
     });
+    await recordTaskTurnSafely({
+      projectId,
+      worktree,
+      sessionId,
+      isNewSession: !existing,
+      requestedTaskId,
+      parentSessionId: existing?.parentId ?? parentId,
+      title,
+      firstMessage: historyText,
+    });
     if (!existing) {
       emitSessionAdded(projectId, worktreeId, sessionId);
-    }
-    if (focus.focusPinnedAt && !existingFocus?.focusPinnedAt) {
-      sseSend({ type: "session_focus", focusPinnedAt: focus.focusPinnedAt });
     }
   }
 
@@ -3070,9 +3107,11 @@ async function streamCodexPlanSession(
           ...(await getApiKeyEnvVars()),
           // The *Controller* id, not the provider thread id — those
           // diverge on a branched session (issue #382).
-          ...controllerAgentEnv(
-            { sessionId: controllerSessionId, portOffset: (await resolveWorktree(projectId, worktreeId))?.portOffset ?? 0 }
-          ),
+          ...controllerAgentEnv({
+            sessionId: controllerSessionId,
+            taskId,
+            portOffset: worktree.portOffset ?? 0,
+          }),
         },
         resumeSessionId,
         model,
@@ -3118,6 +3157,22 @@ async function streamCodexPlanSession(
         persistError
       );
     }
+  }
+}
+
+/*
+ * Keep the task board in step with a turn start (attach, auto-create, or
+ * reopen). A task bookkeeping failure must not fail the user's turn, so it
+ * is logged with enough context to repair the task by hand.
+ */
+async function recordTaskTurnSafely(turn: TaskSessionTurn): Promise<void> {
+  try {
+    await recordTaskSessionTurn(turn);
+  } catch (error) {
+    console.error(
+      `[tasks] Failed to record turn (session=${turn.sessionId}, worktree=${turn.worktree.id}, task=${turn.requestedTaskId ?? "-"}):`,
+      error
+    );
   }
 }
 
@@ -3972,9 +4027,6 @@ childrenBySessionIdRouter.get(
           createdAt: parentLocated.session.createdAt,
           lastActiveAt: parentLocated.session.lastActiveAt,
           status: parentLocated.session.status,
-          focusPinnedAt: parentLocated.session.focusPinnedAt,
-          focusDoneAt: parentLocated.session.focusDoneAt,
-          userUnpinned: parentLocated.session.userUnpinned,
           parentId: parentLocated.session.parentId,
         };
       }
@@ -4658,49 +4710,6 @@ interface AgentUserInputQuestionForRoute {
   question: string;
 }
 
-function registerFocusActionRoute(
-  route: string,
-  action: "pin" | "unpin" | "done"
-) {
-  sessionsRouter.post(route, async (req, res) => {
-    const projectId = req.params.projectId as string;
-    const sessionId = req.params.sessionId as string;
-    const project = await getProject(projectId);
-    if (!project) {
-      res.status(404).json({ error: "Project not found" });
-      return;
-    }
-    const worktree = await resolveWorktree(
-      projectId,
-      req.query.worktreeId as string | undefined
-    );
-    if (!worktree) {
-      res.status(404).json(
-        await worktreeNotFoundPayload(
-          projectId,
-          req.query.worktreeId as string | undefined
-        )
-      );
-      return;
-    }
-
-    const session = await updateSessionFocus(worktree.path, sessionId, action);
-    if (!session) {
-      res.status(404).json({ error: "Session not found" });
-      return;
-    }
-
-    // Sidebar in other windows watches for `session_updated` to keep its
-    // focus-queue metadata in sync (issue #210).
-    emitSessionUpdated(projectId, worktree.id, sessionId);
-
-    res.json(session);
-  });
-}
-
-registerFocusActionRoute("/:projectId/sessions/:sessionId/focus-pin", "pin");
-registerFocusActionRoute("/:projectId/sessions/:sessionId/focus-unpin", "unpin");
-registerFocusActionRoute("/:projectId/sessions/:sessionId/focus-done", "done");
 
 // Archive a session
 sessionsRouter.get(

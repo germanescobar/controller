@@ -11,19 +11,40 @@ const APPROVAL_SETTLED_TYPES = new Set([
   "run.cancelled",
   "run_cancelled",
 ]);
-const ATTENTION_EVENT_PATTERN = /"type"\s*:\s*"(?:user_input_requested|user_input_response|tool_approval_requested|tool_approval_response|run\.completed|run\.failed|run\.cancelled|run_cancelled)"/;
+const ATTENTION_EVENT_PATTERN = /"type"\s*:\s*"(?:user_input_requested|user_input_response|tool_approval_requested|tool_approval_response|run\.completed|run\.failed|run\.cancelled|run_cancelled|error|user_message|assistant_response)"/;
+// A turn that ends in an error needs the user (design: task-board §3). The
+// flag clears once the conversation moves on: the user sends a new message
+// or the agent responds again in the same run.
+const ERROR_TYPES = new Set(["error", "run.failed"]);
+const ERROR_CLEARING_TYPES = new Set(["user_message", "assistant_response"]);
 const SCAN_CONCURRENCY = 4;
 
 interface AttentionState {
   pendingUserInput: boolean;
   pendingApproval: boolean;
+  errored: boolean;
 }
+
+/** Session ids whose persisted transcript needs the user, by reason. */
+export interface PersistedSessionFlags {
+  awaitingInput: Set<string>;
+  errored: Set<string>;
+}
+
+const emptyState = (): AttentionState => ({ pendingUserInput: false, pendingApproval: false, errored: false });
 
 /** Rebuild whether a persisted transcript still contains an unresolved prompt. */
 export function hasPendingSessionAttention(events: AgentEvent[]): boolean {
-  const state: AttentionState = { pendingUserInput: false, pendingApproval: false };
+  const state = emptyState();
   for (const event of events) applyAttentionEvent(state, event.type);
   return state.pendingUserInput || state.pendingApproval;
+}
+
+/** Rebuild whether a persisted transcript's last turn ended in an error. */
+export function hasErroredLastTurn(events: AgentEvent[]): boolean {
+  const state = emptyState();
+  for (const event of events) applyAttentionEvent(state, event.type);
+  return state.errored;
 }
 
 interface CachedAttention extends AttentionState {
@@ -34,8 +55,8 @@ interface CachedAttention extends AttentionState {
 }
 
 const cache = new Map<string, CachedAttention>();
-const scans = new Map<string, Promise<Set<string>>>();
-const completedSnapshots = new Map<string, Set<string>>();
+const scans = new Map<string, Promise<PersistedSessionFlags>>();
+const completedSnapshots = new Map<string, PersistedSessionFlags>();
 
 /** Return the latest snapshot immediately while refreshing it in the background. */
 export function getCachedPersistedAttentionSnapshot(): {
@@ -44,14 +65,28 @@ export function getCachedPersistedAttentionSnapshot(): {
 } {
   const storesRoot = path.join(orchestratorHome(), "projects");
   const completed = completedSnapshots.get(storesRoot);
-  void listPersistedAttentionSessionIds().catch((error: Error) => {
+  void listPersistedSessionFlags().catch((error: Error) => {
     console.error("Failed to refresh persisted session attention", error);
   });
-  return { sessionIds: completed ?? new Set(), ready: Boolean(completed) };
+  return { sessionIds: completed?.awaitingInput ?? new Set(), ready: Boolean(completed) };
 }
 
 /** Discover unresolved prompts without loading whole transcripts into memory. */
 export function listPersistedAttentionSessionIds(): Promise<Set<string>> {
+  // Concurrent callers share one scan, so they also share one derived promise.
+  const scan = listPersistedSessionFlags();
+  let derived = awaitingInputScans.get(scan);
+  if (!derived) {
+    derived = scan.then((flags) => flags.awaitingInput);
+    awaitingInputScans.set(scan, derived);
+  }
+  return derived;
+}
+
+const awaitingInputScans = new WeakMap<Promise<PersistedSessionFlags>, Promise<Set<string>>>();
+
+/** Discover unresolved prompts and errored last turns in one incremental scan. */
+export function listPersistedSessionFlags(): Promise<PersistedSessionFlags> {
   const storesRoot = path.join(orchestratorHome(), "projects");
   const existing = scans.get(storesRoot);
   if (existing) return existing;
@@ -68,12 +103,12 @@ export function listPersistedAttentionSessionIds(): Promise<Set<string>> {
   return scan;
 }
 
-async function scanPersistedAttention(storesRoot: string): Promise<Set<string>> {
+async function scanPersistedAttention(storesRoot: string): Promise<PersistedSessionFlags> {
   let stores: string[];
   try {
     stores = await fs.readdir(storesRoot);
   } catch {
-    return new Set();
+    return { awaitingInput: new Set(), errored: new Set() };
   }
 
   const files: string[] = [];
@@ -106,13 +141,41 @@ async function scanPersistedAttention(storesRoot: string): Promise<Set<string>> 
     }
   }
 
-  return new Set(
-    files
-      .map((filePath) => cache.get(filePath))
-      .filter((entry): entry is CachedAttention => Boolean(entry))
-      .filter((entry) => entry.pendingUserInput || entry.pendingApproval)
-      .map((entry) => entry.sessionId),
+  const entries = files
+    .map((filePath) => cache.get(filePath))
+    .filter((entry): entry is CachedAttention => Boolean(entry));
+  return {
+    awaitingInput: new Set(
+      entries.filter((entry) => entry.pendingUserInput || entry.pendingApproval).map((entry) => entry.sessionId),
+    ),
+    errored: new Set(entries.filter((entry) => entry.errored).map((entry) => entry.sessionId)),
+  };
+}
+
+/**
+ * Flags for specific transcripts only. Shares the incremental per-file cache
+ * with the full scan, but touches just these files, so a caller that cares
+ * about a few sessions (the task board polls every few seconds) never stats
+ * every transcript in the Controller home.
+ */
+export async function readSessionFlags(
+  transcripts: Array<{ sessionId: string; filePath: string }>
+): Promise<PersistedSessionFlags> {
+  const flags: PersistedSessionFlags = { awaitingInput: new Set(), errored: new Set() };
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(SCAN_CONCURRENCY, transcripts.length) }, async () => {
+      while (next < transcripts.length) {
+        const { sessionId, filePath } = transcripts[next++];
+        await updateCachedAttention(filePath);
+        const entry = cache.get(filePath);
+        if (!entry) continue;
+        if (entry.pendingUserInput || entry.pendingApproval) flags.awaitingInput.add(sessionId);
+        if (entry.errored) flags.errored.add(sessionId);
+      }
+    }),
   );
+  return flags;
 }
 
 async function updateCachedAttention(filePath: string): Promise<void> {
@@ -124,8 +187,12 @@ async function updateCachedAttention(filePath: string): Promise<void> {
     // Session logs are append-only. A rewrite or truncation needs a full scan.
     const appended = previous && stat.size > previous.size;
     const state: AttentionState = appended
-      ? { pendingUserInput: previous.pendingUserInput, pendingApproval: previous.pendingApproval }
-      : { pendingUserInput: false, pendingApproval: false };
+      ? {
+        pendingUserInput: previous.pendingUserInput,
+        pendingApproval: previous.pendingApproval,
+        errored: previous.errored,
+      }
+      : emptyState();
     const start = appended ? previous.processedSize : 0;
     let processedSize = start;
     if (start < stat.size) {
@@ -178,4 +245,7 @@ function applyAttentionEvent(state: AttentionState, type: string): void {
 
   if (type === "tool_approval_requested") state.pendingApproval = true;
   else if (APPROVAL_SETTLED_TYPES.has(type)) state.pendingApproval = false;
+
+  if (ERROR_TYPES.has(type)) state.errored = true;
+  else if (ERROR_CLEARING_TYPES.has(type)) state.errored = false;
 }
