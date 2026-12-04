@@ -448,7 +448,7 @@ function tasksIntro(): string {
     "    (several tasks can share one). Called from a task session it records a child task.",
     `  - \`${cli} tasks show <taskId|self>\` prints title, description, status, sessions, parent, and children.`,
     `  - \`${cli} tasks update <taskId|self> [--title <t>] [--description <d|@file>] [--pr-url <url>]\``,
-    `  - \`${cli} tasks done <taskId|self>\` / \`${cli} tasks reopen <taskId>\``,
+    `  - \`${cli} tasks reopen <taskId>\``,
     `  - \`${cli} tasks list [--project <id>] [--status <status>] [--parent <taskId|self>]\``,
     `  - \`${cli} sessions start --task <taskId> ...\` attaches an extra session (for example a review) to a task.`,
   ].join("\n");
@@ -468,7 +468,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
     `This conversation belongs to the task "${role.task.title}" (id ${role.task.id}).`,
     `Read the full task description with ${cli} tasks show self.`,
     `Keep the description current as the work evolves: ${cli} tasks update self --description <d|@file>. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
-    `Once the work is complete and verified, you may run ${cli} tasks done self.`,
+    `Report implementation and verification in your final response and leave the task open for user review. Only the user marks tasks Done.`,
     `If you discover separate work that needs its own branch, spawn a child task with ${cli} tasks create instead of doing it here.`,
   ].join("\n");
 }
