@@ -188,6 +188,7 @@ Open the PR as a **draft** after phase 1, and push after each phase so progress 
 - Ships as a single PR (draft until all phases land).
 - Task agents can edit their description, mark themselves Done, and spawn child tasks.
 - Leaving a task marks it seen, in addition to Next and Done (changed after review: the dot should clear once you have looked at the task).
+- Scheduled runs on the main worktree become tasks (`createdBy: { kind: "schedule", scheduleId }`), one per run, so they show on the board. Main is the only worktree that can hold several tasks; scheduled runs on a feature worktree join that worktree's task.
 - Tasks are created from sessions only: by a coordinator or task agent with `tasks create`, or implicitly when a session starts in a feature worktree. The board has no **New task** button.
 
 ## 13. Implementation notes

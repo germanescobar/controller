@@ -62,7 +62,7 @@ import {
   makeGoalEvaluatorConsumer,
   type GoalEvaluatorDeps,
 } from "./lib/goal-evaluator.js";
-import { startSessionInProcess } from "./lib/session-start.js";
+import { startScheduledRun } from "./lib/task-schedule.js";
 import { installManagedSkills } from "./lib/managed-skills.js";
 import { recoverStagedSkillBackups } from "./lib/unified-skills.js";
 import { ensureMemoryDirs } from "./lib/memory.js";
@@ -439,7 +439,7 @@ async function startSharedWork(): Promise<void> {
       {
         listProjects: async () =>
           (await getProjects()).map((p) => ({ id: p.id, path: p.path })),
-        startSession: startSessionInProcess,
+        startSession: (params) => startScheduledRun(params),
       },
       fireAndForget
     )

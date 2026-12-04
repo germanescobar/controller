@@ -14,7 +14,8 @@
 export type TaskCreator =
   | { kind: "user" }
   | { kind: "coordinator"; sessionId: string }
-  | { kind: "task"; taskId: string; sessionId: string };
+  | { kind: "task"; taskId: string; sessionId: string }
+  | { kind: "schedule"; scheduleId: string };
 
 /** The persisted task record (`<controllerHome>/tasks/<taskId>.json`). */
 export interface Task {

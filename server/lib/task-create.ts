@@ -103,7 +103,10 @@ export async function createTaskWithSession(
       model: request.model,
       title: task.title,
       // Keeps `sessions children` working for the coordinator pattern.
-      parentId: creator.createdBy.kind === "user" ? undefined : creator.createdBy.sessionId,
+      parentId:
+        creator.createdBy.kind === "coordinator" || creator.createdBy.kind === "task"
+          ? creator.createdBy.sessionId
+          : undefined,
       taskId: task.id,
     });
     // The session pipeline attaches the session on its first persist; this

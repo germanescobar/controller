@@ -104,10 +104,6 @@ export async function findTaskBySessionId(sessionId: string): Promise<Task | nul
   return (await listTasks()).find((task) => task.sessionIds.includes(sessionId)) ?? null;
 }
 
-export async function findTaskByWorktreeId(worktreeId: string): Promise<Task | null> {
-  return (await listTasks()).find((task) => task.worktreeId === worktreeId) ?? null;
-}
-
 /**
  * Attach a new session to the worktree's task, creating the task when the
  * worktree has none (design §2.3: extra sessions on a worktree belong to
@@ -250,9 +246,10 @@ function validateTask(value: unknown): Task {
 
 function isTaskCreator(value: unknown): value is TaskCreator {
   if (!value || typeof value !== "object") return false;
-  const creator = value as { kind?: unknown; sessionId?: unknown; taskId?: unknown };
+  const creator = value as { kind?: unknown; sessionId?: unknown; taskId?: unknown; scheduleId?: unknown };
   if (creator.kind === "user") return true;
   if (creator.kind === "coordinator") return typeof creator.sessionId === "string";
+  if (creator.kind === "schedule") return typeof creator.scheduleId === "string";
   if (creator.kind === "task") {
     return typeof creator.sessionId === "string" && typeof creator.taskId === "string";
   }

@@ -15,8 +15,8 @@ you pick the agent on your first message.
 
 Ask the coordinator for a change and it creates a task instead of editing the
 main worktree itself. Tasks are always created from a conversation: by a
-coordinator, by a task's agent (as a child task), or when you start a
-conversation in a feature worktree. Coordinators never appear on the board or in the task
+coordinator, by a task's agent (as a child task), when you start a
+conversation in a feature worktree, or by a schedule (see below). Coordinators never appear on the board or in the task
 queue.
 
 ## Tasks
@@ -55,6 +55,15 @@ done on its own.
 When you mark a task Done, Controller offers to remove its worktree if the
 worktree is clean and its branch is pushed or its PR is merged. Conversations
 remain readable after the worktree is removed.
+
+## Scheduled runs
+
+Each run of a schedule on the main worktree becomes its own task, titled from
+the first line of the prompt. It shows **Running** while the agent works and
+lands in **In Review** when it finishes, so recurring sweeps show up on the
+board and in the queue. Mark each run Done once you have looked at it. A
+schedule that targets a feature worktree adds its run to that worktree's task
+instead, reopening it if it was Done.
 
 ## The task board
 

@@ -126,7 +126,8 @@ export function TaskDetailsPanel({
             <SessionStateLabel state={session.state} />
           </button>
         ))}
-        {task.worktreePresence === "active" ? (
+        {/* New main-worktree sessions never join a task, so only feature-worktree tasks offer this. */}
+        {task.worktreePresence === "active" && task.worktreeId !== task.mainWorktreeId ? (
           <Button size="sm" variant="ghost" className="justify-start" onClick={onNewSession}>
             <Plus className="mr-1 h-3.5 w-3.5" /> New session on this task
           </Button>
@@ -255,7 +256,8 @@ function RelatedTasks({
   const parent = useTaskById(task.parentTaskId);
   const children = useTasksById(task.childTaskIds);
   const coordinatorSessionId = task.createdBy.kind === "coordinator" ? task.createdBy.sessionId : undefined;
-  if (!coordinatorSessionId && !task.parentTaskId && task.childTaskIds.length === 0) return null;
+  const scheduled = task.createdBy.kind === "schedule";
+  if (!coordinatorSessionId && !scheduled && !task.parentTaskId && task.childTaskIds.length === 0) return null;
   const openTask = (related: TaskView) => {
     const sessionId = related.primarySessionId ?? related.sessionIds[0];
     if (sessionId) onOpenSession({ projectId: related.projectId, worktreeId: related.worktreeId, sessionId });
@@ -269,6 +271,12 @@ function RelatedTasks({
           title="Coordinator"
           onClick={() => onOpenSession({ projectId: task.projectId, worktreeId: task.mainWorktreeId!, sessionId: coordinatorSessionId })}
         />
+      ) : null}
+      {scheduled ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0 text-muted-foreground">Created by</span>
+          <span className="min-w-0 truncate">Scheduled run</span>
+        </div>
       ) : null}
       {parent ? <RelatedLink label="Parent task" title={parent.title} onClick={() => openTask(parent)} /> : null}
       {children.map((child) => (
