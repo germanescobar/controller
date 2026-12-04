@@ -3,10 +3,11 @@ import { TASK_STATUS_LABELS, type TaskView } from "../../../shared/tasks.ts";
 
 /*
  * Items and ranking for the Cmd+K "Go to…" palette (design §8): one entry
- * per project coordinator and one per active task.
+ * for the global Task Board, per project coordinator and per active task.
  */
 
 export type PaletteItem =
+  | { kind: "board"; id: "board"; label: string; detail: string }
   | { kind: "coordinator"; id: string; projectId: string; label: string; detail: string }
   | { kind: "task"; id: string; task: TaskView; label: string; detail: string };
 
@@ -28,12 +29,12 @@ export function buildPaletteItems(
     label: task.title,
     detail: `${task.projectName} · ${task.worktreeName} · ${TASK_STATUS_LABELS[task.status]}`,
   }));
-  return [...coordinators, ...taskItems];
+  return [{ kind: "board", id: "board", label: "Task Board", detail: "All projects" }, ...coordinators, ...taskItems];
 }
 
 /**
  * Fuzzy-rank items by label (and project/worktree detail). An empty query
- * keeps the input order: coordinators, then tasks.
+ * keeps the input order: Task Board, coordinators, then tasks.
  */
 export function rankPaletteItems(items: readonly PaletteItem[], query: string): PaletteItem[] {
   if (!query.trim()) return [...items];
