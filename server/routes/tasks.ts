@@ -24,7 +24,7 @@ import { isTaskStatus, type Task, type TaskView } from "../../shared/tasks.js";
 /*
  * Task board API (design §§3, 6, 7). Mounted at `/api`:
  *
- *   GET    /tasks?projectId&status&parentTaskId   task views (newest first)
+ *   GET    /tasks?projectId&status&parentTaskId&done   task views (newest first)
  *   POST   /tasks                                 create (SSE progress stream)
  *   GET    /tasks/by-session/:sessionId           the task a session belongs to
  *   POST   /tasks/import-seen                     one-time radar seen-state import
@@ -49,8 +49,12 @@ tasksRouter.get("/tasks", async (req, res) => {
     const projectId = queryString(req.query.projectId);
     const status = queryString(req.query.status);
     const parentTaskId = queryString(req.query.parentTaskId);
+    const done = queryString(req.query.done);
     if (status && !isTaskStatus(status)) {
       return { status: 400, body: { error: `Unknown status: ${status}` } };
+    }
+    if (done && done !== "true" && done !== "false") {
+      return { status: 400, body: { error: "done must be true or false" } };
     }
     const all = await listTasks();
     // A task without sessions is still being created; it is only shown once
@@ -58,7 +62,8 @@ tasksRouter.get("/tasks", async (req, res) => {
     const scoped = all.filter((task) =>
       task.sessionIds.length > 0 &&
       (!projectId || task.projectId === projectId) &&
-      (!parentTaskId || task.parentTaskId === parentTaskId)
+      (!parentTaskId || task.parentTaskId === parentTaskId) &&
+      (!done || Boolean(task.doneAt) === (done === "true"))
     );
     const views = await buildTaskViews(scoped, all);
     return { status: 200, body: status ? views.filter((view) => view.status === status) : views };

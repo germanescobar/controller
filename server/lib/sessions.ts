@@ -1,16 +1,6 @@
 import { openSync, readSync, closeSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  buildSessionFocus,
-  deleteSessionFocus,
-  listSessionFocuses,
-  readSessionFocus,
-  resolveSessionFocusState,
-  writeSessionFocus,
-  type ResolvedFocusState,
-  type SessionFocus,
-} from "./focus-state.js";
 import { assertSafeId, isSafeId, projectStoreDir } from "./paths.js";
 import { getProjects } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
@@ -43,27 +33,6 @@ export interface SessionState {
   // mutated afterwards. Absent when the session was started without a
   // parent (the common case for user-initiated sessions).
   parentId?: string;
-  // The three focus-queue fields below are populated by `getSession`
-  // and `getSessions` by merging in the Controller-owned sidecar under
-  // `<controllerHome>/focus/<sessionId>.json` (e.g.
-  // `~/Library/Application Support/Controller/focus/<sessionId>.json` on
-  // macOS). They are *not* persisted on the orchestrator-owned
-  // `.coding-agent/sessions/<id>.json` file: `saveSession` strips them
-  // before writing so the session file stays in a shape any provider can
-  // round-trip. After the Ada→Anita rename (#152) the `anita` CLI writes
-  // its own session
-  // to `.anita/sessions/`, so for new sessions the
-  // `.coding-agent/sessions/<id>.json` file is Controller-only —
-  // but legacy sessions can still be resumed through the agent
-  // (which falls back to `.coding-agent/sessions/`), so stripping
-  // remains the safe default. See #139 / #165.
-  focusPinnedAt?: string;
-  focusDoneAt?: string;
-  // Set when the user explicitly unpins the session. Auto-pin on
-  // creation/interaction respects this flag and will not re-pin a
-  // session the user has deliberately removed from their focus queue.
-  // Cleared on archive.
-  userUnpinned?: boolean;
   // True when this session was created by the UI's empty-message
   // branch shortcut (issue #364 + #381 P2). The session is keyed by
   // a real provider thread id (the agent spawned at branch time
@@ -113,7 +82,7 @@ export interface SessionState {
 /**
  * A session without its `messages` history. The conversation transcript can
  * run to hundreds of KB (or megabytes) per session, so list endpoints that
- * only need metadata (the sidebar tree, the focus queue) return summaries to
+ * only need metadata (the sidebar tree, the task board) return summaries to
  * keep the payload small. The full `SessionState` is still served by the
  * single-session endpoint.
  */
@@ -123,7 +92,7 @@ export type SessionSummary = Omit<SessionState, "messages" | "duplicates"> & {
    * session id (issue #437). Empty/absent when the session is
    * unique. The list omits the worktree this summary itself came
    * from and the picked owner — see `getSessionSummaries` for the
-   * shape. Surfaced so the sidebar / focus queue can dedupe by id
+   * shape. Surfaced so the sidebar can dedupe by id
    * and show a "duplicate copy" badge on the non-owner entries.
    */
   duplicates?: SessionCollisionDuplicate[];
@@ -185,32 +154,6 @@ function eventsFilePath(projectPath: string, sessionId: string): string {
   return path.join(storagePaths(projectPath).events, `${sessionId}.jsonl`);
 }
 
-/**
- * Merge a sidecar focus record into a session-state object. The
- * session-state fields are the public API; the sidecar is internal
- * storage. When the sidecar is missing (default state) the focus
- * fields are dropped from the session so existing clients see the
- * expected absence of pin.
- */
-function applyFocus(
-  session: SessionState,
-  focus: SessionFocus | null
-): SessionState {
-  if (!focus) {
-    delete session.focusPinnedAt;
-    delete session.focusDoneAt;
-    delete session.userUnpinned;
-    return session;
-  }
-  if (focus.focusPinnedAt) session.focusPinnedAt = focus.focusPinnedAt;
-  else delete session.focusPinnedAt;
-  if (focus.focusDoneAt) session.focusDoneAt = focus.focusDoneAt;
-  else delete session.focusDoneAt;
-  if (focus.userUnpinned) session.userUnpinned = focus.userUnpinned;
-  else delete session.userUnpinned;
-  return session;
-}
-
 export async function saveAttachment(
   projectPath: string,
   attachment: AttachmentMetadata,
@@ -255,14 +198,8 @@ export async function getAttachments(
   return attachments.filter((item): item is AttachmentMetadata => Boolean(item));
 }
 
-export async function getSessions(
-  projectPath: string,
-  focusById?: Map<string, SessionFocus>
-): Promise<SessionState[]> {
+export async function getSessions(projectPath: string): Promise<SessionState[]> {
   const dir = storagePaths(projectPath).sessions;
-  // Read the focus sidecars in a single pass so we can merge them
-  // into the session list without a per-session round trip.
-  const focuses = focusById ?? await listSessionFocuses();
   let files: string[];
   try {
     files = await fs.readdir(dir);
@@ -282,7 +219,6 @@ export async function getSessions(
       // file doesn't take down the whole list.
       continue;
     }
-    applyFocus(session, focuses.get(session.id) ?? null);
     sessions.push(session);
   }
   sessions.sort(
@@ -294,7 +230,7 @@ export async function getSessions(
 
 /**
  * List sessions for a worktree without their conversation transcript. Used by
- * the sidebar/focus-queue endpoint, where shipping every transcript would
+ * the sidebar endpoint, where shipping every transcript would
  * bloat the response to tens of megabytes for projects with many sessions.
  *
  * The summary is built from an explicit allowlist of metadata fields rather
@@ -314,11 +250,10 @@ export async function getSessionSummaries(
   projectPath: string,
   projectId?: string,
   context?: {
-    focusById: Map<string, SessionFocus>;
     collisions: Map<string, CollisionCandidate[]>;
   }
 ): Promise<SessionSummary[]> {
-  const sessions = await getSessions(projectPath, context?.focusById);
+  const sessions = await getSessions(projectPath);
   const collisions = context?.collisions ?? (projectId
     ? await findSessionCollisionsInProject(projectId)
     : new Map<string, CollisionCandidate[]>());
@@ -337,9 +272,6 @@ export async function getSessionSummaries(
       createdAt: s.createdAt,
       lastActiveAt: s.lastActiveAt,
       status: s.status,
-      focusPinnedAt: s.focusPinnedAt,
-      focusDoneAt: s.focusDoneAt,
-      userUnpinned: s.userUnpinned,
       // `parentId` round-trips through the summary mapping so the CLI's
       // `sessions list --parent <id>` filter (issue #353) can match
       // sessions by their declared parent. Without this line the
@@ -357,21 +289,18 @@ export async function getSessionSummaries(
   });
 }
 
-/** One fresh focus and collision snapshot for the sidebar's project-wide read. */
+/** One fresh collision snapshot for the sidebar's project-wide read. */
 export async function getProjectSessionSummaries(
   projectId: string,
   worktrees: Worktree[]
 ): Promise<Record<string, SessionSummary[]>> {
-  const [focusById, collisions] = await Promise.all([
-    listSessionFocuses(),
-    findSessionCollisionsInProject(projectId),
-  ]);
+  const collisions = await findSessionCollisionsInProject(projectId);
   const result: Record<string, SessionSummary[]> = {};
   // Bound filesystem fanout for projects with hundreds of worktrees.
   for (let index = 0; index < worktrees.length; index += 16) {
     const batch = await Promise.all(worktrees.slice(index, index + 16).map(async (worktree) => ({
       id: worktree.id,
-      summaries: await getSessionSummaries(worktree.path, projectId, { focusById, collisions }),
+      summaries: await getSessionSummaries(worktree.path, projectId, { collisions }),
     })));
     for (const { id, summaries } of batch) result[id] = summaries;
   }
@@ -406,9 +335,9 @@ export async function listChildSessions(
   for (const project of projects) {
     const worktrees = await getProjectWorktrees(project.id).catch(() => []);
     for (const worktree of worktrees) {
-      // Per-worktree session store. `getSessions` already merges the
-      // focus sidecar and filters archived; we keep that here so the
-      // strict-archive caller doesn't have to repeat the filter.
+      // Per-worktree session store. `getSessions` already filters
+      // archived sessions, so the strict-archive caller doesn't have to
+      // repeat the filter.
       const sessions = await getSessions(worktree.path).catch(() => []);
       for (const session of sessions) {
         if (session.parentId !== parentId) continue;
@@ -438,9 +367,6 @@ export async function listChildSessions(
     createdAt: s.createdAt,
     lastActiveAt: s.lastActiveAt,
     status: s.status,
-    focusPinnedAt: s.focusPinnedAt,
-    focusDoneAt: s.focusDoneAt,
-    userUnpinned: s.userUnpinned,
     parentId: s.parentId,
   }));
 }
@@ -466,15 +392,7 @@ export async function getSession(
   } catch {
     return null;
   }
-  // Strip any legacy focus fields that may still be on the
-  // session file from before issue #139 — the sidecar is the
-  // source of truth now. We do this even before merging so a
-  // stale on-disk value can't leak into the response.
-  delete session.focusPinnedAt;
-  delete session.focusDoneAt;
-  delete session.userUnpinned;
-  const focus = await readSessionFocus(sessionId);
-  const merged = applyFocus(session, focus);
+  const merged = session;
   // Issue #437: when the caller hands us a project id, also
   // surface other per-worktree stores that hold the same session
   // id. The `duplicates` array excludes this session's own
@@ -548,71 +466,11 @@ export async function archiveSession(
     const content = await fs.readFile(filePath, "utf-8");
     const session = JSON.parse(content) as SessionState;
     session.status = "archived";
-    // Archiving drops any prior explicit-unpin signal: a rehydrated
-    // session starts with a clean focus-queue slate. The sidecar is
-    // deleted entirely so the focus state is fully reset.
-    delete session.focusPinnedAt;
-    delete session.focusDoneAt;
-    delete session.userUnpinned;
     await fs.writeFile(filePath, JSON.stringify(session, null, 2));
-    await deleteSessionFocus(sessionId);
     return true;
   } catch {
     return false;
   }
-}
-
-export async function updateSessionFocus(
-  projectPath: string,
-  sessionId: string,
-  action: "pin" | "unpin" | "done"
-): Promise<SessionState | null> {
-  // Read the focus sidecar and the session file in parallel: the
-  // former holds the prior focus state we may need to preserve
-  // (e.g. an existing pin timestamp), and the latter confirms the
-  // session exists so the routes can return 404 otherwise.
-  const [existingFocus, sessionExists] = await Promise.all([
-    readSessionFocus(sessionId),
-    getSession(projectPath, sessionId),
-  ]);
-  if (!sessionExists) return null;
-
-  let next: ResolvedFocusState;
-
-  if (action === "pin") {
-    next = {
-      focusPinnedAt: existingFocus?.focusPinnedAt ?? new Date().toISOString(),
-      focusDoneAt: undefined,
-      // An explicit pin always overrides a previous unpin: the user
-      // is telling us they want this session in the focus queue
-      // right now.
-      userUnpinned: undefined,
-    };
-  } else if (action === "unpin") {
-    next = {
-      focusPinnedAt: undefined,
-      focusDoneAt: undefined,
-      // Record that the user explicitly removed this session from
-      // the focus queue. Future auto-pin attempts will no-op until
-      // the session is archived (or the user pins it explicitly).
-      userUnpinned: true,
-    };
-  } else {
-    next = {
-      focusPinnedAt: undefined,
-      focusDoneAt: new Date().toISOString(),
-      // "Done" is a workflow state, not a user opt-out of the focus
-      // queue — clear any prior explicit-unpin signal.
-      userUnpinned: undefined,
-    };
-  }
-
-  const focus = buildSessionFocus(sessionId, next);
-  await writeSessionFocus(focus);
-
-  // Return the merged session so callers (the focus-action routes)
-  // see the new state immediately without a third read.
-  return getSession(projectPath, sessionId);
 }
 
 /**
@@ -649,46 +507,7 @@ export async function updateSessionTitle(
     delete session.title;
   }
 
-  // `updateSessionTitle` must not touch the focus sidecar, and the
-  // session file should keep the shape any provider can round-trip.
-  // Strip the focus fields defensively in case a future change
-  // accidentally re-introduces them — focus state lives in the
-  // sidecar at `<controllerHome>/focus/<sessionId>.json`.
-  delete session.focusPinnedAt;
-  delete session.focusDoneAt;
-  delete session.userUnpinned;
-
   await fs.writeFile(filePath, JSON.stringify(session, null, 2));
-  return getSession(projectPath, sessionId);
-}
-
-/**
- * Pin a session to the focus queue if it is not already pinned and
- * not previously explicitly unpinned by the user. Returns the
- * (possibly updated) session, or `null` if the session does not
- * exist. If the session is already pinned (or blocked by
- * `userUnpinned`) the sidecar is left untouched and the existing
- * session is returned.
- */
-export async function pinSessionIfNeeded(
-  projectPath: string,
-  sessionId: string
-): Promise<SessionState | null> {
-  // Read the session file to confirm the session exists and is
-  // not archived. The focus sidecar is read separately.
-  const session = await getSession(projectPath, sessionId);
-  if (!session) return null;
-  if (session.status === "archived") return session;
-
-  const existing = await readSessionFocus(sessionId);
-  if (existing?.focusPinnedAt) return session;
-  if (existing?.userUnpinned) return session;
-
-  const focus = buildSessionFocus(
-    sessionId,
-    resolveSessionFocusState(existing)
-  );
-  await writeSessionFocus(focus);
   return getSession(projectPath, sessionId);
 }
 
@@ -952,19 +771,8 @@ export async function getEventsTail(
 
 /**
  * Ensure session and event directories exist, then save/update a
- * session file. Focus fields are stripped from the payload before
- * writing so the on-disk file stays in a shape any provider can
- * round-trip without losing Controller-managed fields. After the
- * Ada→Anita rename (#152) the `anita` CLI writes its own session
- * to `.anita/sessions/`, so for new sessions
- * `.coding-agent/sessions/<id>.json` is Controller-only — but
- * legacy sessions can still be resumed through the agent (which
- * falls back to `.coding-agent/sessions/`), and any future
- * provider that re-introduces an on-disk writer would silently
- * drop unknown fields. Focus state is persisted separately in
- * `<controllerHome>/focus/<sessionId>.json` (e.g.
- * `~/Library/Application Support/Controller/focus/<sessionId>.json` on
- * macOS) via `writeSessionFocus`. See #139 / #165.
+ * session file. The read-path `duplicates` diagnostic (issue #437) is
+ * stripped so the file stays in a shape any provider can round-trip.
  */
 export async function saveSession(
   projectPath: string,
@@ -972,15 +780,7 @@ export async function saveSession(
 ): Promise<void> {
   const filePath = sessionFilePath(projectPath, session.id);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  // Strip Controller-managed focus fields before writing so the
-  // session file stays in a shape any provider can round-trip.
-  // Focus state lives separately in `<controllerHome>/focus/<sessionId>.json`.
-  // `duplicates` (issue #437) is the read-path diagnostic, not a
-  // persisted field — strip it for the same round-trip reason.
   const persisted: SessionState = { ...session };
-  delete persisted.focusPinnedAt;
-  delete persisted.focusDoneAt;
-  delete persisted.userUnpinned;
   delete persisted.duplicates;
   await fs.writeFile(filePath, JSON.stringify(persisted, null, 2));
 }

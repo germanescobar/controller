@@ -67,6 +67,9 @@ export async function buildTaskView(task: Task, context: TaskViewContext): Promi
   const latestActivityAt = latestTaskActivity(task, signals);
   const primary = headers.find((header) => header.id === task.primarySessionId) ?? headers[0];
   const pr = worktree?.linkedPr;
+  const mainWorktreeId = [...context.worktrees.values()].find(
+    (candidate) => candidate.projectId === task.projectId && candidate.isMain
+  )?.id;
   return {
     ...task,
     status: deriveTaskStatus(task, signals),
@@ -91,6 +94,7 @@ export async function buildTaskView(task: Task, context: TaskViewContext): Promi
     childTaskIds: context.allTasks
       .filter((candidate) => candidate.parentTaskId === task.id)
       .map((candidate) => candidate.id),
+    ...(mainWorktreeId ? { mainWorktreeId } : {}),
   };
 }
 

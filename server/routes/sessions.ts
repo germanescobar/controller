@@ -30,7 +30,6 @@ import {
   getEvents,
   getEventsTail,
   archiveSession,
-  updateSessionFocus,
   updateSessionTitle,
   saveSession,
   appendEvent,
@@ -41,12 +40,6 @@ import {
   type AttachmentMetadata,
   type SessionSummary,
 } from "../lib/sessions.js";
-import {
-  buildSessionFocus,
-  readSessionFocus,
-  resolveSessionFocusState,
-  writeSessionFocus,
-} from "../lib/focus-state.js";
 import { getApiKeyEnvVars } from "../lib/api-keys.js";
 import { childProcessEnv } from "../lib/shell-env.js";
 import { controllerAgentEnv } from "../lib/controller-cli.js";
@@ -1130,15 +1123,6 @@ sessionsRouter.post("/:projectId/sessions/branch", async (req, res) => {
     status: "active",
     unstarted: true,
   });
-  // 3. Pre-warm the focus sidecar so the branch shows up pinned in the
-  // sidebar like every other brand-new session. Without this the
-  // sidecar stays absent until the first user turn triggers
-  // `persistSessionStart`'s focus write.
-  const existingFocus = await readSessionFocus(newSessionId);
-  if (!existingFocus) {
-    const focus = resolveSessionFocusState(null);
-    await writeSessionFocus(buildSessionFocus(newSessionId, focus));
-  }
   // Tell other windows' sidebars about the new session so they can
   // insert it into the tree without polling.
   emitSessionAdded(req.params.projectId, targetWorktreeId, newSessionId);
@@ -2032,15 +2016,6 @@ async function startSessionStream(
     // including an intentional absence the user cleared, survive later turns.
     const existing = await getSession(worktreePath, sessionId);
     const title = existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText);
-    // Focus state lives in a Controller-owned sidecar, not on the
-    // session file: any provider that writes the session file
-    // (e.g. Anita on legacy resumed sessions) would silently drop
-    // our fields on every save, so a brand-new session's
-    // auto-pin would vanish within ~1s. See issue #139 / #140 /
-    // #165.
-    const existingFocus = await readSessionFocus(sessionId);
-    const focus = resolveSessionFocusState(existingFocus);
-    await writeSessionFocus(buildSessionFocus(sessionId, focus));
     await saveSession(worktreePath, {
       id: sessionId,
       title,
@@ -2109,7 +2084,7 @@ async function startSessionStream(
       sessionId,
       isNewSession: !existing,
       requestedTaskId,
-      parentSessionId: parentId,
+      parentSessionId: existing?.parentId ?? parentId,
       title,
       firstMessage: historyText,
     });
@@ -2119,11 +2094,6 @@ async function startSessionStream(
     // sidebar insert (issue #210).
     if (!existing) {
       emitSessionAdded(req.params.projectId, worktreeId, sessionId);
-    }
-    // Notify the client if the session was auto-pinned so it can update
-    // the focus-queue indicator without a full page reload.
-    if (focus.focusPinnedAt && !existingFocus?.focusPinnedAt) {
-      sseSend({ type: "session_focus", focusPinnedAt: focus.focusPinnedAt });
     }
   }
 
@@ -2988,11 +2958,6 @@ async function streamCodexPlanSession(
     // including an intentional absence the user cleared, survive later turns.
     const existing = await getSession(worktreePath, sessionId);
     const title = existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText);
-    // Focus state lives in a Controller-owned sidecar; see the
-    // SSE-stream persistSessionStart for the rationale (issue #139).
-    const existingFocus = await readSessionFocus(sessionId);
-    const focus = resolveSessionFocusState(existingFocus);
-    await writeSessionFocus(buildSessionFocus(sessionId, focus));
     await saveSession(worktreePath, {
       id: sessionId,
       title,
@@ -3051,15 +3016,12 @@ async function streamCodexPlanSession(
       sessionId,
       isNewSession: !existing,
       requestedTaskId,
-      parentSessionId: parentId,
+      parentSessionId: existing?.parentId ?? parentId,
       title,
       firstMessage: historyText,
     });
     if (!existing) {
       emitSessionAdded(projectId, worktreeId, sessionId);
-    }
-    if (focus.focusPinnedAt && !existingFocus?.focusPinnedAt) {
-      sseSend({ type: "session_focus", focusPinnedAt: focus.focusPinnedAt });
     }
   }
 
@@ -4065,9 +4027,6 @@ childrenBySessionIdRouter.get(
           createdAt: parentLocated.session.createdAt,
           lastActiveAt: parentLocated.session.lastActiveAt,
           status: parentLocated.session.status,
-          focusPinnedAt: parentLocated.session.focusPinnedAt,
-          focusDoneAt: parentLocated.session.focusDoneAt,
-          userUnpinned: parentLocated.session.userUnpinned,
           parentId: parentLocated.session.parentId,
         };
       }
@@ -4751,49 +4710,6 @@ interface AgentUserInputQuestionForRoute {
   question: string;
 }
 
-function registerFocusActionRoute(
-  route: string,
-  action: "pin" | "unpin" | "done"
-) {
-  sessionsRouter.post(route, async (req, res) => {
-    const projectId = req.params.projectId as string;
-    const sessionId = req.params.sessionId as string;
-    const project = await getProject(projectId);
-    if (!project) {
-      res.status(404).json({ error: "Project not found" });
-      return;
-    }
-    const worktree = await resolveWorktree(
-      projectId,
-      req.query.worktreeId as string | undefined
-    );
-    if (!worktree) {
-      res.status(404).json(
-        await worktreeNotFoundPayload(
-          projectId,
-          req.query.worktreeId as string | undefined
-        )
-      );
-      return;
-    }
-
-    const session = await updateSessionFocus(worktree.path, sessionId, action);
-    if (!session) {
-      res.status(404).json({ error: "Session not found" });
-      return;
-    }
-
-    // Sidebar in other windows watches for `session_updated` to keep its
-    // focus-queue metadata in sync (issue #210).
-    emitSessionUpdated(projectId, worktree.id, sessionId);
-
-    res.json(session);
-  });
-}
-
-registerFocusActionRoute("/:projectId/sessions/:sessionId/focus-pin", "pin");
-registerFocusActionRoute("/:projectId/sessions/:sessionId/focus-unpin", "unpin");
-registerFocusActionRoute("/:projectId/sessions/:sessionId/focus-done", "done");
 
 // Archive a session
 sessionsRouter.get(

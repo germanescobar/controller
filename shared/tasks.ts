@@ -159,6 +159,8 @@ export interface TaskView extends Task {
   prSuggestion?: TaskPrSuggestion;
   sessions: TaskSessionView[];
   childTaskIds: string[];
+  /* Main worktree of the project, for linking a coordinator creator. */
+  mainWorktreeId?: string;
 }
 
 /** The PR suggestion for a task: only for non-Done tasks whose PR is merged or closed. */

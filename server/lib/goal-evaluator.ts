@@ -575,7 +575,7 @@ export async function listGoalSessions(): Promise<string[]> {
         }
       } catch {
         // Skip malformed files — one bad sidecar must never crash the
-        // sweep. Matches the focus-state listSessions behavior.
+        // sweep.
       }
     })
   );

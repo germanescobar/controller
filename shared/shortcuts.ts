@@ -39,26 +39,26 @@ export interface ShortcutActionSpec {
 export const SHORTCUT_ACTIONS: ShortcutActionSpec[] = [
   {
     id: "focusAdvanceNext",
-    label: "Next session",
+    label: "Next task",
     description:
-      "Advance to the next focus-queue session. While an advance countdown is pending, this commits the advance immediately instead of waiting.",
+      "Mark the current task seen and open the next task in the queue (Needs attention, then In Review). While an advance countdown is pending, this commits the advance immediately instead of waiting.",
   },
   {
     id: "focusStay",
-    label: "Stay on session",
-    description: "Cancel a pending focus-queue advance countdown.",
+    label: "Stay on task",
+    description: "Cancel a pending advance countdown.",
   },
   {
     id: "focusDone",
-    label: "Mark session done",
+    label: "Mark task done",
     description:
-      "Remove the active session from the focus queue. No-op when no session is open.",
+      "Move the current task to Done and open the next one. No-op when the open conversation is not part of a task.",
   },
   {
     id: "focusAutoAdvance",
     label: "Toggle auto-advance",
     description:
-      "Toggle the post-reply auto-advance countdown on or off. When off, replies stay on the current session until you hit Next or Mark Done manually. Next always advances regardless of this setting.",
+      "Toggle the post-reply auto-advance countdown on or off. When off, replies stay on the current task until you hit Next or Mark Done manually. Next always advances regardless of this setting.",
   },
   {
     id: "filesPanelToggle",

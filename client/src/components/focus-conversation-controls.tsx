@@ -5,7 +5,7 @@ import {
   CheckCircle2,
   Hourglass,
   Pause,
-  Plus,
+  RotateCcw,
   StepForward,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { formatChord, isMacPlatform } from "@/lib/shortcut-match";
 import { truncateWakePreview } from "@/lib/session-runtime-state";
 import type { ShortcutBindings } from "../../../shared/shortcuts.ts";
+import type { TaskStatus } from "../../../shared/tasks.ts";
 import type {
   Monitor,
   QueuedMessage,
@@ -28,11 +29,15 @@ interface FocusConversationControlsProps {
   variant: "sidebar" | "desktop";
   navigation?: React.ReactNode;
   bindings: ShortcutBindings | null;
-  isOnRadar: boolean;
+  /*
+   * Status of the task this conversation belongs to; `null` when it is not
+   * a task's (coordinators, planning sessions), which hides Done.
+   */
+  taskStatus: TaskStatus | null;
   autoAdvance: boolean;
   onNext: () => void;
   onDone: () => void;
-  onAddToRadar: () => void;
+  onReopen: () => void;
   onToggleAutoAdvance: () => void;
   countdown?: {
     scheduledAt: number;
@@ -124,11 +129,11 @@ export function FocusConversationControls({
   variant,
   navigation,
   bindings,
-  isOnRadar,
+  taskStatus,
   autoAdvance,
   onNext,
   onDone,
-  onAddToRadar,
+  onReopen,
   onToggleAutoAdvance,
   countdown = null,
   parent = null,
@@ -288,33 +293,33 @@ export function FocusConversationControls({
             Stay
             {variant === "desktop" ? <Kbd>{stayChord}</Kbd> : null}
           </button>
-        ) : isOnRadar ? (
+        ) : taskStatus === "done" ? (
+          <button
+            type="button"
+            onClick={onReopen}
+            className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 hover:text-blue-600 dark:text-blue-300 dark:hover:text-blue-200"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reopen
+          </button>
+        ) : taskStatus ? (
           <button
             type="button"
             onClick={onDone}
             className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 hover:text-blue-600 dark:text-blue-300 dark:hover:text-blue-200"
-            title={variant === "desktop" ? `Mark done (${doneChord})` : undefined}
+            title={variant === "desktop" ? `Mark task done (${doneChord})` : undefined}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             Done
             {variant === "desktop" ? <Kbd>{doneChord}</Kbd> : null}
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onAddToRadar}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 hover:text-blue-600 dark:text-blue-300 dark:hover:text-blue-200"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add to radar
-          </button>
-        )}
+        ) : null}
         {(!countdown || variant === "desktop") ? (
           <button
             type="button"
             onClick={onNext}
             className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-500/15 hover:text-blue-600 dark:text-blue-300 dark:hover:text-blue-200"
-            title={variant === "desktop" ? `Next (${nextChord})` : undefined}
+            title={variant === "desktop" ? `Next task (${nextChord})` : undefined}
           >
             <StepForward className="h-3.5 w-3.5" />
             Next

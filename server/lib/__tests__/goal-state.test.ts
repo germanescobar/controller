@@ -5,11 +5,8 @@ import os from "node:os";
 import path from "node:path";
 
 /*
- * Goal sidecar CRUD tests (issue #339). The shape mirrors the focus
- * sidecar (`server/lib/focus-state.test.ts`) — same per-session id
- * directory, separate Controller-owned files. The two never share a
- * path on disk so a malformed goal must never break focus reads and
- * vice versa.
+ * Goal sidecar CRUD tests (issue #339). Goals are Controller-owned
+ * per-session sidecars under `<controllerHome>/goals/`, keyed by session id.
  */
 
 import {
@@ -120,29 +117,6 @@ test("clearSessionGoal removes the sidecar entirely", async () => {
     assert.equal(await readSessionGoal("s1"), null);
     // Idempotent: clearing a missing goal is a no-op.
     await clearSessionGoal("s1");
-    assert.equal(await readSessionGoal("s1"), null);
-  });
-});
-
-test("readSessionGoal ignores a focus sidecar (shape discriminator)", async () => {
-  // Goal sidecars live in a separate directory from focus, but if a
-  // future migration ever puts them in the same place the shape
-  // discriminator (`condition` + `setAt`) must reject focus files so
-  // a malformed goal never masquerades as a real one.
-  await withTempHome(async () => {
-    const { sessionFocusFile, sessionFocusDir } = await import("../paths.js");
-    const fs = await import("node:fs/promises");
-    await fs.mkdir(sessionFocusDir(), { recursive: true });
-    await fs.writeFile(
-      sessionFocusFile("s1"),
-      JSON.stringify({
-        sessionId: "s1",
-        focusPinnedAt: "2026-06-26T08:00:00.000Z",
-        updatedAt: "2026-06-26T08:00:00.000Z",
-      })
-    );
-    // The goal sidecar is in a different directory, so reading returns
-    // null. The discriminator would catch a malformed goal too.
     assert.equal(await readSessionGoal("s1"), null);
   });
 });

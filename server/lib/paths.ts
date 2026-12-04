@@ -27,7 +27,7 @@ import { realpathSync, statSync } from "node:fs";
  */
 
 /*
- * Ids used as file-name components (sessions, schedules, queues, focus and
+ * Ids used as file-name components (sessions, schedules, queues, tasks, and
  * goal sidecars) must never escape their store directory (issue #453).
  * Express decodes route params, so `..%2F..%2Fx` would otherwise resolve
  * outside the store. Real ids are uuids (Claude, Codex, schedules) or
@@ -160,29 +160,6 @@ export function worktreePath(projectId: string, name: string): string {
 
 export function worktreesRegistryFile(): string {
   return path.join(orchestratorHome(), "worktrees.json");
-}
-
-// --- Session Focus ---
-
-/**
- * Directory holding per-session focus sidecars. Controller-owned
- * focus-queue state lives here, keyed by the provider-generated
- * (globally unique) session id, rather than on the
- * orchestrator-owned `.coding-agent/sessions/<id>.json` file. The
- * separation survives any future provider that re-introduces an
- * on-disk writer (it would silently drop unknown top-level
- * fields) and legacy resumed sessions the agent still
- * co-writes via the `.coding-agent/sessions/` fallback. See
- * #139 / #165.
- */
-export function sessionFocusDir(): string {
-  return path.join(orchestratorHome(), "focus");
-}
-
-/** Per-session focus sidecar, keyed by the session id. */
-export function sessionFocusFile(sessionId: string): string {
-  assertSafeId(sessionId, "session");
-  return path.join(sessionFocusDir(), `${sessionId}.json`);
 }
 
 // --- Tasks ---
