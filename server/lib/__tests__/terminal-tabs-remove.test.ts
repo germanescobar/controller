@@ -357,3 +357,27 @@ test("worktree tab cleanup kills only owned terminals and is repeatable", async 
     await fs.rm(homeDir, { recursive: true, force: true });
   }
 });
+
+test("HTTP worktree deletion tears down terminals without a websocket", async () => {
+  await withRoutes(async ({ baseUrl, projectId, worktreePath }) => {
+    const { addWorktree } = await import("../worktrees.js");
+    const { ptyManager } = await import("../pty-manager.js");
+    const { setTerminalTabs } = await import("../terminal-tabs.js");
+    const checkout = `${worktreePath}-feature`;
+    await runGit(worktreePath, ["worktree", "add", "-b", "feature", checkout]);
+    const worktree = await addWorktree({ projectId, name: "feature", path: checkout, branch: "feature", isMain: false });
+    const key = `${projectId}:${worktree.id}:server`;
+    try {
+      ptyManager.runCommand(key, checkout, "sleep 600");
+      await setTerminalTabs(projectId, worktree.id, [{ id: "server", label: "Server" }]);
+      await fs.writeFile(path.join(checkout, "dirty"), "keep");
+      const refused = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}`, { method: "DELETE" });
+      assert.equal(refused.status, 409);
+      assert.equal(ptyManager.isLive(key), true);
+      await fs.rm(path.join(checkout, "dirty"));
+      const removed = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}?force=1`, { method: "DELETE" });
+      assert.equal(removed.status, 200, await removed.text());
+      assert.equal(ptyManager.isLive(key), false);
+    } finally { ptyManager.kill(key); await fs.rm(checkout, { recursive: true, force: true }); }
+  });
+});

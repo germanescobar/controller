@@ -104,7 +104,33 @@ function listTmuxSessions(): string[] {
   }
 }
 
+/* Kill descendants explicitly: background servers can ignore the pane's SIGHUP. */
+function killPaneProcesses(sessionName: string): void {
+  let roots: number[];
+  let rows: number[][];
+  try {
+    roots = String(execTmuxSync(["list-panes", "-s", "-t", `=${sessionName}`, "-F", "#{pane_pid}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })).trim().split(/\s+/).map(Number);
+    rows = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8", timeout: 2000 }).trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  } catch { return; } // Already-exited panes have no descendants to stop.
+  const owned = new Set(roots.filter((pid) => pid > 0));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [pid, parent] of rows) {
+      if (pid > 0 && owned.has(parent) && !owned.has(pid)) { owned.add(pid); changed = true; }
+    }
+  }
+  for (const pid of [...owned].reverse()) {
+    if (roots.includes(pid)) continue;
+    try { process.kill(pid, "SIGKILL"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+}
+
 function killTmuxSession(sessionName: string): void {
+  killPaneProcesses(sessionName);
   try {
     execTmuxSync(["kill-session", "-t", `=${sessionName}`], {
       stdio: "ignore",
@@ -676,6 +702,7 @@ class PtyManager {
    * killed the current name would let a legacy session resurface. */
   kill(sessionId: string): void {
     const session = this.sessions.get(sessionId);
+    for (const name of tmuxSessionNames(sessionId)) killPaneProcesses(name);
     if (session) {
       session.pty.kill();
       this.sessions.delete(sessionId);
