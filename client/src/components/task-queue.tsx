@@ -128,7 +128,7 @@ function TaskQueueRow({
             <span className="block truncate text-left">{task.title}</span>
             <span className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
               <span className="min-w-0 flex-1 truncate text-left">
-                {task.projectName} · {task.worktreeName}
+                {task.projectName} / {task.worktreeName}
               </span>
               {task.pr && (
                 <PullRequestBadge

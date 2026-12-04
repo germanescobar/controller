@@ -332,3 +332,28 @@ test("PUT /terminal-tabs with removeTerminalId also kills a legacy coding-orches
     }
   });
 });
+
+test("worktree tab cleanup kills only owned terminals and is repeatable", async () => {
+  const { ptyManager } = await import("../pty-manager.js");
+  const { removeTerminalTabsForWorktree, setTerminalTabs } = await import("../terminal-tabs.js");
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "terminal-cleanup-"));
+  const previous = process.env.CONTROLLER_HOME;
+  process.env.CONTROLLER_HOME = homeDir;
+  const prefixes: string[] = [];
+  const original = ptyManager.killByPrefix;
+  ptyManager.killByPrefix = (prefix) => { prefixes.push(prefix); };
+  try {
+    await setTerminalTabs("project", "worktree", [{ id: "server", label: "Server" }]);
+    await removeTerminalTabsForWorktree("project", "worktree");
+    await removeTerminalTabsForWorktree("project", "worktree");
+    assert.deepEqual(prefixes, ["project:worktree:", "project:worktree:"]);
+    const { terminalTabsRegistryFile } = await import("../paths.js");
+    const registry = JSON.parse(await fs.readFile(terminalTabsRegistryFile(), "utf8"));
+    assert.equal(registry["project:worktree"], undefined);
+  } finally {
+    ptyManager.killByPrefix = original;
+    if (previous === undefined) delete process.env.CONTROLLER_HOME;
+    else process.env.CONTROLLER_HOME = previous;
+    await fs.rm(homeDir, { recursive: true, force: true });
+  }
+});

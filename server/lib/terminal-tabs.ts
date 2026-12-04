@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { ptyManager } from "./pty-manager.js";
 import {
   RegistryParseError,
   readJsonRegistry,
@@ -225,6 +226,7 @@ export async function removeTerminalTabsForWorktree(
   projectId: string,
   worktreeId: string
 ): Promise<void> {
+  ptyManager.killByPrefix(`${projectId}:${worktreeId}:`);
   await withTerminalTabsRegistry(async (registry) => {
     const key = registryKey(projectId, worktreeId);
     if (!(key in registry)) return;
