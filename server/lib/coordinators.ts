@@ -1,7 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { getProject, setProjectCoordinator } from "./projects.js";
 import { ensureMainWorktree } from "./worktrees.js";
-import { readSessionHeader, saveSession } from "./sessions.js";
+import { createUnstartedSession, readSessionHeader } from "./sessions.js";
 import { withLock } from "./json-registry.js";
 import { emitSessionAdded } from "./events.js";
 
@@ -45,23 +44,7 @@ export async function ensureCoordinator(projectId: string): Promise<CoordinatorR
         return { projectId, worktreeId: main.id, sessionId: header.id, created: false };
       }
     }
-    const sessionId = randomUUID();
-    const now = new Date().toISOString();
-    // Provider and model stay unset so the composer lets the user pick the
-    // agent on the first turn; `unstarted` makes that turn start a fresh
-    // provider thread keyed back to this Controller id.
-    await saveSession(main.path, {
-      id: sessionId,
-      title: COORDINATOR_TITLE,
-      workingDirectory: main.path,
-      worktreeId: main.id,
-      model: "",
-      messages: [],
-      createdAt: now,
-      lastActiveAt: now,
-      status: "active",
-      unstarted: true,
-    });
+    const sessionId = await createUnstartedSession(main, COORDINATOR_TITLE);
     await setProjectCoordinator(projectId, sessionId);
     emitSessionAdded(projectId, main.id, sessionId);
     return { projectId, worktreeId: main.id, sessionId, created: true };

@@ -13,6 +13,7 @@ import {
 import { toast } from "sonner";
 import {
   archiveSession,
+  createTaskSession,
   deleteWorktree,
   ensureCoordinator,
   fetchProjects,
@@ -707,6 +708,18 @@ function AppBody() {
     }
   };
 
+  /* "New session on this task": an empty session already attached to it. */
+  const handleNewTaskSession = async (task: TaskView) => {
+    try {
+      const created = await createTaskSession(task.id);
+      handleSelectSession(created.projectId, created.sessionId, created.worktreeId);
+      setSidebarRefreshKey((key) => key + 1);
+      void tasksStore.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to start a session on the task");
+    }
+  };
+
   const handleReopenTask = async (task: TaskView) => {
     try {
       tasksStore.applyTask(await reopenTask(task.id));
@@ -1014,7 +1027,7 @@ function AppBody() {
             task={currentTask}
             onTaskChange={tasksStore.applyTask}
             onReopenTask={(task) => void handleReopenTask(task)}
-            onNewTaskSession={(task) => handleNewThread(task.projectId, task.worktreeId)}
+            onNewTaskSession={(task) => void handleNewTaskSession(task)}
             onOpenConversation={handleOpenConversation}
             onTitleChange={() => setSidebarRefreshKey((key) => key + 1)}
             onArchive={handleArchiveCurrentSession}

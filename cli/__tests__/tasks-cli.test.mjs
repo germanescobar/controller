@@ -92,6 +92,10 @@ test("parseTasks builds create bodies and validates flags", async () => {
       body: { title: "Fix login", description: "@spec.md", provider: "codex", worktreeName: "fix-login" },
     }
   );
+  assert.deepEqual(
+    cli.parseTasks(["create", "--title", "Phase 2", "--description", "More", "--worktree", "wt-1"]).body,
+    { title: "Phase 2", description: "More", worktreeId: "wt-1" }
+  );
   assert.deepEqual(cli.parseTasks(["update", "self", "--pr-url", ""]), {
     action: "update",
     taskRef: "self",
@@ -111,6 +115,7 @@ test("parseTasks builds create bodies and validates flags", async () => {
     ["done"],
     ["show", "a", "b"],
     ["create", "--title", "x", "--description", "y", "--bogus", "1"],
+    ["create", "--title", "x", "--description", "y", "--name", "n", "--worktree", "w"],
   ]) {
     const result = await run(async () => json(500, {}), async () => cli.parseTasks(argv));
     assert.equal(result.exitCode, 1, argv.join(" "));

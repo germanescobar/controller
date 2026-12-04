@@ -66,7 +66,7 @@ export async function buildTaskView(task: Task, context: TaskViewContext): Promi
   );
   const latestActivityAt = latestTaskActivity(task, signals);
   const primary = headers.find((header) => header.id === task.primarySessionId) ?? headers[0];
-  const pr = worktree?.linkedPr;
+  const pr = taskPullRequest(task, worktree?.linkedPr, context.allTasks);
   const mainWorktreeId = [...context.worktrees.values()].find(
     (candidate) => candidate.projectId === task.projectId && candidate.isMain
   )?.id;
@@ -96,6 +96,31 @@ export async function buildTaskView(task: Task, context: TaskViewContext): Promi
       .map((candidate) => candidate.id),
     ...(mainWorktreeId ? { mainWorktreeId } : {}),
   };
+}
+
+/**
+ * The worktree's linked PR follows its branch, and several tasks can share a
+ * worktree. A task claims the PR when its own `prUrl` matches it, or, when
+ * it has no `prUrl`, when it is the worktree's most recent task (scheduled
+ * runs aside). Otherwise
+ * one merge would put "mark Done?" on every card in the worktree.
+ */
+export function taskPullRequest(
+  task: Task,
+  linkedPr: Worktree["linkedPr"],
+  allTasks: Task[]
+): Worktree["linkedPr"] {
+  if (!linkedPr) return undefined;
+  if (task.prUrl) return task.prUrl === linkedPr.url ? linkedPr : undefined;
+  // Scheduled runs never own the branch's PR implicitly.
+  if (task.createdBy.kind === "schedule") return undefined;
+  const newest = allTasks
+    .filter((candidate) => candidate.worktreeId === task.worktreeId && candidate.createdBy.kind !== "schedule")
+    .reduce<Task | null>(
+      (latest, candidate) => (!latest || Date.parse(candidate.createdAt) > Date.parse(latest.createdAt) ? candidate : latest),
+      null
+    );
+  return !newest || newest.id === task.id ? linkedPr : undefined;
 }
 
 export async function buildTaskViews(tasks: Task[], allTasks: Task[]): Promise<TaskView[]> {

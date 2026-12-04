@@ -175,3 +175,38 @@ test("creator: task sessions spawn child tasks, main-worktree sessions act as co
     assert.deepEqual(await deriveTaskCreator("unknown"), { createdBy: { kind: "user" } });
   });
 });
+
+test("a new session after the worktree's task is Done starts a new task instead of reopening it", async () => {
+  await withTaskFixture(WORKTREES, async () => {
+    const first = await newTask({ primarySessionId: "s1" });
+    await markTaskDone(first.id);
+    const turn = {
+      projectId: "project-1",
+      worktree: { id: "wt-a", name: "feature-a", isMain: false },
+      isNewSession: true,
+      firstMessage: "phase 2",
+      title: "Phase 2",
+    };
+    const second = await recordTaskSessionTurn({ ...turn, sessionId: "s2" });
+    assert.notEqual(second?.id, first.id);
+    assert.equal(second?.title, "Phase 2");
+    assert.ok((await readTask(first.id))?.doneAt, "the Done task stays Done");
+    const third = await recordTaskSessionTurn({ ...turn, sessionId: "s3" });
+    assert.equal(third?.id, second?.id, "later sessions join the newest active task");
+  });
+});
+
+test("a new session joins the newest active task when several share a worktree", async () => {
+  await withTaskFixture(WORKTREES, async () => {
+    await newTask({ primarySessionId: "s1", createdAt: "2026-12-01T00:00:00.000Z" });
+    const newer = await newTask({ primarySessionId: "s2", createdAt: "2026-12-02T00:00:00.000Z", title: "Newer" });
+    const joined = await recordTaskSessionTurn({
+      projectId: "project-1",
+      worktree: { id: "wt-a", name: "feature-a", isMain: false },
+      sessionId: "s3",
+      isNewSession: true,
+      firstMessage: "review",
+    });
+    assert.equal(joined?.id, newer.id);
+  });
+});

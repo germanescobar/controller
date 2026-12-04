@@ -126,8 +126,7 @@ export function TaskDetailsPanel({
             <SessionStateLabel state={session.state} />
           </button>
         ))}
-        {/* New main-worktree sessions never join a task, so only feature-worktree tasks offer this. */}
-        {task.worktreePresence === "active" && task.worktreeId !== task.mainWorktreeId ? (
+        {task.worktreePresence === "active" ? (
           <Button size="sm" variant="ghost" className="justify-start" onClick={onNewSession}>
             <Plus className="mr-1 h-3.5 w-3.5" /> New session on this task
           </Button>

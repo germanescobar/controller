@@ -1,5 +1,6 @@
 import { Router, type Response } from "express";
 import {
+  attachSession,
   findTaskBySessionId,
   importTaskSeenAt,
   listTasks,
@@ -16,6 +17,8 @@ import { buildTaskView, buildTaskViews, loadTaskViewContext } from "../lib/task-
 import { createTaskWithSession, prepareTaskCreate, TaskCreateError } from "../lib/task-create.js";
 import { worktreeRemovalOffer } from "../lib/task-worktree.js";
 import { getWorktree } from "../lib/worktrees.js";
+import { createUnstartedSession } from "../lib/sessions.js";
+import { emitSessionAdded } from "../lib/events.js";
 import { ensureCoordinator, ProjectNotFoundError } from "../lib/coordinators.js";
 import { ensureTasksBackfilled } from "../lib/task-backfill.js";
 import { rejectUnsafeIdParam } from "./safe-id-param.js";
@@ -32,6 +35,7 @@ import { isTaskStatus, type Task, type TaskView } from "../../shared/tasks.js";
  *   PATCH  /tasks/:taskId                         edit title / description / prUrl
  *   POST   /tasks/:taskId/done | reopen | seen
  *   GET    /tasks/:taskId/worktree-removal        whether Done may offer removal
+ *   POST   /tasks/:taskId/sessions                new empty session on the task
  *   POST   /projects/:projectId/coordinator       ensure the project's coordinator
  */
 
@@ -79,6 +83,7 @@ tasksRouter.post("/tasks", async (req, res) => {
     provider: stringField(body.provider),
     model: stringField(body.model),
     worktreeName: stringField(body.worktreeName),
+    worktreeId: stringField(body.worktreeId),
     callerSessionId: stringField(body.callerSessionId),
     callerTaskId: stringField(body.callerTaskId),
   };
@@ -190,8 +195,30 @@ tasksRouter.get("/tasks/:taskId/worktree-removal", async (req, res) => {
     const task = await requireTask(req.params.taskId);
     const worktree = await getWorktree(task.projectId, task.worktreeId);
     const { listDirtyFiles } = await import("./worktrees.js");
-    const offer = await worktreeRemovalOffer(worktree ?? undefined, listDirtyFiles);
+    const sharedWith = (await listTasks()).filter(
+      (other) => other.id !== task.id && other.worktreeId === task.worktreeId && !other.doneAt
+    );
+    const offer = await worktreeRemovalOffer(worktree ?? undefined, listDirtyFiles, sharedWith);
     return { status: 200, body: offer };
+  });
+});
+
+/*
+ * New session on this task: an empty conversation in the task's worktree,
+ * attached to this task up front. With several tasks per worktree, a plain
+ * new conversation would join the worktree's newest active task instead.
+ */
+tasksRouter.post("/tasks/:taskId/sessions", async (req, res) => {
+  await respond(res, async () => {
+    const task = await requireTask(req.params.taskId);
+    const worktree = await getWorktree(task.projectId, task.worktreeId);
+    if (!worktree || worktree.presence !== "active") {
+      return { status: 409, body: { error: "The task's worktree is not available" } };
+    }
+    const sessionId = await createUnstartedSession(worktree, `${task.title} (follow-up)`);
+    await attachSession(task.id, sessionId);
+    emitSessionAdded(task.projectId, worktree.id, sessionId);
+    return { status: 201, body: { projectId: task.projectId, worktreeId: worktree.id, sessionId } };
   });
 });
 

@@ -4,15 +4,13 @@ import { startSessionInProcess } from "./session-start.js";
 import type { StartScheduledSessionParams } from "./schedules.js";
 
 /*
- * Scheduled runs on the board. A run on the main worktree gets its own task
- * (created by the schedule), so a daily sweep lands in In Review like any
- * delegated work instead of disappearing into the Projects tree. The task is
- * written before the session starts so the run's first turn already knows
- * its task (preamble and `CONTROLLER_TASK_ID`).
- *
- * A run on a feature worktree joins that worktree's task through the normal
- * session hooks, keeping "one task per feature worktree" intact. Main is the
- * only worktree that can hold several tasks, all of them scheduled runs.
+ * Scheduled runs on the board. Every run gets its own task (created by the
+ * schedule), so a daily sweep lands in In Review like any delegated work
+ * instead of disappearing into the Projects tree, and a recurring run never
+ * reopens an earlier one. Tasks may share a worktree, so this holds for
+ * main and feature worktrees alike. The task is written before the session
+ * starts so the run's first turn already knows its task (preamble and
+ * `CONTROLLER_TASK_ID`).
  */
 
 type StartSession = typeof startSessionInProcess;
@@ -22,7 +20,7 @@ export async function startScheduledRun(
   startSession: StartSession = startSessionInProcess
 ): Promise<{ sessionId: string }> {
   const worktree = await getWorktree(params.projectId, params.worktreeId);
-  if (!worktree?.isMain) return startSession(params);
+  if (!worktree) throw new Error(`Worktree not found: ${params.worktreeId}`);
   const title = scheduledRunTitle(params.prompt);
   const task = await createTask({
     projectId: params.projectId,

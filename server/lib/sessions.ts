@@ -1,6 +1,7 @@
 import { openSync, readSync, closeSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { assertSafeId, isSafeId, projectStoreDir } from "./paths.js";
 import { getProjects } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
@@ -783,6 +784,34 @@ export async function saveSession(
   const persisted: SessionState = { ...session };
   delete persisted.duplicates;
   await fs.writeFile(filePath, JSON.stringify(persisted, null, 2));
+}
+
+/**
+ * Create an empty, unstarted session (no agent runs until the first
+ * message). Provider and model stay unset so the composer lets the user pick
+ * the agent; `unstarted` makes the first turn start a fresh provider thread
+ * keyed back to this Controller id. Used for coordinators and for "New
+ * session on this task". Returns the new session id.
+ */
+export async function createUnstartedSession(
+  worktree: { id: string; path: string },
+  title: string
+): Promise<string> {
+  const sessionId = randomUUID();
+  const now = new Date().toISOString();
+  await saveSession(worktree.path, {
+    id: sessionId,
+    title,
+    workingDirectory: worktree.path,
+    worktreeId: worktree.id,
+    model: "",
+    messages: [],
+    createdAt: now,
+    lastActiveAt: now,
+    status: "active",
+    unstarted: true,
+  });
+  return sessionId;
 }
 
 /** Append a single event to the JSONL events file. */

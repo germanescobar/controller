@@ -3,7 +3,7 @@ import { getProject, type Project } from "./projects.js";
 import { startSessionInProcess } from "./session-start.js";
 import { attachSession, createTask, deleteTask, readTask, TASK_TITLE_MAX_LENGTH } from "./tasks.js";
 import { deriveTaskCreator } from "./task-sessions.js";
-import { WORKTREE_NAME_MAX_LENGTH } from "./worktrees.js";
+import { getWorktree, WORKTREE_NAME_MAX_LENGTH, type Worktree } from "./worktrees.js";
 import { getAgentProvider } from "./agents.js";
 import { canonicalProviderId } from "./provider-id.js";
 import type { Task, TaskCreator } from "../../shared/tasks.js";
@@ -27,8 +27,10 @@ export interface CreateTaskRequest {
   description: string;
   provider?: string;
   model?: string;
-  /* Worktree name; derived from the title when omitted. */
+  /* Name for the new worktree; derived from the title when omitted. */
   worktreeName?: string;
+  /* Reuse this existing feature worktree instead of creating one. */
+  worktreeId?: string;
   /* The calling agent's session and task, when called from a session. */
   callerSessionId?: string;
   callerTaskId?: string;
@@ -49,10 +51,13 @@ export class TaskCreateError extends Error {
 
 type Emit = (event: Record<string, unknown>) => void;
 
+/* Where the task's work happens: a worktree to create, or an existing one. */
+type WorktreeTarget = { kind: "create"; plan: WorktreeCreatePlan } | { kind: "existing"; worktree: Worktree };
+
 /** Validate a create request before any side effect; throws `TaskCreateError`. */
 export async function prepareTaskCreate(request: CreateTaskRequest): Promise<{
   project: Project;
-  plan: WorktreeCreatePlan;
+  target: WorktreeTarget;
   creator: { createdBy: TaskCreator; parentTaskId?: string };
 }> {
   const project = await getProject(request.projectId);
@@ -67,25 +72,49 @@ export async function prepareTaskCreate(request: CreateTaskRequest): Promise<{
   if (request.provider && !getAgentProvider(canonicalProviderId(request.provider))) {
     throw new TaskCreateError(`Unknown agent provider: ${request.provider}`, 400);
   }
+  if (request.worktreeId && request.worktreeName) {
+    throw new TaskCreateError("pass either a worktree to reuse or a name for a new one, not both", 400);
+  }
+  const creator = await resolveCreator(request);
+  if (request.worktreeId) {
+    return { project, target: { kind: "existing", worktree: await existingWorktree(project, request.worktreeId) }, creator };
+  }
   const { planWorktreeCreate: planWorktree } = await import("../routes/worktrees.js");
   const plan = request.worktreeName
     ? await planWorktree(project, { name: request.worktreeName })
     : await planFromTitle(project, title, planWorktree);
   if ("error" in plan) throw new TaskCreateError(plan.error, plan.status);
-  return { project, plan, creator: await resolveCreator(request) };
+  return { project, target: { kind: "create", plan }, creator };
+}
+
+/* Tasks may share a feature worktree; the main worktree is for planning. */
+async function existingWorktree(project: Project, worktreeId: string): Promise<Worktree> {
+  const worktree = await getWorktree(project.id, worktreeId);
+  if (!worktree) throw new TaskCreateError(`Worktree not found: ${worktreeId}`, 404);
+  if (worktree.isMain) throw new TaskCreateError("tasks cannot be created on the main worktree; use a feature worktree", 400);
+  if (worktree.presence !== "active") throw new TaskCreateError(`worktree ${worktree.name} is ${worktree.presence}`, 409);
+  return worktree;
 }
 
 export async function createTaskWithSession(
   request: CreateTaskRequest,
   emit: Emit
 ): Promise<CreatedTask> {
-  const { project, plan, creator } = await prepareTaskCreate(request);
+  const { project, target, creator } = await prepareTaskCreate(request);
   const { runWorktreeCreate, rollbackWorktreeCreate } = await import("../routes/worktrees.js");
-  const created = await runWorktreeCreate(project, plan, emit);
-  if (!("worktree" in created)) {
-    throw new TaskCreateError(`git worktree add failed (exit ${created.exitCode})`, 500);
+  let worktree: Worktree;
+  // Set only for a worktree this request created, which a failure rolls back.
+  let rollback: (() => Promise<void>) | null = null;
+  if (target.kind === "existing") {
+    worktree = target.worktree;
+  } else {
+    const created = await runWorktreeCreate(project, target.plan, emit);
+    if (!("worktree" in created)) {
+      throw new TaskCreateError(`git worktree add failed (exit ${created.exitCode})`, 500);
+    }
+    worktree = created.worktree;
+    rollback = () => rollbackWorktreeCreate(project, created.worktree, created.createdBranch);
   }
-  const { worktree, createdBranch } = created;
   const task = await createTask({
     id: randomUUID(),
     projectId: project.id,
@@ -115,7 +144,7 @@ export async function createTaskWithSession(
     return { task: attached, sessionId: started.sessionId, url: started.url };
   } catch (error) {
     await deleteTask(task.id);
-    await rollbackWorktreeCreate(project, worktree, createdBranch).catch((rollbackError: unknown) => {
+    await rollback?.().catch((rollbackError: unknown) => {
       console.error(`[tasks] Failed to roll back worktree ${worktree.name}:`, rollbackError);
     });
     const message = error instanceof Error ? error.message : String(error);

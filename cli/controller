@@ -268,7 +268,8 @@ const USAGE = `Usage:
   would happen without writing or deleting.
 
   controller tasks create [--project <project>] --title <title> --description <text|@file> \\
-      [--agent|--provider codex|claude|anita] [--model <model>] [--name <worktree-name>] [--json]
+      [--agent|--provider codex|claude|anita] [--model <model>] \\
+      [--name <worktree-name> | --worktree <worktreeId>] [--json]
   controller tasks show <taskId|self> [--json]
   controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
   controller tasks done <taskId|self>
@@ -279,6 +280,8 @@ const USAGE = `Usage:
   A task is one worktree, a primary session, a title, and a Markdown
   description. \`tasks create\` creates the worktree (named after the title
   unless \`--name\` is given), the task, and its primary session in one step;
+  \`--worktree <id>\` puts the task on an existing feature worktree instead
+  (several tasks can share one);
   the first message is built from the title and description. Worktree and
   setup output goes to stderr; stdout prints the task id and a
   controller:// link. Run from a task session it records a child task.
@@ -998,7 +1001,7 @@ export function parseTasks(argv) {
     case "create": {
       assertKnownFlags(
         args,
-        ["--project", "--title", "--description", "--agent", "--provider", "--model", "--name", "--json"],
+        ["--project", "--title", "--description", "--agent", "--provider", "--model", "--name", "--worktree", "--json"],
         "tasks create"
       );
       rejectPositionals(args, ["--json"], "tasks create");
@@ -1011,6 +1014,10 @@ export function parseTasks(argv) {
       }
       const model = optionalTaskFlag(args, "--model", "tasks create");
       const name = optionalTaskFlag(args, "--name", "tasks create");
+      const worktreeId = optionalTaskFlag(args, "--worktree", "tasks create");
+      if (name && worktreeId) {
+        fail("tasks create: pass either --worktree <id> (reuse a worktree) or --name <name> (new worktree), not both");
+      }
       return {
         action: "create",
         project: optionalTaskFlag(args, "--project", "tasks create") ?? "",
@@ -1021,6 +1028,7 @@ export function parseTasks(argv) {
           ...(provider ?? agent ? { provider: provider ?? agent } : {}),
           ...(model ? { model } : {}),
           ...(name ? { worktreeName: name } : {}),
+          ...(worktreeId ? { worktreeId } : {}),
         },
       };
     }

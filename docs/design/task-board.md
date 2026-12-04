@@ -32,7 +32,7 @@ Out of scope for v1, possible later:
 |---|---|
 | `id` | |
 | `projectId` | |
-| `worktreeId` | One worktree per task. |
+| `worktreeId` | The task's worktree. Several tasks can share one (§2.3). |
 | `primarySessionId` | The session created together with the task. |
 | `sessionIds` | The primary session plus any extra sessions attached to the task (§2.3). |
 | `title` | Short. Shown on cards and queue rows. |
@@ -46,7 +46,9 @@ Out of scope for v1, possible later:
 
 ### 2.3 Extra sessions on a task
 
-A review or follow-up session for the same worktree **belongs to the same task**. It does not get its own card. It is listed in the task details panel (§5), and the task status aggregates all of its sessions.
+A review or follow-up session for the same work **belongs to the same task**. It does not get its own card. It is listed in the task details panel (§5), and the task status aggregates all of its sessions.
+
+**Tasks share worktrees.** A worktree can hold several tasks over time (for example "phase 2" after the first PR merged). A new session started in a feature worktree without `--task` joins the worktree's newest active task; if every task there is Done, it creates a new task rather than reopening history. `tasks create --worktree <id>` puts a new task on an existing feature worktree. **New session on this task** creates a session attached to that specific task.
 
 A **child task** (`parentTaskId`, with its own worktree) is for separate work that needs its own branch. It is shown on the board as a normal card, with a link to its parent.
 
@@ -67,7 +69,7 @@ Status is **derived**, except Done, which is stored.
   - the user, with a shortcut, a button, or a drag on the board;
   - the task's own agent (`tasks done self`).
 - **PR merged or closed → ask first**: when a task's PR is merged or closed and the task is not Done, the card and details panel show a **"PR merged — mark Done?"** suggestion. It also appears as an accept action in the Next flow. Done is never set automatically in v1, but this could change to automatic later.
-- **Marking Done** offers to remove the worktree when it is clean and its branch is pushed or merged. Otherwise the worktree is kept. Transcripts already survive worktree removal.
+- **Marking Done** offers to remove the worktree when no other active task uses it, it is clean, and its branch is pushed or merged. Otherwise the worktree is kept. Transcripts already survive worktree removal.
 - **Reopen**: sending a message to a Done task clears `doneAt`.
 - Done is history. The Done column is collapsed or paginated.
 
@@ -188,14 +190,15 @@ Open the PR as a **draft** after phase 1, and push after each phase so progress 
 - Ships as a single PR (draft until all phases land).
 - Task agents can edit their description, mark themselves Done, and spawn child tasks.
 - Leaving a task marks it seen, in addition to Next and Done (changed after review: the dot should clear once you have looked at the task).
-- Scheduled runs on the main worktree become tasks (`createdBy: { kind: "schedule", scheduleId }`), one per run, so they show on the board. Main is the only worktree that can hold several tasks; scheduled runs on a feature worktree join that worktree's task.
+- Scheduled runs become tasks (`createdBy: { kind: "schedule", scheduleId }`), one per run on any worktree, so they show on the board and a run never reopens an earlier one.
+- Tasks are decoupled from worktrees: several tasks can share one. The worktree's linked PR belongs to the task whose `prUrl` matches it, or else to the worktree's newest non-scheduled task, so one merge doesn't suggest Done on every card.
 - Tasks are created from sessions only: by a coordinator or task agent with `tasks create`, or implicitly when a session starts in a feature worktree. The board has no **New task** button.
 
 ## 13. Implementation notes
 
 Decisions made while building v1. They refine the agreed design without changing its intent.
 
-- **Sessions outside `tasks create` join a task.** A new session in a non-main worktree attaches to that worktree's task. When the worktree has no task, one is created with the backfill rules (§10). This keeps the rule that every non-main worktree with sessions is one task, so sessions started from the Projects tree or with `sessions start` without `--task` still show up in the queue.
+- **Sessions outside `tasks create` join a task.** A new session in a non-main worktree attaches to the worktree's newest active task. When the worktree has none, a new task is created with the backfill rules (§10), so sessions started from the Projects tree or with `sessions start` without `--task` still show up in the queue.
 - **Seen state import.** Radar "handled" timestamps lived in each client's localStorage (`controller.focus.visitedAt`), so the server backfill cannot read them. Backfilled active tasks start without `lastSeenAt`. On first load, each client posts its map once to `POST /api/tasks/import-seen`. A task takes the newest timestamp among its sessions, and only when it has no `lastSeenAt` yet. The client then deletes the localStorage key.
 - **Errors and usage limits.** There is no provider usage-limit signal in the codebase. A session needs attention when its last persisted outcome is an `error` or `run.failed` event. The flag clears on the next `user_message` or `assistant_response`. A usage-limit stop counts only when the provider reports it as an error.
 - **Pending follow-ups.** A delayed wake in the session queue or an active goal sidecar counts as Running. Entries in a paused queue do not count, because a paused queue does not advance on its own.

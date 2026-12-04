@@ -2689,6 +2689,15 @@ export async function fetchWorktreeRemovalOffer(taskId: string): Promise<Worktre
   return (await res.json()) as WorktreeRemovalOffer;
 }
 
+/** Create an empty session attached to the task; returns where to open it. */
+export async function createTaskSession(
+  taskId: string
+): Promise<{ projectId: string; worktreeId: string; sessionId: string }> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/sessions`, { method: "POST" });
+  await throwIfNotOk(res, "Failed to start a session on the task");
+  return (await res.json()) as { projectId: string; worktreeId: string; sessionId: string };
+}
+
 export interface CoordinatorRef {
   projectId: string;
   worktreeId: string;

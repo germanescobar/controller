@@ -105,10 +105,11 @@ export async function findTaskBySessionId(sessionId: string): Promise<Task | nul
 }
 
 /**
- * Attach a new session to the worktree's task, creating the task when the
- * worktree has none (design §2.3: extra sessions on a worktree belong to
- * its task). Runs under the directory lock so two sessions started together
- * share one task. Returns the task the session now belongs to.
+ * Attach a session to the worktree's most recent active task, or create a
+ * new task when every task there is Done (or there is none). Several tasks
+ * can share a worktree; a follow-up after a task is Done gets its own card
+ * instead of reopening history. Runs under the directory lock so two
+ * sessions started together share one task.
  */
 export async function attachSessionToWorktreeTask(
   sessionId: string,
@@ -116,7 +117,8 @@ export async function attachSessionToWorktreeTask(
   createInput: () => Promise<NewTaskInput>,
 ): Promise<Task> {
   return withLock(tasksDir(), async () => {
-    const existing = (await listTasks()).find((task) => task.worktreeId === worktreeId);
+    // `listTasks` is newest first.
+    const existing = (await listTasks()).find((task) => task.worktreeId === worktreeId && !task.doneAt);
     if (existing) return attachSession(existing.id, sessionId);
     const input = await createInput();
     return insertTask({ ...input, primarySessionId: sessionId, sessionIds: [sessionId] });

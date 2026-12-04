@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { scheduledRunTitle, startScheduledRun } from "../task-schedule.js";
-import { attachSession, listTasks } from "../tasks.js";
+import { attachSession, createTask, listTasks } from "../tasks.js";
 import { withTaskFixture } from "./task-fixtures.js";
 
 const WORKTREES = [
@@ -33,9 +33,10 @@ test("a scheduled run on the main worktree gets its own task created by the sche
   });
 });
 
-test("a scheduled run on a feature worktree joins that worktree's task via the session hooks", async () => {
+test("a scheduled run on a feature worktree also gets its own task, even next to an active one", async () => {
   await withTaskFixture(WORKTREES, async (fixture) => {
-    let taskId: string | undefined = "unset";
+    await createTask({ projectId: fixture.projectId, worktreeId: "wt-a", title: "Feature", description: "", createdBy: { kind: "user" }, primarySessionId: "s0" });
+    let taskId: string | undefined;
     await startScheduledRun(
       { scheduleId: "sch-1", projectId: fixture.projectId, worktreeId: "wt-a", prompt: "CI check" },
       async (params) => {
@@ -43,8 +44,9 @@ test("a scheduled run on a feature worktree joins that worktree's task via the s
         return { sessionId: "run-1", url: "" };
       },
     );
-    assert.equal(taskId, undefined);
-    assert.equal((await listTasks()).length, 0);
+    const run = (await listTasks()).find((task) => task.id === taskId);
+    assert.deepEqual(run?.createdBy, { kind: "schedule", scheduleId: "sch-1" });
+    assert.equal(run?.worktreeId, "wt-a");
   });
 });
 
