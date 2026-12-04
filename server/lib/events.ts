@@ -30,6 +30,8 @@ export type ProjectEvent =
   | { type: "session_added"; projectId: string; worktreeId: string; sessionId: string }
   | { type: "session_removed"; projectId: string; worktreeId: string; sessionId: string }
   | { type: "session_updated"; projectId: string; worktreeId: string; sessionId: string }
+  | { type: "task_updated"; projectId: string; taskId: string }
+  | { type: "task_removed"; projectId: string; taskId: string }
   | { type: "project_added"; project: Project }
   | { type: "project_updated"; project: Project }
   | { type: "project_removed"; projectId: string };
@@ -101,4 +103,12 @@ export function emitSessionUpdated(
   sessionId: string
 ): void {
   emitProjectEvent({ type: "session_updated", projectId, worktreeId, sessionId });
+}
+
+export function emitTaskUpdated(projectId: string, taskId: string): void {
+  emitProjectEvent({ type: "task_updated", projectId, taskId });
+}
+
+export function emitTaskRemoved(projectId: string, taskId: string): void {
+  emitProjectEvent({ type: "task_removed", projectId, taskId });
 }

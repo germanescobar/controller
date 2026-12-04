@@ -15,6 +15,8 @@ import {
   collisionsRouter,
 } from "./routes/sessions.js";
 import { worktreesRouter } from "./routes/worktrees.js";
+import { tasksRouter } from "./routes/tasks.js";
+import { ensureTasksBackfilled } from "./lib/task-backfill.js";
 import { eventsRouter } from "./routes/events.js";
 import { modelsRouter } from "./routes/models.js";
 import { apiKeysRouter } from "./routes/api-keys.js";
@@ -123,6 +125,7 @@ app.use("/api/integrations", integrationsRouter);
 app.use("/api/shortcuts", shortcutsRouter);
 app.use("/api", unifiedSkillsRouter);
 app.use("/api", memoryRouter);
+app.use("/api", tasksRouter);
 
 // Available agent providers (installed AND enabled). Kept for the session
 // picker and the Electron health check; richer status lives at /api/agents.
@@ -374,6 +377,9 @@ async function start(): Promise<void> {
       console.error("Failed to write controller runtime file:", error);
     });
     console.log(`Server running on http://localhost:${boundPort}`);
+    // One-time radar → tasks backfill (design §10). Task routes await the
+    // same promise, so requests during the walk see the finished result.
+    void ensureTasksBackfilled();
   });
 
   // The launcher only offers a liveness hint. Claim ownership here, after

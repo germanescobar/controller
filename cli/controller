@@ -10,6 +10,7 @@
  *   controller worktrees <action> ...       Manage worktrees on a project.
  *   controller sessions <action> ...        Start a session, browse the focus queue, or steer the agent.
  *   controller memory <action> ...          Read/write the app-owned memory layer.
+ *   controller tasks <action> ...           Create and track tasks on the task board.
  *
  * Invoked by its absolute install path (`<controllerHome>/bin/controller`,
  * resolved from CONTROLLER_HOME or the platform default — see `paths.ts`)
@@ -298,6 +299,29 @@ const USAGE = `Usage:
   while any of the affected sessions is active (the same
   strict-archive rule from issue #351). \`--dry-run\` prints what
   would happen without writing or deleting.
+
+  controller tasks create [--project <project>] --title <title> --description <text|@file> \\
+      [--agent|--provider codex|claude|anita] [--model <model>] [--name <worktree-name>] [--json]
+  controller tasks show <taskId|self> [--json]
+  controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
+  controller tasks done <taskId|self>
+  controller tasks reopen <taskId|self>
+  controller tasks list [--project <project>] [--status needs_attention|running|in_review|done] \\
+      [--parent <taskId|self>] [--json]
+
+  A task is one worktree, a primary session, a title, and a Markdown
+  description. \`tasks create\` creates the worktree (named after the title
+  unless \`--name\` is given), the task, and its primary session in one step;
+  the first message is built from the title and description. Worktree and
+  setup output goes to stderr; stdout prints the task id and a
+  controller:// link. Run from a task session it records a child task.
+  \`--description @path\` reads the text from a file. \`self\` resolves to the
+  calling task via \$CONTROLLER_TASK_ID or \$CONTROLLER_SESSION_ID. Status is
+  derived (needs_attention, running, in_review) except done, which is
+  stored; \`tasks done\` marks it, \`tasks reopen\` (or a new message to the
+  task) clears it. \`--pr-url ""\` clears the PR link. \`--json\` prints one
+  JSON object per line. Use \`sessions start --task <taskId>\` to attach an
+  extra session (for example a review) to a task.
 
   controller schedules list [<project>] [--enabled-only]
   controller schedules show <project> <scheduleId>
@@ -990,6 +1014,358 @@ async function getJson(serverUrl, route) {
   return { response, result };
 }
 
+// --- tasks surface (task board, design §7) ---
+//
+// Tasks are the unit of delegated work: one worktree, a primary session, a
+// title, and a Markdown description. Every command is available to
+// coordinators and to task agents. `self` resolves to the calling task via
+// `$CONTROLLER_TASK_ID` (set on every turn of a task session) or, failing
+// that, via `$CONTROLLER_SESSION_ID` and the server's session → task lookup.
+
+const TASK_STATUS_VALUES = ["needs_attention", "running", "in_review", "done"];
+
+export function parseTasks(argv) {
+  const [command, ...args] = argv;
+  if (!command) fail(`Unknown tasks command\n${USAGE}`);
+  switch (command) {
+    case "create": {
+      assertKnownFlags(
+        args,
+        ["--project", "--title", "--description", "--agent", "--provider", "--model", "--name", "--json"],
+        "tasks create"
+      );
+      rejectPositionals(args, ["--json"], "tasks create");
+      const title = requiredTaskFlag(args, "--title", "tasks create");
+      const description = requiredTaskFlag(args, "--description", "tasks create");
+      const provider = optionalTaskFlag(args, "--provider", "tasks create");
+      const agent = optionalTaskFlag(args, "--agent", "tasks create");
+      if (provider && agent && provider !== agent) {
+        fail(`tasks create: --provider (${provider}) and --agent (${agent}) disagree. Pass only one of them.`);
+      }
+      const model = optionalTaskFlag(args, "--model", "tasks create");
+      const name = optionalTaskFlag(args, "--name", "tasks create");
+      return {
+        action: "create",
+        project: optionalTaskFlag(args, "--project", "tasks create") ?? "",
+        json: args.includes("--json"),
+        body: {
+          title,
+          description,
+          ...(provider ?? agent ? { provider: provider ?? agent } : {}),
+          ...(model ? { model } : {}),
+          ...(name ? { worktreeName: name } : {}),
+        },
+      };
+    }
+    case "show": {
+      assertKnownFlags(args, ["--json"], "tasks show");
+      return { action: "show", taskRef: singleTaskRef(args, ["--json"], "tasks show"), json: args.includes("--json") };
+    }
+    case "update": {
+      assertKnownFlags(args, ["--title", "--description", "--pr-url"], "tasks update");
+      const taskRef = singleTaskRef(args, ["--title", "--description", "--pr-url"], "tasks update", true);
+      const title = optionalTaskFlag(args, "--title", "tasks update");
+      const description = optionalTaskFlag(args, "--description", "tasks update");
+      const prUrl = optionalTaskFlag(args, "--pr-url", "tasks update", { allowEmpty: true });
+      if (title === undefined && description === undefined && prUrl === undefined) {
+        fail("tasks update: pass at least one of --title, --description, --pr-url");
+      }
+      return {
+        action: "update",
+        taskRef,
+        body: {
+          ...(title !== undefined ? { title } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(prUrl !== undefined ? { prUrl } : {}),
+        },
+      };
+    }
+    case "done":
+    case "reopen": {
+      assertKnownFlags(args, [], `tasks ${command}`);
+      return { action: command, taskRef: singleTaskRef(args, [], `tasks ${command}`) };
+    }
+    case "list": {
+      assertKnownFlags(args, ["--project", "--status", "--parent", "--json"], "tasks list");
+      rejectPositionals(args, ["--json"], "tasks list");
+      const status = optionalTaskFlag(args, "--status", "tasks list");
+      if (status && !TASK_STATUS_VALUES.includes(status)) {
+        fail(`tasks list: --status must be one of ${TASK_STATUS_VALUES.join(", ")}`);
+      }
+      const parent = optionalTaskFlag(args, "--parent", "tasks list");
+      return {
+        action: "list",
+        project: optionalTaskFlag(args, "--project", "tasks list"),
+        ...(status ? { status } : {}),
+        ...(parent ? { parentRef: parent } : {}),
+        json: args.includes("--json"),
+      };
+    }
+    default:
+      fail(`Unknown tasks command: ${command}\n${USAGE}`);
+  }
+}
+
+export async function runTasks(argv, serverUrl) {
+  const parsed = parseTasks(argv);
+  if (parsed.action === "create") {
+    await runTasksCreate(parsed, serverUrl);
+    return;
+  }
+  if (parsed.action === "list") {
+    const query = new URLSearchParams();
+    if (parsed.project) query.set("projectId", await resolveProjectId(serverUrl, parsed.project));
+    if (parsed.status) query.set("status", parsed.status);
+    if (parsed.parentRef) query.set("parentTaskId", await resolveTaskId(serverUrl, parsed.parentRef));
+    const suffix = query.toString() ? `?${query}` : "";
+    const { response, result } = await getJson(serverUrl, `/api/tasks${suffix}`);
+    if (response.status >= 400) fail(serverError(result, `Failed to list tasks (HTTP ${response.status})`));
+    const tasks = Array.isArray(result) ? result : [];
+    if (parsed.json) {
+      for (const task of tasks) process.stdout.write(`${JSON.stringify(task)}\n`);
+      return;
+    }
+    if (tasks.length === 0) {
+      process.stdout.write("No tasks match.\n");
+      return;
+    }
+    for (const task of tasks) process.stdout.write(`${formatTaskRow(task)}\n`);
+    return;
+  }
+  const taskId = await resolveTaskId(serverUrl, parsed.taskRef);
+  if (parsed.action === "show") {
+    const task = await fetchTask(serverUrl, taskId);
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(task)}\n`);
+      return;
+    }
+    process.stdout.write(`${formatTaskDetails(task)}\n`);
+    return;
+  }
+  if (parsed.action === "update") {
+    const body = { ...parsed.body };
+    if (body.description !== undefined) body.description = await readTextArgument(body.description, "--description");
+    const { response, result } = await patchJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}`, body);
+    if (response.status >= 400) fail(serverError(result, `Failed to update task (HTTP ${response.status})`));
+    process.stdout.write(`Updated task ${taskId}\n`);
+    return;
+  }
+  if (parsed.action === "done" || parsed.action === "reopen") {
+    const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/${parsed.action}`, {});
+    if (response.status >= 400) {
+      fail(serverError(result, `Failed to ${parsed.action === "done" ? "mark the task done" : "reopen the task"} (HTTP ${response.status})`));
+    }
+    process.stdout.write(parsed.action === "done" ? `Marked task ${taskId} done\n` : `Reopened task ${taskId}\n`);
+    return;
+  }
+  fail(`Unknown tasks action: ${parsed.action}`);
+}
+
+async function runTasksCreate(parsed, serverUrl) {
+  const projectId = await resolveProjectId(serverUrl, parsed.project);
+  const body = {
+    ...parsed.body,
+    projectId,
+    description: await readTextArgument(parsed.body.description, "--description"),
+    ...(process.env.CONTROLLER_SESSION_ID ? { callerSessionId: process.env.CONTROLLER_SESSION_ID } : {}),
+    ...(process.env.CONTROLLER_TASK_ID ? { callerTaskId: process.env.CONTROLLER_TASK_ID } : {}),
+  };
+  let response;
+  try {
+    response = await fetch(`${serverUrl.replace(/\/$/, "")}/api/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    fail(connectionError(serverUrl, error));
+  }
+  // Validation failures arrive as JSON before the progress stream opens.
+  if (response.status >= 400 || !response.body) {
+    let result = null;
+    try {
+      result = await response.json();
+    } catch { /* Non-JSON body: the status-only fallback is all we have. */ }
+    fail(serverError(result, `Task create failed (HTTP ${response.status})`));
+  }
+  let created = null;
+  let errorText = null;
+  // Worktree and setup output goes to stderr so stdout carries only the result.
+  await readSseEvents(response.body, (event) => {
+    if (event.type === "log" && typeof event.text === "string") {
+      process.stderr.write(event.text.endsWith("\n") ? event.text : `${event.text}\n`);
+    } else if (event.type === "error" && typeof event.text === "string") {
+      errorText = event.text;
+    } else if (event.type === "task_created" && event.task) {
+      created = event;
+    }
+  });
+  if (!created) fail(errorText ?? "Task create stream ended without a task");
+  if (parsed.json) {
+    process.stdout.write(`${JSON.stringify(created.task)}\n`);
+    return;
+  }
+  process.stdout.write(
+    `Created task ${created.task.id}: ${created.task.title}\n` +
+      `  worktree ${created.task.worktreeName} (${created.task.worktreeId}), session ${created.sessionId}\n` +
+      (created.url ? `Open in Controller: ${created.url}\n` : "")
+  );
+  if (errorText) process.stderr.write(`Warning: ${errorText}\n`);
+}
+
+/* Resolve `self` (or an explicit id) to a task id. */
+export async function resolveTaskId(serverUrl, ref) {
+  if (ref !== "self") return ref;
+  if (process.env.CONTROLLER_TASK_ID) return process.env.CONTROLLER_TASK_ID;
+  const sessionId = process.env.CONTROLLER_SESSION_ID;
+  if (!sessionId) {
+    fail(
+      "tasks: 'self' requires CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID. Controller sets them for agents " +
+        "running in a task session; pass the task id explicitly (see `controller tasks list`)."
+    );
+  }
+  const { response, result } = await getJson(serverUrl, `/api/tasks/by-session/${encodeURIComponent(sessionId)}`);
+  if (response.status === 404) fail(`tasks: this session (${sessionId}) does not belong to a task`);
+  if (response.status >= 400) fail(serverError(result, `Failed to resolve the current task (HTTP ${response.status})`));
+  return result.id;
+}
+
+async function fetchTask(serverUrl, taskId) {
+  const { response, result } = await getJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}`);
+  if (response.status >= 400) fail(serverError(result, `Failed to read task ${taskId} (HTTP ${response.status})`));
+  return result;
+}
+
+export function formatTaskRow(task) {
+  const unseen = task.unseen && task.status !== "done" ? " *" : "";
+  const pr = task.pr ? `  PR #${task.pr.number} ${task.pr.state.toLowerCase()}` : "";
+  return `${task.id}  ${task.status}${unseen}  ${task.projectName}/${task.worktreeName}  ${task.title}${pr}`;
+}
+
+export function formatTaskDetails(task) {
+  const lines = [
+    `${task.title}`,
+    `  id: ${task.id}`,
+    `  status: ${task.status}${task.unseen && task.status !== "done" ? " (unseen activity)" : ""}`,
+    `  project: ${task.projectName} (${task.projectId})`,
+    `  worktree: ${task.worktreeName} (${task.worktreeId})${task.branch ? `  branch ${task.branch}` : ""}`,
+  ];
+  if (task.prUrl) lines.push(`  pr: ${task.prUrl}`);
+  else if (task.pr) lines.push(`  pr: ${task.pr.url} (${task.pr.state.toLowerCase()})`);
+  if (task.prSuggestion) lines.push(`  suggestion: PR ${task.prSuggestion} — mark Done?`);
+  if (task.parentTaskId) lines.push(`  parent: ${task.parentTaskId}`);
+  if (task.childTaskIds?.length) lines.push(`  children: ${task.childTaskIds.join(", ")}`);
+  lines.push("  sessions:");
+  for (const session of task.sessions ?? []) {
+    const primary = session.id === task.primarySessionId ? " [primary]" : "";
+    lines.push(`    ${session.id}  ${session.state}  ${session.provider ?? "-"}  ${session.title ?? "(untitled)"}${primary}`);
+  }
+  lines.push("", "Description:", task.description || "(empty)");
+  return lines.join("\n");
+}
+
+/* `@path` reads the text from a file; anything else is the literal text. */
+async function readTextArgument(value, flag) {
+  if (!value.startsWith("@")) return value;
+  const fs = await import("node:fs/promises");
+  try {
+    return await fs.readFile(value.slice(1), "utf-8");
+  } catch (error) {
+    fail(`${flag}: could not read ${value.slice(1)}: ${error.message}`);
+  }
+}
+
+function resolveTaskRef(value, command) {
+  if (!value || value.startsWith("--")) fail(`${command} requires a task id (or self)`);
+  return value;
+}
+
+function requiredTaskFlag(args, flag, command) {
+  const value = optionalTaskFlag(args, flag, command);
+  if (value === undefined || !value.trim()) fail(`${command} requires ${flag} <value>`);
+  return value;
+}
+
+function optionalTaskFlag(args, flag, command, { allowEmpty = false } = {}) {
+  const index = args.indexOf(flag);
+  if (index < 0) return undefined;
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith("--") || (!allowEmpty && !value.trim())) {
+    fail(`${command} requires a value after ${flag}`);
+  }
+  return value;
+}
+
+/* Positionals that are not flag values; used to find (or reject) the task id. */
+function taskPositionals(args, booleanFlags) {
+  const positionals = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i].startsWith("--")) {
+      if (!booleanFlags.includes(args[i])) i += 1;
+      continue;
+    }
+    positionals.push(args[i]);
+  }
+  return positionals;
+}
+
+function rejectPositionals(args, booleanFlags, command) {
+  const stray = taskPositionals(args, booleanFlags);
+  if (stray.length) fail(`${command} takes no positional arguments (got "${stray[0]}")`);
+}
+
+function singleTaskRef(args, flags, command, flagsTakeValues = false) {
+  const booleanFlags = flagsTakeValues ? [] : flags;
+  const positionals = taskPositionals(args, booleanFlags);
+  if (positionals.length !== 1) fail(`${command} requires exactly one <taskId|self>`);
+  return resolveTaskRef(positionals[0], command);
+}
+
+/* Read a `data: {json}` SSE stream, calling `onEvent` per event. */
+async function readSseEvents(body, onEvent) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const handleBlock = (block) => {
+    const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+    if (!dataLine) return;
+    try {
+      onEvent(JSON.parse(dataLine.slice(6)));
+    } catch { /* Ignore a malformed event; the stream continues. */ }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let index = buffer.indexOf("\n\n");
+    while (index !== -1) {
+      handleBlock(buffer.slice(0, index));
+      buffer = buffer.slice(index + 2);
+      index = buffer.indexOf("\n\n");
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) handleBlock(buffer);
+}
+
+async function patchJson(serverUrl, route, body) {
+  let response;
+  try {
+    response = await fetch(`${serverUrl.replace(/\/$/, "")}${route}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    fail(connectionError(serverUrl, error));
+  }
+  let result = null;
+  try {
+    result = await response.json();
+  } catch { /* Non-JSON body: callers fall back to the status. */ }
+  return { response, result };
+}
+
 // --- sessions surface (issue #190) ---
 
 export function parseSessions(argv) {
@@ -1112,12 +1488,17 @@ export function parseSessions(argv) {
           "--parent",
           "--title",
           "--inactivity-timeout",
+          "--task",
         ],
         "sessions start"
       );
       const { message, flagArgs } = messageResult;
       const worktreeId = flagValue(flagArgs, "--worktree");
-      if (!worktreeId) fail("sessions start requires --worktree <worktreeId>");
+      // `--task <id>` attaches the session to an existing task; the task
+      // knows its worktree, so `--worktree` becomes optional.
+      const taskFlag = flagValue(flagArgs, "--task");
+      const taskId = taskFlag === undefined ? undefined : resolveTaskRef(taskFlag, "sessions start --task");
+      if (!worktreeId && !taskId) fail("sessions start requires --worktree <worktreeId> (or --task <taskId>)");
       // `--agent` is a forgiving alias for `--provider` (issue #306). The
       // canonical name stays `--provider` in docs and skill examples; this
       // alias just keeps a natural typo from silently swapping the agent
@@ -1172,6 +1553,7 @@ export function parseSessions(argv) {
           ...(titleFlag !== undefined ? { title: titleFlag.trim() } : {}),
           ...(parentId ? { parentId } : {}),
           ...(agentInactivityTimeoutMs ? { agentInactivityTimeoutMs } : {}),
+          ...(taskId ? { taskId } : {}),
         },
       };
     }
@@ -1690,6 +2072,13 @@ export async function runSessions(argv, serverUrl) {
       await runSessionFocusAction(parsed, serverUrl);
     }
     return;
+  }
+  if (parsed.action === "start" && parsed.body.taskId) {
+    // The task decides where its sessions run.
+    const task = await fetchTask(serverUrl, await resolveTaskId(serverUrl, parsed.body.taskId));
+    parsed.body.taskId = task.id;
+    parsed.body.worktreeId ??= task.worktreeId;
+    parsed.project = task.projectId;
   }
   const projectId = await resolveProjectId(serverUrl, parsed.project);
   if (parsed.action === "start") {
@@ -4684,7 +5073,8 @@ async function main() {
     surface !== "worktrees" &&
     surface !== "sessions" &&
     surface !== "schedules" &&
-    surface !== "memory"
+    surface !== "memory" &&
+    surface !== "tasks"
   ) {
     fail(`Unknown surface: ${surface}\n${USAGE}`);
   }
@@ -4708,6 +5098,8 @@ async function main() {
     await runSchedules(rest, serverUrl);
   } else if (surface === "memory") {
     await runMemory(rest, serverUrl);
+  } else if (surface === "tasks") {
+    await runTasks(rest, serverUrl);
   }
 }
 

@@ -185,6 +185,27 @@ export function sessionFocusFile(sessionId: string): string {
   return path.join(sessionFocusDir(), `${sessionId}.json`);
 }
 
+// --- Tasks ---
+
+/** Directory holding one JSON record per task (`<taskId>.json`). */
+export function tasksDir(): string {
+  return path.join(orchestratorHome(), "tasks");
+}
+
+/** Per-task record, keyed by the task id. */
+export function taskFile(taskId: string): string {
+  assertSafeId(taskId, "task");
+  return path.join(tasksDir(), `${taskId}.json`);
+}
+
+/**
+ * Marker written once the one-time radar → tasks backfill has run, so it
+ * never runs twice. Lives outside `tasksDir()` so listing tasks never sees it.
+ */
+export function tasksBackfillMarkerFile(): string {
+  return path.join(orchestratorHome(), "tasks-backfill.json");
+}
+
 // --- Session Goals (issue #339) ---
 
 /**

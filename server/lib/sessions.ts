@@ -488,6 +488,57 @@ export async function getSession(
   return merged;
 }
 
+/** Metadata the task views need from a session file. */
+export interface SessionHeader {
+  id: string;
+  title?: string;
+  provider?: string;
+  worktreeId?: string;
+  parentId?: string;
+  createdAt: string;
+  lastActiveAt: string;
+  status: string;
+}
+
+const sessionHeaderCache = new Map<string, { mtimeMs: number; size: number; header: SessionHeader }>();
+
+/**
+ * Read a session's metadata, re-parsing the file only when its mtime or size
+ * changed. The task board polls every task's sessions, and session files
+ * embed provider transcripts, so parsing them on every poll is wasteful.
+ * Returns null when the file is missing or unreadable.
+ */
+export async function readSessionHeader(
+  projectPath: string,
+  sessionId: string
+): Promise<SessionHeader | null> {
+  if (!isSafeId(sessionId)) return null;
+  const filePath = sessionFilePath(projectPath, sessionId);
+  try {
+    const stat = await fs.stat(filePath);
+    const cached = sessionHeaderCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.header;
+    }
+    const session = JSON.parse(await fs.readFile(filePath, "utf-8")) as SessionState;
+    const header: SessionHeader = {
+      id: session.id,
+      title: session.title,
+      provider: session.provider,
+      worktreeId: session.worktreeId,
+      parentId: session.parentId,
+      createdAt: session.createdAt,
+      lastActiveAt: session.lastActiveAt,
+      status: session.status,
+    };
+    sessionHeaderCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, header });
+    return header;
+  } catch {
+    // Missing, or mid-rewrite by a provider; the next poll retries.
+    return null;
+  }
+}
+
 export async function archiveSession(
   projectPath: string,
   sessionId: string

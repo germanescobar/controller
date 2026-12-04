@@ -17,6 +17,8 @@ export interface Project {
   /* Commands hydrated from the project's `<scriptDir>/run.sh` on read. */
   runCommands?: string;
   createdAt: string;
+  /* The project's coordinator session, created lazily on the main worktree. */
+  coordinatorSessionId?: string;
 }
 
 /* Shape persisted in `projects.json`. Script commands live in the project's
@@ -28,6 +30,7 @@ interface ProjectRecord {
   name: string;
   path: string;
   createdAt: string;
+  coordinatorSessionId?: string;
 }
 
 const SCRIPT_HEADER = "#!/bin/bash\nset -e\n\n";
@@ -141,6 +144,19 @@ export async function updateProject(
   return hydrate(record);
 }
 
+/** Record the project's coordinator session. Returns null when the project is gone. */
+export async function setProjectCoordinator(
+  id: string,
+  sessionId: string
+): Promise<Project | null> {
+  const record = await withProjectRegistry(async (records) => {
+    const found = records.find((p) => p.id === id);
+    if (found) found.coordinatorSessionId = sessionId;
+    return found ? { ...found } : null;
+  });
+  return record ? hydrate(record) : null;
+}
+
 export async function deleteProject(id: string): Promise<boolean> {
   return withProjectRegistry(async (records) => {
     const idx = records.findIndex((p) => p.id === id);
@@ -191,6 +207,9 @@ function validateRecords(value: unknown): ProjectRecord[] {
     name: p.name,
     path: p.path,
     createdAt: p.createdAt,
+    ...(typeof p.coordinatorSessionId === "string"
+      ? { coordinatorSessionId: p.coordinatorSessionId }
+      : {}),
   }));
 }
 
