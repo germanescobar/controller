@@ -27,6 +27,8 @@ import {
 } from "./api.ts";
 import type { ControllerLinkTarget } from "../../shared/conversation-links.ts";
 import { Sidebar } from "./components/sidebar.tsx";
+import { TaskBoard } from "./components/TaskBoard.tsx";
+import { NewTaskDialog } from "./components/NewTaskDialog.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { ProjectSetup } from "./pages/ProjectSetup.tsx";
 import { EditProject } from "./pages/EditProject.tsx";
@@ -160,6 +162,9 @@ function AppBody() {
   tasksRef.current = tasksStore.tasks;
   // Offer shown after a task moves to Done (design §3).
   const [worktreeRemoval, setWorktreeRemoval] = useState<TaskView | null>(null);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  // Lets memoized handlers (Next) reach the latest `completeTask`.
+  const completeTaskRef = useRef<(task: TaskView) => Promise<TaskView | null>>(async () => null);
   // Post-reply auto-advance countdown: on by default. When off,
   // replies stay on the current session until the user hits Next,
   // Mark Done, or re-enables the toggle. The Next chord always
@@ -262,6 +267,12 @@ function AppBody() {
           .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Failed to mark the task seen"));
       }
       if (!next) toast.info("No other tasks need you right now");
+      // A merged or closed PR suggests Done; offer it as an accept action.
+      else if (next.prSuggestion) {
+        toast(`PR ${next.prSuggestion} — mark "${next.title}" Done?`, {
+          action: { label: "Mark Done", onClick: () => void completeTaskRef.current(next) },
+        });
+      }
     },
     [openTask, tasksStore],
   );
@@ -634,6 +645,8 @@ function AppBody() {
       return null;
     }
   };
+
+  completeTaskRef.current = completeTask;
 
   /* Done (design §8): move the current task to Done, then open the next one. */
   const handleFocusDone = async () => {
@@ -1008,9 +1021,15 @@ function AppBody() {
         )}
 
         {activeView.page === "board" && (
-          <div className="flex flex-1 items-center justify-center p-4 text-sm text-muted-foreground">
-            Task board
-          </div>
+          <TaskBoard
+            onOpenTask={(task) => openTask(task)}
+            onMarkDone={(task) => void completeTask(task)}
+            onReopen={(task) => void handleReopenTask(task)}
+            onOpenPullRequest={(task) =>
+              handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)
+            }
+            onNewTask={() => setNewTaskOpen(true)}
+          />
         )}
 
         {activeView.page === "archived-worktrees" && (
@@ -1026,6 +1045,18 @@ function AppBody() {
 
         <StatusBar />
       </main>
+
+      <NewTaskDialog
+        open={newTaskOpen}
+        projects={projects}
+        defaultProjectId={activeProjectId ?? undefined}
+        onOpenChange={setNewTaskOpen}
+        onCreated={(task) => {
+          tasksStore.applyTask(task);
+          openTask(task);
+          setSidebarRefreshKey((key) => key + 1);
+        }}
+      />
 
       <AlertDialog open={worktreeRemoval !== null} onOpenChange={(open) => { if (!open) setWorktreeRemoval(null); }}>
         <AlertDialogContent>
