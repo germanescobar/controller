@@ -1252,18 +1252,23 @@ export function Sidebar({
                                 )}
                               >
                               <ServerToggleButton projectId={project.id} worktree={worktree} />
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onNewThread(project.id, worktree.id);
-                                }}
-                                disabled={worktree.presence === "missing" || worktree.presence === "removed"}
-                                title={`New conversation in ${worktree.name}`}
-                                aria-label={`New conversation in ${worktree.name}`}
-                                className="rounded p-1 text-muted-foreground hover:text-sidebar-foreground transition-all"
-                              >
-                                <PenSquare className="h-3.5 w-3.5" />
-                              </button>
+                              {/* Feature-worktree conversations belong to tasks: they start from
+                                  `tasks create` or "New session on this task", so the task is
+                                  known before the agent runs. Only main offers a free conversation. */}
+                              {worktree.isMain && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onNewThread(project.id, worktree.id);
+                                  }}
+                                  disabled={worktree.presence === "missing" || worktree.presence === "removed"}
+                                  title={`New conversation in ${worktree.name}`}
+                                  aria-label={`New conversation in ${worktree.name}`}
+                                  className="rounded p-1 text-muted-foreground hover:text-sidebar-foreground transition-all"
+                                >
+                                  <PenSquare className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               {!worktree.isMain && worktree.presence !== "removed" && (
                                 <button
                                   onClick={(e) => {

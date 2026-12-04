@@ -15,8 +15,8 @@ you pick the agent on your first message.
 
 Ask the coordinator for a change and it creates a task instead of editing the
 main worktree itself. Tasks are always created from a conversation: by a
-coordinator, by a task's agent (as a child task), when you start a
-conversation in a feature worktree, or by a schedule (see below). Coordinators never appear on the board or in the task
+coordinator, by a task's agent (as a child task), or by a schedule (see
+below). Coordinators never appear on the board or in the task
 queue.
 
 ## Tasks
@@ -31,10 +31,11 @@ A task is one unit of delegated work:
 Extra sessions belong to the same task and do not get their own card. Use
 **New session on this task** in the task's details to add one.
 
-Several tasks can share a worktree. A new conversation you start in a feature
-worktree joins the worktree's newest active task. If every task there is Done,
-it starts a new task instead, so follow-up work after a merge gets its own card
-and the Done one stays done. Agents can put a new task on an existing worktree
+Several tasks can share a worktree. The sidebar has no "new conversation" on
+feature worktrees: extra sessions start from **New session on this task**, so
+they join the right task before the agent runs. A session started there another
+way (for example `sessions start` without `--task`) joins the worktree's newest
+active task, or starts a new task when every task there is Done. Agents can put a new task on an existing worktree
 with `tasks create --worktree <id>`. Separate work that needs its own branch
 becomes a **child task**, which links back to its parent.
 

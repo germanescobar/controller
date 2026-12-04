@@ -192,6 +192,7 @@ Open the PR as a **draft** after phase 1, and push after each phase so progress 
 - Leaving a task marks it seen, in addition to Next and Done (changed after review: the dot should clear once you have looked at the task).
 - Scheduled runs become tasks (`createdBy: { kind: "schedule", scheduleId }`), one per run on any worktree, so they show on the board and a run never reopens an earlier one.
 - Tasks are decoupled from worktrees: several tasks can share one. The worktree's linked PR belongs to the task whose `prUrl` matches it, or else to the worktree's newest non-scheduled task, so one merge doesn't suggest Done on every card.
+- The Projects tree offers "New conversation" only on the main worktree. Feature-worktree sessions start from `tasks create` or "New session on this task", so the task is known before the agent spawns (preamble and `CONTROLLER_TASK_ID` on the first turn).
 - Tasks are created from sessions only: by a coordinator or task agent with `tasks create`, or implicitly when a session starts in a feature worktree. The board has no **New task** button.
 
 ## 13. Implementation notes

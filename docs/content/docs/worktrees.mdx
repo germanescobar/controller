@@ -34,9 +34,12 @@ storage is keyed by path.
 
 ## Pick a worktree when starting a session
 
-Expand a worktree in the sidebar and use **New conversation**. The session's
-agent, terminals, and `run.sh` operate inside that worktree's checkout, and
-the agent is told to edit files only there. A main-worktree conversation can
+Use **New conversation** on the main worktree, or open the project's
+coordinator. Conversations in feature worktrees belong to tasks: they start
+from `tasks create` (usually through the coordinator) or from **New session on
+this task** in a task's details. A session's agent, terminals, and `run.sh`
+operate inside its worktree's checkout, and the agent is told to edit files
+only there. A main-worktree conversation can
 inspect, test, and run the project. When you ask it for a change, its agent
 hands the work off to a new linked conversation in a feature worktree and
 replies with a link to it, instead of making the change itself.
