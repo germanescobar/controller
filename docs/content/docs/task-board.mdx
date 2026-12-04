@@ -114,10 +114,12 @@ controller tasks create --project <project> --title "Fix login" --description @s
 controller tasks list [--project <project>] [--status needs_attention|running|in_review|done]
 controller tasks show self
 controller tasks update self --description @notes.md --pr-url https://github.com/org/repo/pull/12
-controller tasks done self
+controller tasks done <taskId>
 controller sessions start --task <taskId> "Review the PR"
 ```
 
 `self` resolves to the task of the calling session. A task's agent can keep its
 description up to date, record its PR, mark itself done once the work is
 verified, and spawn child tasks for separate work.
+
+Task completion belongs to the user. Agent CLI calls (identified by CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID) cannot mark tasks Done, even with explicit IDs or from additional sessions. `tasks done self` is unsupported. The UI and explicit-ID human CLI retain completion; review derivation and reopen behavior are unchanged.

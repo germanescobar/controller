@@ -272,7 +272,7 @@ const USAGE = `Usage:
       [--name <worktree-name> | --worktree <worktreeId>] [--json]
   controller tasks show <taskId|self> [--json]
   controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
-  controller tasks done <taskId|self>
+  controller tasks done <taskId>
   controller tasks reopen <taskId|self>
   controller tasks list [--project <project>] [--status needs_attention|running|in_review|done] \\
       [--parent <taskId|self>] [--json]
@@ -288,7 +288,7 @@ const USAGE = `Usage:
   \`--description @path\` reads the text from a file. \`self\` resolves to the
   calling task via \$CONTROLLER_TASK_ID or \$CONTROLLER_SESSION_ID. Status is
   derived (needs_attention, running, in_review) except done, which is
-  stored; \`tasks done\` marks it, \`tasks reopen\` (or a new message to the
+  stored; \`tasks done <taskId>\` marks it for human callers only, \`tasks reopen\` (or a new message to the
   task) clears it. \`--pr-url ""\` clears the PR link. \`--json\` prints one
   JSON object per line. Use \`sessions start --task <taskId>\` to attach an
   extra session (for example a review) to a task.
@@ -1058,7 +1058,11 @@ export function parseTasks(argv) {
     case "done":
     case "reopen": {
       assertKnownFlags(args, [], `tasks ${command}`);
-      return { action: command, taskRef: singleTaskRef(args, [], `tasks ${command}`) };
+      const taskRef = singleTaskRef(args, [], `tasks ${command}`);
+      if (command === "done" && (taskRef === "self" || process.env.CONTROLLER_TASK_ID || process.env.CONTROLLER_SESSION_ID)) {
+        fail("Task completion is controlled by the user. Report implementation and verification in your final response and leave the task open for review.");
+      }
+      return { action: command, taskRef };
     }
     case "list": {
       assertKnownFlags(args, ["--project", "--status", "--parent", "--json"], "tasks list");

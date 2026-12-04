@@ -426,7 +426,7 @@ test("full preamble is stable for the same catalog (snapshot)", async () => {
       "    (several tasks can share one). Called from a task session it records a child task.",
       `  - \`${cliPath} tasks show <taskId|self>\` prints title, description, status, sessions, parent, and children.`,
       `  - \`${cliPath} tasks update <taskId|self> [--title <t>] [--description <d|@file>] [--pr-url <url>]\``,
-      `  - \`${cliPath} tasks done <taskId|self>\` / \`${cliPath} tasks reopen <taskId>\``,
+      `  - \`${cliPath} tasks reopen <taskId>\``,
       `  - \`${cliPath} tasks list [--project <id>] [--status <status>] [--parent <taskId|self>]\``,
       `  - \`${cliPath} sessions start --task <taskId> ...\` attaches an extra session (for example a review) to a task.`,
     ].join("\n");
@@ -566,7 +566,7 @@ test("main-worktree hand-off names the real project id when it is known", async 
 test("every preamble documents the tasks CLI (task board)", async () => {
   await withTempHome(async () => {
     const preamble = await buildControllerPreamble();
-    for (const command of ["tasks create", "tasks show <taskId|self>", "tasks update", "tasks done", "tasks list", "sessions start --task"]) {
+    for (const command of ["tasks create", "tasks show <taskId|self>", "tasks update", "tasks list", "sessions start --task"]) {
       assert.ok(preamble.includes(command), command);
     }
   });
@@ -595,7 +595,8 @@ test("task session preamble names the task and explains self-service commands", 
     assert.match(preamble, /tasks show self/);
     assert.match(preamble, /tasks update self --description/);
     assert.match(preamble, /tasks update self --pr-url <url>/);
-    assert.match(preamble, /complete and verified, you may run .* tasks done self/);
+    assert.match(preamble, /leave the task open for user review/);
+    assert.doesNotMatch(preamble, /tasks done/);
     assert.match(preamble, /spawn a child task/);
     assert.doesNotMatch(preamble, /You are this project's \*\*coordinator\*\*/);
   });

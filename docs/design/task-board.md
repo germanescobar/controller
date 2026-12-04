@@ -67,7 +67,7 @@ Status is **derived**, except Done, which is stored.
 - **Marking seen**: opening a task does **not** mark it seen. Leaving it (opening another session or view), **Next**, or **Done** does.
 - **Done** can be set by:
   - the user, with a shortcut, a button, or a drag on the board;
-  - the task's own agent (`tasks done self`).
+  - the user through explicit-ID CLI completion outside agent sessions.
 - **PR merged or closed → ask first**: when a task's PR is merged or closed and the task is not Done, the card and details panel show a **"PR merged — mark Done?"** suggestion. It also appears as an accept action in the Next flow. Done is never set automatically in v1, but this could change to automatic later.
 - **Marking Done** offers to remove the worktree when no other active task uses it, it is clean, and its branch is pushed or merged. Otherwise the worktree is kept. Transcripts already survive worktree removal.
 - **Reopen**: sending a message to a Done task clears `doneAt`.
@@ -113,7 +113,7 @@ New `controller tasks` commands. All of them are available to **both coordinator
   - Prints the task id and a `controller://` link.
 - `tasks show <taskId|self>`: prints title, description, status, sessions, parent, and children. `self` resolves through the current session.
 - `tasks update <taskId|self> [--title] [--description <d|@file>] [--pr-url]`
-- `tasks done <taskId|self>` / `tasks reopen <taskId>`
+- `tasks done <taskId>` / `tasks reopen <taskId>`
 - `tasks list [--project] [--status] [--parent <taskId|self>]`
 - `sessions start --task <id>`: attaches an extra session to an existing task, for example a review.
 
@@ -123,7 +123,7 @@ Preamble changes:
 - **Task session preamble**:
   - Include the task title and id, and point to `tasks show self` for the description.
   - Encourage keeping the description current (`tasks update self`) and setting `--pr-url` when opening a PR.
-  - Explain that the agent may run `tasks done self` once the work is complete and verified.
+  - Tell agents to report implementation and verification in their final response and leave the task open for user review.
   - Explain that it may spawn child tasks for separate work.
 
 ## 8. Keyboard & navigation
@@ -216,3 +216,5 @@ Decisions made while building v1. They refine the agreed design without changing
 - **Radar CLI removal.** `controller sessions on-radar|pin|unpin|done` and the `focus-pin|unpin|done` routes were removed with radar. Agents use `controller tasks list|done`.
 - **Main-worktree hand-off.** The preamble for any main-worktree conversation (coordinator or not) delegates with `tasks create`. The managed `controller-worktrees` skill points at `tasks create` for delegation too.
 - **Live updates.** Task status depends on live session state that changes without a task write, so the client polls `GET /api/tasks?done=false` every 3 seconds while visible. Mutations apply their response immediately.
+
+Task completion belongs to the user. Agent CLI calls (identified by CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID) cannot mark tasks Done, even with explicit IDs or from additional sessions. `tasks done self` is unsupported. The UI and explicit-ID human CLI retain completion; review derivation and reopen behavior are unchanged.

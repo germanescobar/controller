@@ -122,19 +122,29 @@ test("parseTasks builds create bodies and validates flags", async () => {
   }
 });
 
-test("tasks done self resolves through CONTROLLER_TASK_ID", async () => {
+for (const [ref, env] of [
+  ["self", {}],
+  ["task-1", { CONTROLLER_TASK_ID: "task-1" }],
+  ["task-1", { CONTROLLER_SESSION_ID: "additional-session" }],
+]) {
+  test(`tasks done rejects agent completion: ${JSON.stringify(env)} ${ref}`, async () => {
+    const cli = await loadCli();
+    const result = await run(async () => json(200, TASK),
+      () => cli.runTasks(["done", ref], "http://controller.test"), env);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /controlled by the user/);
+    assert.equal(result.calls.length, 0);
+  });
+}
+
+test("human explicit-ID completion remains supported", async () => {
   const cli = await loadCli();
-  const result = await run(
-    async () => json(200, TASK),
-    () => cli.runTasks(["done", "self"], "http://controller.test"),
-    { CONTROLLER_TASK_ID: "task-1" }
-  );
+  const result = await run(async () => json(200, TASK),
+    () => cli.runTasks(["done", "task-1"], "http://controller.test"));
   assert.equal(result.exitCode, null, result.stderr);
-  assert.deepEqual(result.calls.map((call) => `${call.method} ${call.url}`), [
-    "POST http://controller.test/api/tasks/task-1/done",
-  ]);
-  assert.equal(result.stdout, "Marked task task-1 done\n");
+  assert.equal(result.calls[0].url, "http://controller.test/api/tasks/task-1/done");
 });
+
 
 test("tasks show self falls back to the session → task lookup", async () => {
   const cli = await loadCli();
