@@ -251,7 +251,8 @@ export function TaskCard({
         <TaskIndicator task={task} />
       </div>
       <div className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate">{task.projectName} / {task.worktreeName} <ServerIndicator projectId={task.projectId} worktreeId={task.worktreeId} /></span>
+        <span className="min-w-0 flex-1 truncate">{task.projectName} / {task.worktreeName}</span>
+        <ServerIndicator projectId={task.projectId} worktreeId={task.worktreeId} />
         {task.pr ? (
           <PullRequestBadge nested number={task.pr.number} state={task.pr.state} onClick={onOpenPullRequest} className="text-[11px]" />
         ) : null}

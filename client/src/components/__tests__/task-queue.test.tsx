@@ -41,7 +41,7 @@ function render(tasks: TaskView[], activeSessionId?: string) {
   );
 }
 
-test("queue renders Needs attention, In Review, then Running, with project · worktree rows", () => {
+test("queue renders Needs attention, In Review, then Running, with project / worktree rows", () => {
   const html = render([
     task("run", "running"),
     task("review", "in_review", { unseen: true }),
@@ -50,7 +50,7 @@ test("queue renders Needs attention, In Review, then Running, with project · wo
   const order = ["Needs attention", "In Review", "Running"].map((title) => html.indexOf(`task-queue-section-${title}`));
   assert.ok(order.every((index) => index > 0), "every section renders");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "sections keep the design order");
-  assert.match(html, /demo · wt-review/);
+  assert.match(html, /demo \/ wt-review/);
   assert.match(html, /aria-label="Unseen activity"/);
   assert.match(html, /aria-label="Running"/);
   assert.match(html, /aria-label="Needs attention"/);

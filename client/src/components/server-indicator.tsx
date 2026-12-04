@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pause } from "lucide-react";
+import { Server } from "lucide-react";
 
 /* Both locations poll the same worktree scope, including after renderer reload. */
 export function ServerIndicator({ projectId, worktreeId }: { projectId: string; worktreeId: string }) {
@@ -30,7 +30,7 @@ export function ServerIndicator({ projectId, worktreeId }: { projectId: string; 
       title="Server running"
       className="inline-flex shrink-0 items-center text-emerald-500"
     >
-      <Pause aria-hidden="true" className="h-3.5 w-3.5" />
+      <Server aria-hidden="true" className="h-3.5 w-3.5" />
     </span>
   ) : null;
 }
