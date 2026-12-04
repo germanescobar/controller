@@ -14,7 +14,9 @@ Controller creates it the first time you open it, as a fresh conversation, and
 you pick the agent on your first message.
 
 Ask the coordinator for a change and it creates a task instead of editing the
-main worktree itself. Coordinators never appear on the board or in the task
+main worktree itself. Tasks are always created from a conversation: by a
+coordinator, by a task's agent (as a child task), or when you start a
+conversation in a feature worktree. Coordinators never appear on the board or in the task
 queue.
 
 ## Tasks
@@ -61,8 +63,6 @@ Review, and Done. Done is collapsed by default.
 
 - Drag a card onto **Done** to complete it, or drag it out of Done to reopen it.
   The other columns are derived, so they don't accept drops.
-- **New task** asks for a project, a title, a description, and an agent. It
-  creates the worktree and starts the agent.
 - With the board focused, use the arrow keys or <kbd>h</kbd> <kbd>j</kbd>
   <kbd>k</kbd> <kbd>l</kbd> to move, <kbd>Enter</kbd> to open the task, and
   <kbd>d</kbd> to mark it Done.

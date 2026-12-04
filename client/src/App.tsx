@@ -28,7 +28,6 @@ import {
 import type { ControllerLinkTarget } from "../../shared/conversation-links.ts";
 import { Sidebar } from "./components/sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
-import { NewTaskDialog } from "./components/NewTaskDialog.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { useNavigationShortcuts } from "./lib/useNavigationShortcuts.ts";
 import { StatusBar } from "./components/StatusBar.tsx";
@@ -164,7 +163,6 @@ function AppBody() {
   tasksRef.current = tasksStore.tasks;
   // Offer shown after a task moves to Done (design §3).
   const [worktreeRemoval, setWorktreeRemoval] = useState<TaskView | null>(null);
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Lets memoized handlers (Next) reach the latest `completeTask`.
   const completeTaskRef = useRef<(task: TaskView) => Promise<TaskView | null>>(async () => null);
@@ -1044,7 +1042,6 @@ function AppBody() {
             onOpenPullRequest={(task) =>
               handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)
             }
-            onNewTask={() => setNewTaskOpen(true)}
           />
         )}
 
@@ -1069,18 +1066,6 @@ function AppBody() {
         tasks={tasksStore.tasks}
         onOpenCoordinator={(projectId) => void handleOpenCoordinator(projectId)}
         onOpenTask={(task) => openTask(task)}
-      />
-
-      <NewTaskDialog
-        open={newTaskOpen}
-        projects={projects}
-        defaultProjectId={activeProjectId ?? undefined}
-        onOpenChange={setNewTaskOpen}
-        onCreated={(task) => {
-          tasksStore.applyTask(task);
-          openTask(task);
-          setSidebarRefreshKey((key) => key + 1);
-        }}
       />
 
       <AlertDialog open={worktreeRemoval !== null} onOpenChange={(open) => { if (!open) setWorktreeRemoval(null); }}>

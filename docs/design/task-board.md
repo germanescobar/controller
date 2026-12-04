@@ -99,7 +99,6 @@ Shown when the open session belongs to a task:
 - One **global board**, with no project filter in v1. Columns: Needs attention · Running · In Review · Done.
 - Each card shows: title, project, provider icon, status indicator, unseen dot, PR badge, merge/close suggestion, and relative time.
 - Drag to **Done**, or out of Done to reopen. Other columns are derived, so dragging into them is not allowed.
-- **New task** button: pick a project, enter title and description, choose an agent. This creates the worktree and primary session.
 
 ## 7. Agent / CLI integration
 
@@ -172,7 +171,7 @@ The whole feature ships as **a single PR**, so main only ever gets the complete 
 
 1. **Core**: task model, storage, status derivation, server API, `controller tasks` CLI, preambles, and backfill.
 2. **Sidebar**: the task queue replaces radar (including the Next/Done rewiring), the coordinator entry in Projects, and the task details panel.
-3. **Board**: board view, drag to Done/reopen, New task, and the PR merged/closed suggestion.
+3. **Board**: board view, drag to Done/reopen, and the PR merged/closed suggestion.
 4. **Keyboard**: `Cmd+K` palette, coordinator/board shortcuts, board navigation.
 5. **Docs**: user docs, README, and this design doc committed under `docs/`.
 
@@ -188,6 +187,7 @@ Open the PR as a **draft** after phase 1, and push after each phase so progress 
 - Coordinators start fresh; there is no backfill.
 - Ships as a single PR (draft until all phases land).
 - Task agents can edit their description, mark themselves Done, and spawn child tasks.
+- Tasks are created from sessions only: by a coordinator or task agent with `tasks create`, or implicitly when a session starts in a feature worktree. The board has no **New task** button.
 
 ## 13. Implementation notes
 

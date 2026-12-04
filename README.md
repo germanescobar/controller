@@ -214,7 +214,7 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 
 1. Open the app in your browser.
 2. Create a project by pointing it at a local directory.
-3. Open the project's **Coordinator** (the first entry under the project in the sidebar), pick a provider and model, and describe what you want. The coordinator delegates changes as tasks. You can also create a task from the **Task Board** with **New task**.
+3. Open the project's **Coordinator** (the first entry under the project in the sidebar), pick a provider and model, and describe what you want. The coordinator delegates changes as tasks.
 4. Watch the agent work in real time — you'll see its reasoning, tool calls, and text responses streamed into the chat.
 5. Work through the sidebar's task queue with **Next** and **Done**, or open the **Task Board** to see every task across projects.
 

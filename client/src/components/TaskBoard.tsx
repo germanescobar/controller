@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -39,10 +39,9 @@ interface TaskBoardProps {
   onMarkDone: (task: TaskView) => void;
   onReopen: (task: TaskView) => void;
   onOpenPullRequest: (task: TaskView) => void;
-  onNewTask: () => void;
 }
 
-export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest, onNewTask }: TaskBoardProps) {
+export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest }: TaskBoardProps) {
   const { tasks, recentlyDone } = useTasks();
   const [doneOpen, setDoneOpen] = useState(false);
   const [doneTasks, setDoneTasks] = useState<TaskView[]>([]);
@@ -128,9 +127,6 @@ export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest,
     >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
         <h1 className="text-sm font-medium">Task Board</h1>
-        <Button size="sm" onClick={onNewTask}>
-          <Plus className="mr-1 h-3.5 w-3.5" /> New task
-        </Button>
       </div>
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4">
         {BOARD_COLUMNS.map((column) => {
