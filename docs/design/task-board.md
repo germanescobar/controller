@@ -62,7 +62,7 @@ Status is **derived**, except Done, which is stored.
 | **In Review** | Otherwise. The agent finished and the user should check the result. |
 
 - **Unseen indicator**: shown when the latest activity of any task session is newer than `lastSeenAt`. It matters most in In Review, but it applies to every column.
-- **Marking seen**: opening a task does **not** mark it seen. **Next** or **Done** does, which matches today's radar semantics (#508).
+- **Marking seen**: opening a task does **not** mark it seen. Leaving it (opening another session or view), **Next**, or **Done** does.
 - **Done** can be set by:
   - the user, with a shortcut, a button, or a drag on the board;
   - the task's own agent (`tasks done self`).
@@ -187,6 +187,7 @@ Open the PR as a **draft** after phase 1, and push after each phase so progress 
 - Coordinators start fresh; there is no backfill.
 - Ships as a single PR (draft until all phases land).
 - Task agents can edit their description, mark themselves Done, and spawn child tasks.
+- Leaving a task marks it seen, in addition to Next and Done (changed after review: the dot should clear once you have looked at the task).
 - Tasks are created from sessions only: by a coordinator or task agent with `tasks create`, or implicitly when a session starts in a feature worktree. The board has no **New task** button.
 
 ## 13. Implementation notes

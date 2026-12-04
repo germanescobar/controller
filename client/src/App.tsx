@@ -561,6 +561,21 @@ function AppBody() {
   const activeView = view;
   const currentTask = useTaskForSession(activeView.page === "session" ? activeView.sessionId : undefined) ?? null;
 
+  // Leaving a task (opening another task's session, a non-task session, or
+  // another view) marks it seen, so its unseen dot clears once you have
+  // looked at it. Merely opening a task does not.
+  const currentTaskId = currentTask?.id;
+  const previousTaskIdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const previousTaskId = previousTaskIdRef.current;
+    previousTaskIdRef.current = currentTaskId;
+    if (!previousTaskId || previousTaskId === currentTaskId) return;
+    if (!tasksRef.current.find((task) => task.id === previousTaskId)?.unseen) return;
+    markTaskSeen(previousTaskId)
+      .then(tasksStore.applyTask)
+      .catch((error: unknown) => console.warn("Failed to mark the task seen", error));
+  }, [currentTaskId, tasksStore.applyTask]);
+
   // Clear the mobile diff summary whenever the active session changes
   // (or closes). SessionView re-syncs it via `onDiffSummary` once the
   // new session's diffs finish loading, so we just need to wipe the
