@@ -278,10 +278,9 @@ worktreesRouter.get("/:projectId/worktrees", async (req, res) => {
   );
   const hasRunScript = (await resolveProjectScripts(project.path)).run.length > 0;
   res.json(await Promise.all(worktrees.map(async (worktree) => {
-    const prefix = `${project.id}:${worktree.id}:`;
-    const serverRunning = worktree.presence === "active" && (await Promise.all(
-      ptyManager.listLiveByPrefix(prefix).map((terminal) => terminalHasServer(`${prefix}${terminal.id}`))
-    )).some(Boolean);
+    // The toggle controls Run terminals only; general listeners use server-status.
+    const serverRunning = hasRunScript && worktree.presence === "active" &&
+      (await runningServerTerminalIds(project.id, worktree.id)).length > 0;
     return {
       ...worktree,
       hasRunScript,

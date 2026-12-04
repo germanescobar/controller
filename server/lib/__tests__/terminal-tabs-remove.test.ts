@@ -381,3 +381,44 @@ test("HTTP worktree deletion tears down terminals without a websocket", async ()
     } finally { ptyManager.kill(key); await fs.rm(checkout, { recursive: true, force: true }); }
   });
 });
+
+test("manual listener sets the indicator without changing Run-button state", async () => {
+  await withRoutes(async ({ baseUrl, projectId, worktreeId, worktreePath }) => {
+    const { ptyManager } = await import("../pty-manager.js");
+    const { setTerminalTabs } = await import("../terminal-tabs.js");
+    const prefix = `${projectId}:${worktreeId}:`;
+    await fs.mkdir(path.join(worktreePath, ".controller"), { recursive: true });
+    await fs.writeFile(path.join(worktreePath, ".controller", "run.sh"), "#!/bin/bash\nsleep 600\n");
+    const runState = async () => {
+      const response = await fetch(`${baseUrl}/${projectId}/worktrees`);
+      assert.equal(response.status, 200);
+      const worktrees: { id: string; hasRunScript: boolean; serverRunning: boolean }[] = await response.json();
+      const worktree = worktrees.find((item) => item.id === worktreeId);
+      assert.ok(worktree);
+      assert.equal(worktree.hasRunScript, true);
+      return worktree.serverRunning;
+    };
+    try {
+      ptyManager.runCommand(`${prefix}manual`, worktreePath, "node -e 'require(\"net\").createServer().listen(0)'");
+      let listener = false;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const response = await fetch(`${baseUrl}/${projectId}/server-status?worktreeId=${worktreeId}`);
+        const state: { running: boolean } = await response.json();
+        if (state.running) { listener = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.equal(listener, true);
+      assert.equal(await runState(), false);
+      await setTerminalTabs(projectId, worktreeId, [{ id: "run", label: "Run" }]);
+      ptyManager.runCommand(`${prefix}run`, worktreePath, "sleep 600");
+      let running = false;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (await runState()) { running = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.equal(running, true);
+      ptyManager.kill(`${prefix}run`);
+      assert.equal(await runState(), false);
+    } finally { ptyManager.killByPrefix(prefix); }
+  });
+});
