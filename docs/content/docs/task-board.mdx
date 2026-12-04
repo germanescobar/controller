@@ -1,0 +1,106 @@
+---
+title: Tasks and coordinators
+description: Plan with a project coordinator, delegate tasks, and track them on the task board.
+---
+
+Controller organizes delegated work as **tasks**. Each project has one
+**coordinator**, the conversation where you plan and delegate.
+
+## Coordinators
+
+Every project has exactly one coordinator. It runs on the project's main
+worktree and appears as the first entry under the project in the sidebar.
+Controller creates it the first time you open it, as a fresh conversation, and
+you pick the agent on your first message.
+
+Ask the coordinator for a change and it creates a task instead of editing the
+main worktree itself. Coordinators never appear on the board or in the task
+queue.
+
+## Tasks
+
+A task is one unit of delegated work:
+
+- its own **worktree** (a feature branch);
+- a **primary session**, the agent working on it;
+- a **title** and a Markdown **description** with the full context;
+- any **extra sessions** you start in the same worktree, for example a review.
+
+Extra sessions belong to the same task and do not get their own card. Separate
+work that needs its own branch becomes a **child task**, which links back to
+its parent.
+
+## Status
+
+Only **Done** is stored. The other columns are derived from the task's
+sessions:
+
+| Column | When |
+|---|---|
+| **Needs attention** | A session waits on you: a tool approval, a question, or a turn that ended in an error. |
+| **Running** | A session is working, has a queued message, or has a pending wake or goal follow-up. |
+| **In Review** | Otherwise. The agent finished and you should check the result. |
+| **Done** | You (or the task's agent) marked it done. |
+
+A blue dot marks **unseen** activity: something happened since you last moved
+past the task with **Next** or **Done**. Opening a task does not mark it seen.
+
+Sending a message to a Done task reopens it. When a task's pull request is
+merged or closed, its card suggests **Mark Done**. Controller never marks a task
+done on its own.
+
+When you mark a task Done, Controller offers to remove its worktree if the
+worktree is clean and its branch is pushed or its PR is merged. Conversations
+remain readable after the worktree is removed.
+
+## The task board
+
+Open **Task Board** at the top of the sidebar (or press <kbd>⌘⇧B</kbd>) to see
+every task across projects in four columns: Needs attention, Running, In
+Review, and Done. Done is collapsed by default.
+
+- Drag a card onto **Done** to complete it, or drag it out of Done to reopen it.
+  The other columns are derived, so they don't accept drops.
+- **New task** asks for a project, a title, a description, and an agent. It
+  creates the worktree and starts the agent.
+- With the board focused, use the arrow keys or <kbd>h</kbd> <kbd>j</kbd>
+  <kbd>k</kbd> <kbd>l</kbd> to move, <kbd>Enter</kbd> to open the task, and
+  <kbd>d</kbd> to mark it Done.
+
+## Task details
+
+When the open conversation belongs to a task, the session's right panel has a
+**Task** tab. It holds the editable title and description, the status with
+**Done** or **Reopen**, the project, worktree, branch, and PR, the task's
+sessions (with **New session on this task**), and links to its creator and
+child tasks.
+
+## Keyboard
+
+| Action | Default |
+|---|---|
+| Next task | <kbd>⌃N</kbd> |
+| Mark task done | <kbd>⌃D</kbd> |
+| Go to… palette (coordinators and tasks) | <kbd>⌘K</kbd> |
+| Open the current task's coordinator | <kbd>⌘⇧C</kbd> |
+| Open the task board | <kbd>⌘⇧B</kbd> |
+
+All bindings can be changed in **Settings → Shortcuts**. See
+[Focus navigation](/docs/controller-mode) for Next, Done, and auto-advance.
+
+## For agents: `controller tasks`
+
+Coordinators and task agents manage tasks with the Controller CLI:
+
+```bash
+controller tasks create --project <project> --title "Fix login" --description @spec.md [--agent claude]
+controller tasks list [--project <project>] [--status needs_attention|running|in_review|done]
+controller tasks show self
+controller tasks update self --description @notes.md --pr-url https://github.com/org/repo/pull/12
+controller tasks done self
+controller sessions start --task <taskId> "Review the PR"
+```
+
+`self` resolves to the task of the calling session. A task's agent can keep its
+description up to date, record its PR, mark itself done once the work is
+verified, and spawn child tasks for separate work.

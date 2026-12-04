@@ -127,7 +127,7 @@ test("managed skills use a single `<cliPath> <surface> <command>` convention", a
 
     // Each managed skill body must render every CLI line as
     // `<cliPath> <surface> <command>`. Never a bare subcommand, never a
-    // double-prefixed surface. `controller-worktrees` covers two
+    // double-prefixed surface. `controller-worktrees` covers several
     // surfaces, so its lines must include one of them.
     const cases = [
       { name: "controller-browser", surfaces: ["browser"] },
@@ -136,7 +136,8 @@ test("managed skills use a single `<cliPath> <surface> <command>` convention", a
       { name: "controller-schedules", surfaces: ["schedules"] },
       { name: "controller-search-skills", surfaces: ["skills"] },
       { name: "controller-skill-creator", surfaces: ["skills"] },
-      { name: "controller-worktrees", surfaces: ["worktrees", "sessions"] },
+      // It also points delegation at `tasks create` (task board).
+      { name: "controller-worktrees", surfaces: ["worktrees", "sessions", "tasks"] },
       // `controller-sessions` documents the session-discovery surface
       // and reaches for `worktrees list` in the "resolve a bare UUID"
       // recipe, so both surfaces are legal in its body.
