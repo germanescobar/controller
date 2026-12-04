@@ -98,7 +98,7 @@ Shown when the open session belongs to a task:
 
 ## 6. Task board view
 
-- One **global board**, with no project filter in v1. Columns: Needs attention · Running · In Review · Done.
+- One **global board**, with no project filter in v1. Columns, left to right: Running · Needs attention · In Review · Done (the sidebar queue still lists Needs attention first).
 - Each card shows: title, project, provider icon, status indicator, unseen dot, PR badge, merge/close suggestion, and relative time.
 - Drag to **Done**, or out of Done to reopen. Other columns are derived, so dragging into them is not allowed.
 

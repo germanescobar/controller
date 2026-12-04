@@ -52,8 +52,8 @@ test("board navigation: arrows and h/j/k/l move between cards and skip empty col
   const { boardKeyDirection, moveBoardSelection, selectedBoardTask } = await import("../task-board.ts");
   const columns = buildBoardColumns(
     [
-      task("na1", "needs_attention", { latestActivityAt: "2026-12-01T00:00:00.000Z" }),
-      task("na2", "needs_attention", { latestActivityAt: "2026-12-02T00:00:00.000Z" }),
+      task("run1", "running", { latestActivityAt: "2026-12-01T00:00:00.000Z" }),
+      task("run2", "running", { latestActivityAt: "2026-12-02T00:00:00.000Z" }),
       task("review", "in_review"),
     ],
     [],
@@ -63,15 +63,15 @@ test("board navigation: arrows and h/j/k/l move between cards and skip empty col
   assert.equal(boardKeyDirection("x"), null);
 
   let selection = moveBoardSelection(columns, null, "down");
-  assert.deepEqual(selection, { column: "needs_attention", index: 0 });
+  assert.deepEqual(selection, { column: "running", index: 0 }, "Running is the first column");
   selection = moveBoardSelection(columns, selection, "down");
-  assert.equal(selectedBoardTask(columns, selection)?.id, "na2");
+  assert.equal(selectedBoardTask(columns, selection)?.id, "run2");
   selection = moveBoardSelection(columns, selection, "down");
-  assert.equal(selectedBoardTask(columns, selection)?.id, "na2", "clamped at the bottom");
+  assert.equal(selectedBoardTask(columns, selection)?.id, "run2", "clamped at the bottom");
   selection = moveBoardSelection(columns, selection, "right");
-  assert.deepEqual(selection, { column: "in_review", index: 0 }, "skips the empty Running column");
+  assert.deepEqual(selection, { column: "in_review", index: 0 }, "skips the empty Needs attention column");
   selection = moveBoardSelection(columns, selection, "right");
   assert.deepEqual(selection, { column: "in_review", index: 0 }, "stays when nothing is to the right");
   selection = moveBoardSelection(columns, selection, "left");
-  assert.deepEqual(selection, { column: "needs_attention", index: 0 });
+  assert.deepEqual(selection, { column: "running", index: 0 });
 });

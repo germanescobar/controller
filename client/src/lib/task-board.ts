@@ -6,13 +6,14 @@ import { buildTaskQueue, type TaskStatus, type TaskView } from "../../../shared/
  * tested.
  */
 
-export const BOARD_COLUMNS: readonly TaskStatus[] = ["needs_attention", "running", "in_review", "done"];
+// Board order is left-to-right workflow; the sidebar queue keeps Needs attention first.
+export const BOARD_COLUMNS: readonly TaskStatus[] = ["running", "needs_attention", "in_review", "done"];
 
 export type BoardColumns = Record<TaskStatus, TaskView[]>;
 
 /**
- * Lay tasks out in columns. Active columns follow the sidebar queue order;
- * Done is newest-done first.
+ * Lay tasks out in columns. Each active column sorts like its sidebar
+ * queue section; Done is newest-done first.
  */
 export function buildBoardColumns(active: readonly TaskView[], done: readonly TaskView[]): BoardColumns {
   const queue = buildTaskQueue(active.filter((task) => task.status !== "done"));
