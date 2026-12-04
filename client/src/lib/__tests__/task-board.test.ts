@@ -47,3 +47,31 @@ test("relative time is compact", () => {
   assert.equal(formatRelativeTime("2026-12-04T09:00:00.000Z", now), "3h");
   assert.equal(formatRelativeTime("2026-12-02T12:00:00.000Z", now), "2d");
 });
+
+test("board navigation: arrows and h/j/k/l move between cards and skip empty columns", async () => {
+  const { boardKeyDirection, moveBoardSelection, selectedBoardTask } = await import("../task-board.ts");
+  const columns = buildBoardColumns(
+    [
+      task("na1", "needs_attention", { latestActivityAt: "2026-12-01T00:00:00.000Z" }),
+      task("na2", "needs_attention", { latestActivityAt: "2026-12-02T00:00:00.000Z" }),
+      task("review", "in_review"),
+    ],
+    [],
+  );
+  assert.equal(boardKeyDirection("j"), "down");
+  assert.equal(boardKeyDirection("ArrowLeft"), "left");
+  assert.equal(boardKeyDirection("x"), null);
+
+  let selection = moveBoardSelection(columns, null, "down");
+  assert.deepEqual(selection, { column: "needs_attention", index: 0 });
+  selection = moveBoardSelection(columns, selection, "down");
+  assert.equal(selectedBoardTask(columns, selection)?.id, "na2");
+  selection = moveBoardSelection(columns, selection, "down");
+  assert.equal(selectedBoardTask(columns, selection)?.id, "na2", "clamped at the bottom");
+  selection = moveBoardSelection(columns, selection, "right");
+  assert.deepEqual(selection, { column: "in_review", index: 0 }, "skips the empty Running column");
+  selection = moveBoardSelection(columns, selection, "right");
+  assert.deepEqual(selection, { column: "in_review", index: 0 }, "stays when nothing is to the right");
+  selection = moveBoardSelection(columns, selection, "left");
+  assert.deepEqual(selection, { column: "needs_attention", index: 0 });
+});

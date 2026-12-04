@@ -290,9 +290,16 @@ test("DEFAULT_SHORTCUT_BINDINGS use ctrl-* (Cmd collides with too many macOS cho
   // default to `cmd-b` / `cmd-p` so the chord matches the editor
   // convention users already know. Neither chord collides with a
   // macOS system shortcut, so we carve them out here rather than
-  // give up the editor-default feel. Update this allowlist when a
-  // new chord is added.
-  const cmdAllowed = new Set(["filesPanelToggle", "filesPanelSearch"]);
+  // give up the editor-default feel. The task-board navigation chords
+  // (`cmd-k`, `cmd-shift-c`, `cmd-shift-b`) are carved out for the same
+  // reason. Update this allowlist when a new chord is added.
+  const cmdAllowed = new Set([
+    "filesPanelToggle",
+    "filesPanelSearch",
+    "commandPalette",
+    "openCoordinator",
+    "openBoard",
+  ]);
   for (const [action, chord] of Object.entries(DEFAULT_SHORTCUT_BINDINGS)) {
     if (cmdAllowed.has(action)) continue;
     assert.ok(

@@ -11,20 +11,20 @@ import {
 import { isRecordingChord } from "./useShortcutBindings.tsx";
 
 /**
- * Global keyboard shortcuts that drive the focus-queue triage loop.
+ * Global keyboard shortcuts that drive the task-queue triage loop.
  * Bindings are sourced from the shared `useShortcutBindings` hook so
  * the user can rebind them in Settings (issue #235).
  *
  * Default actions (strict per-platform: ⌃ on macOS, Ctrl elsewhere):
- *   - `Ctrl+N`       → next pinned session. If a focus-advance
+ *   - `Ctrl+N`       → next task in the queue. If a focus-advance
  *                      countdown is pending, this commits it
- *                      immediately to continue to the next session.
+ *                      immediately to continue to the next task.
  *                      The commit path fires even while the composer
  *                      is focused.
- *   - `Ctrl+D`       → mark current session done. No-op when no
- *                      session is open.
+ *   - `Ctrl+D`       → mark the current task done. No-op when the
+ *                      open conversation is not part of a task.
  *   - `Ctrl+S`       → cancel a pending focus-advance countdown and
- *                      stay on the current session. Fires even while
+ *                      stay on the current task. Fires even while
  *                      the composer is focused so the user can dismiss
  *                      the toast without blurring first.
  *   - `Ctrl+T`       → toggle the post-reply auto-advance countdown
@@ -268,6 +268,9 @@ export function labelForAction(
     focusAutoAdvance: "ctrl-t",
     filesPanelToggle: "cmd-b",
     filesPanelSearch: "cmd-p",
+    commandPalette: "cmd-k",
+    openCoordinator: "cmd-shift-c",
+    openBoard: "cmd-shift-b",
   }[action];
   return formatChord(bindings?.[action] ?? fallback, isMacPlatform());
 }

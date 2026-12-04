@@ -26,7 +26,10 @@ export type ShortcutActionId =
   | "focusDone"
   | "focusAutoAdvance"
   | "filesPanelToggle"
-  | "filesPanelSearch";
+  | "filesPanelSearch"
+  | "commandPalette"
+  | "openCoordinator"
+  | "openBoard";
 
 export interface ShortcutActionSpec {
   id: ShortcutActionId;
@@ -72,6 +75,23 @@ export const SHORTCUT_ACTIONS: ShortcutActionSpec[] = [
     description:
       "Open a fuzzy file finder scoped to the active worktree. Type to filter by path; Enter jumps to the selected file in the Files panel.",
   },
+  {
+    id: "commandPalette",
+    label: "Go to…",
+    description: "Open the palette to jump to any project coordinator or task by fuzzy search.",
+  },
+  {
+    id: "openCoordinator",
+    label: "Open coordinator",
+    description:
+      "Open the coordinator of the current task's project (or of the active project), creating it on first use.",
+  },
+  {
+    id: "openBoard",
+    label: "Open task board",
+    description:
+      "Open the task board. On the board, use the arrow keys or h/j/k/l to move, Enter to open a task, and d to mark it Done.",
+  },
 ];
 
 /**
@@ -97,6 +117,9 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   focusAutoAdvance: "ctrl-t",
   filesPanelToggle: "cmd-b",
   filesPanelSearch: "cmd-p",
+  commandPalette: "cmd-k",
+  openCoordinator: "cmd-shift-c",
+  openBoard: "cmd-shift-b",
 };
 
 /** Reserved OS / browser chords we warn about (but don't block). */

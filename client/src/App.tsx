@@ -29,6 +29,8 @@ import type { ControllerLinkTarget } from "../../shared/conversation-links.ts";
 import { Sidebar } from "./components/sidebar.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { NewTaskDialog } from "./components/NewTaskDialog.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
+import { useNavigationShortcuts } from "./lib/useNavigationShortcuts.ts";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { ProjectSetup } from "./pages/ProjectSetup.tsx";
 import { EditProject } from "./pages/EditProject.tsx";
@@ -163,6 +165,7 @@ function AppBody() {
   // Offer shown after a task moves to Done (design §3).
   const [worktreeRemoval, setWorktreeRemoval] = useState<TaskView | null>(null);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   // Lets memoized handlers (Next) reach the latest `completeTask`.
   const completeTaskRef = useRef<(task: TaskView) => Promise<TaskView | null>>(async () => null);
   // Post-reply auto-advance countdown: on by default. When off,
@@ -784,6 +787,19 @@ function AppBody() {
     onCommitAdvance: pendingFocusAdvance ? commitPendingAdvance : undefined,
   });
 
+  // Task-board navigation chords (design §8): Go to… palette, coordinator
+  // of the current task's project (or the active project), and the board.
+  useNavigationShortcuts({
+    bindings: shortcutBindings.bindings,
+    onOpenPalette: () => setPaletteOpen(true),
+    onOpenCoordinator: () => {
+      const projectId = currentTask?.projectId ?? activeProjectId;
+      if (projectId) void handleOpenCoordinator(projectId);
+      else toast.info("Open a project or task first");
+    },
+    onOpenBoard: handleOpenBoard,
+  });
+
   const sessionViewKey =
     activeView.page === "session"
       ? `${activeView.projectId}:${activeView.worktreeId ?? "main"}`
@@ -1045,6 +1061,15 @@ function AppBody() {
 
         <StatusBar />
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        projects={projects}
+        tasks={tasksStore.tasks}
+        onOpenCoordinator={(projectId) => void handleOpenCoordinator(projectId)}
+        onOpenTask={(task) => openTask(task)}
+      />
 
       <NewTaskDialog
         open={newTaskOpen}
