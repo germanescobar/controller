@@ -4,7 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { getProjects } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
-import { getSessions, type SessionState } from "./sessions.js";
+import { getSessions, readSessionHeader, type SessionState } from "./sessions.js";
 import { createTask, listTasks, type NewTaskInput } from "./tasks.js";
 import { truncateDescription } from "./task-sessions.js";
 import { orchestratorHome, projectStoreDir, tasksBackfillMarkerFile } from "./paths.js";
@@ -74,9 +74,6 @@ export async function runTasksBackfill(options: BackfillOptions = {}): Promise<B
   for (const project of await getProjects()) {
     const worktrees = await getProjectWorktrees(project.id, { includeRemoved: true });
     const main = worktrees.find((worktree) => worktree.isMain);
-    const mainSessionIds = new Set(
-      main ? (await getSessions(main.path)).map((session) => session.id) : []
-    );
     for (const worktree of worktrees) {
       if (worktree.isMain) continue;
       if (existingWorktreeIds.has(worktree.id)) {
@@ -87,6 +84,12 @@ export async function runTasksBackfill(options: BackfillOptions = {}): Promise<B
       if (sessions.length === 0) continue;
       const primary = earliestSession(sessions);
       const firstMessage = await readFirstUserMessage(worktree.path, primary.id);
+      // Only the primary's parent matters; look it up instead of reading
+      // every main-worktree session (they can be many and large).
+      const mainSessionIds = new Set<string>();
+      if (main && primary.parentId && (await readSessionHeader(main.path, primary.parentId))) {
+        mainSessionIds.add(primary.parentId);
+      }
       const input = planBackfillTask({
         projectId: project.id,
         worktree,

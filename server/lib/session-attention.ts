@@ -152,6 +152,32 @@ async function scanPersistedAttention(storesRoot: string): Promise<PersistedSess
   };
 }
 
+/**
+ * Flags for specific transcripts only. Shares the incremental per-file cache
+ * with the full scan, but touches just these files, so a caller that cares
+ * about a few sessions (the task board polls every few seconds) never stats
+ * every transcript in the Controller home.
+ */
+export async function readSessionFlags(
+  transcripts: Array<{ sessionId: string; filePath: string }>
+): Promise<PersistedSessionFlags> {
+  const flags: PersistedSessionFlags = { awaitingInput: new Set(), errored: new Set() };
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(SCAN_CONCURRENCY, transcripts.length) }, async () => {
+      while (next < transcripts.length) {
+        const { sessionId, filePath } = transcripts[next++];
+        await updateCachedAttention(filePath);
+        const entry = cache.get(filePath);
+        if (!entry) continue;
+        if (entry.pendingUserInput || entry.pendingApproval) flags.awaitingInput.add(sessionId);
+        if (entry.errored) flags.errored.add(sessionId);
+      }
+    }),
+  );
+  return flags;
+}
+
 async function updateCachedAttention(filePath: string): Promise<void> {
   try {
     const stat = await fs.stat(filePath);

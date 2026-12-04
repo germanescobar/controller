@@ -1,8 +1,10 @@
+import path from "node:path";
 import { getProjects, type Project } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
 import { readSessionHeader, type SessionHeader } from "./sessions.js";
 import { getSessionRuntime } from "./session-runtime.js";
-import { listPersistedSessionFlags, type PersistedSessionFlags } from "./session-attention.js";
+import { readSessionFlags, type PersistedSessionFlags } from "./session-attention.js";
+import { projectStoreDir } from "./paths.js";
 import { getQueuePause, isQueuedMessageReady, listQueue } from "./session-queue.js";
 import { readSessionGoal } from "./goal-state.js";
 import { refreshWorktreePullRequests } from "./worktree-pull-requests.js";
@@ -51,9 +53,22 @@ export async function loadTaskViewContext(allTasks: Task[]): Promise<TaskViewCon
   return {
     projects: new Map(projects.map((project) => [project.id, project])),
     worktrees,
-    flags: await listPersistedSessionFlags(),
+    flags: await readSessionFlags(activeTranscripts(allTasks, worktrees)),
     allTasks,
   };
+}
+
+/* Transcripts of active tasks' sessions; Done tasks never read live flags. */
+function activeTranscripts(
+  tasks: Task[],
+  worktrees: Map<string, Worktree>
+): Array<{ sessionId: string; filePath: string }> {
+  return tasks.flatMap((task) => {
+    const worktree = worktrees.get(task.worktreeId);
+    if (task.doneAt || !worktree) return [];
+    const eventsDir = path.join(projectStoreDir(worktree.path), "events");
+    return task.sessionIds.map((sessionId) => ({ sessionId, filePath: path.join(eventsDir, `${sessionId}.jsonl`) }));
+  });
 }
 
 export async function buildTaskView(task: Task, context: TaskViewContext): Promise<TaskView> {
