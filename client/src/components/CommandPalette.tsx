@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Compass, Search } from "lucide-react";
+import { Compass, LayoutDashboard, Search } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { SessionProviderIcon } from "@/components/provider-icon";
@@ -8,7 +8,7 @@ import { buildPaletteItems, rankPaletteItems, type PaletteItem } from "../lib/co
 import type { Project, TaskView } from "../api.ts";
 
 /*
- * Cmd+K "Go to…" palette (design §8): fuzzy search over project
+ * Cmd+K "Go to…" palette (design §8): fuzzy search over Task Board, project
  * coordinators and active tasks. ↑/↓ move, Enter opens, Esc closes.
  */
 
@@ -18,10 +18,12 @@ interface CommandPaletteProps {
   projects: Project[];
   tasks: TaskView[];
   onOpenCoordinator: (projectId: string) => void;
+  onOpenBoard: () => void;
+  boardShortcut?: string;
   onOpenTask: (task: TaskView) => void;
 }
 
-export function CommandPalette({ open, onOpenChange, projects, tasks, onOpenCoordinator, onOpenTask }: CommandPaletteProps) {
+export function CommandPalette({ open, onOpenChange, projects, tasks, onOpenCoordinator, onOpenTask, onOpenBoard, boardShortcut }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -42,7 +44,8 @@ export function CommandPalette({ open, onOpenChange, projects, tasks, onOpenCoor
   const choose = (item: PaletteItem | undefined) => {
     if (!item) return;
     onOpenChange(false);
-    if (item.kind === "coordinator") onOpenCoordinator(item.projectId);
+    if (item.kind === "board") onOpenBoard();
+    else if (item.kind === "coordinator") onOpenCoordinator(item.projectId);
     else onOpenTask(item.task);
   };
 
@@ -68,8 +71,8 @@ export function CommandPalette({ open, onOpenChange, projects, tasks, onOpenCoor
                 choose(results[highlight]);
               }
             }}
-            placeholder="Go to a coordinator or task…"
-            aria-label="Go to a coordinator or task"
+            placeholder="Go to Task Board, a coordinator or task…"
+            aria-label="Go to Task Board, a coordinator or task"
             className="h-11 flex-1 bg-transparent text-sm outline-none"
           />
         </div>
@@ -91,13 +94,15 @@ export function CommandPalette({ open, onOpenChange, projects, tasks, onOpenCoor
                   index === highlight ? "bg-accent text-accent-foreground" : "text-foreground",
                 )}
               >
-                {item.kind === "coordinator" ? (
+                {item.kind === "board" ? (
+                  <LayoutDashboard className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                ) : item.kind === "coordinator" ? (
                   <Compass className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 ) : (
                   <SessionProviderIcon provider={item.task.provider} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 )}
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{item.detail}</span>
+                <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground">{item.kind === "board" && boardShortcut ? boardShortcut : item.detail}</span>
                 {item.kind === "task" ? <TaskIndicator task={item.task} className="mt-0" /> : null}
               </button>
             ))

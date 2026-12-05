@@ -1,3 +1,4 @@
+import { formatChord, isMacPlatform } from "./lib/shortcut-match.ts";
 import { Component, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { ArrowRight, Menu, PanelRight, X } from "lucide-react";
 import {
@@ -1093,6 +1094,8 @@ function AppBody() {
         projects={projects}
         tasks={tasksStore.tasks}
         onOpenCoordinator={(projectId) => void handleOpenCoordinator(projectId)}
+        onOpenBoard={handleOpenBoard}
+        boardShortcut={shortcutBindings.bindings?.openBoard ? formatChord(shortcutBindings.bindings.openBoard, isMacPlatform()) : undefined}
         onOpenTask={(task) => openTask(task)}
       />
 
