@@ -1,3 +1,4 @@
+import { ServerIndicator } from "./server-indicator";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   PenSquare,
@@ -1218,6 +1219,7 @@ export function Sidebar({
                                   )}
                                 >
                                   {worktree.name}
+                                  <ServerIndicator projectId={project.id} worktreeId={worktree.id} />
                                   {worktree.setupExitCode != null &&
                                     worktree.setupExitCode !== 0 && (
                                       <button

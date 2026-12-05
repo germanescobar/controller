@@ -1,3 +1,4 @@
+import { terminalHasServer } from "../lib/terminal-servers.js";
 import { Router, type Request, type Response } from "express";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -277,6 +278,7 @@ worktreesRouter.get("/:projectId/worktrees", async (req, res) => {
   );
   const hasRunScript = (await resolveProjectScripts(project.path)).run.length > 0;
   res.json(await Promise.all(worktrees.map(async (worktree) => {
+    // The toggle controls Run terminals only; general listeners use server-status.
     const serverRunning = hasRunScript && worktree.presence === "active" &&
       (await runningServerTerminalIds(project.id, worktree.id)).length > 0;
     return {
@@ -285,6 +287,17 @@ worktreesRouter.get("/:projectId/worktrees", async (req, res) => {
       serverRunning,
     };
   })));
+});
+
+worktreesRouter.get("/:projectId/server-status", async (req, res) => {
+  const worktreeId = getQueryString(req.query.worktreeId);
+  if (!worktreeId) { res.status(400).json({ error: "worktreeId is required" }); return; }
+  const worktree = await getWorktree(req.params.projectId, worktreeId);
+  if (!worktree) { res.status(404).json({ error: "Worktree not found" }); return; }
+  const prefix = `${req.params.projectId}:${worktreeId}:`;
+  const terminals = ptyManager.listLiveByPrefix(prefix);
+  const states = await Promise.all(terminals.map((terminal) => terminalHasServer(`${prefix}${terminal.id}`)));
+  res.json({ running: states.some(Boolean) });
 });
 
 worktreesRouter.get("/:projectId/terminal-tabs", async (req, res) => {

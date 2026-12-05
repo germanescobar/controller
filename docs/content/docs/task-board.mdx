@@ -122,4 +122,11 @@ controller sessions start --task <taskId> "Review the PR"
 description up to date, record its PR, mark itself done once the work is
 verified, and spawn child tasks for separate work.
 
+Task cards and sidebar task rows show their location as **Project / worktree**.
+
+A green pause icon with a **Server running** tooltip appears on task cards and sidebar rows while a
+worktree terminal owns a listening TCP server. It includes manually started
+servers and Run terminals, refreshes every three seconds, and recovers after
+reload. Idle shells and commands without listening sockets do not show it.
+
 Task completion belongs to the user. Agent CLI calls (identified by CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID) cannot mark tasks Done, even with explicit IDs or from additional sessions. `tasks done self` is unsupported. The UI and explicit-ID human CLI retain completion; review derivation and reopen behavior are unchanged.

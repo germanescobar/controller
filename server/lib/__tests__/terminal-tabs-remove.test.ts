@@ -332,3 +332,93 @@ test("PUT /terminal-tabs with removeTerminalId also kills a legacy coding-orches
     }
   });
 });
+
+test("worktree tab cleanup kills only owned terminals and is repeatable", async () => {
+  const { ptyManager } = await import("../pty-manager.js");
+  const { removeTerminalTabsForWorktree, setTerminalTabs } = await import("../terminal-tabs.js");
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "terminal-cleanup-"));
+  const previous = process.env.CONTROLLER_HOME;
+  process.env.CONTROLLER_HOME = homeDir;
+  const prefixes: string[] = [];
+  const original = ptyManager.killByPrefix;
+  ptyManager.killByPrefix = (prefix) => { prefixes.push(prefix); };
+  try {
+    await setTerminalTabs("project", "worktree", [{ id: "server", label: "Server" }]);
+    await removeTerminalTabsForWorktree("project", "worktree");
+    await removeTerminalTabsForWorktree("project", "worktree");
+    assert.deepEqual(prefixes, ["project:worktree:", "project:worktree:"]);
+    const { terminalTabsRegistryFile } = await import("../paths.js");
+    const registry = JSON.parse(await fs.readFile(terminalTabsRegistryFile(), "utf8"));
+    assert.equal(registry["project:worktree"], undefined);
+  } finally {
+    ptyManager.killByPrefix = original;
+    if (previous === undefined) delete process.env.CONTROLLER_HOME;
+    else process.env.CONTROLLER_HOME = previous;
+    await fs.rm(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("HTTP worktree deletion tears down terminals without a websocket", async () => {
+  await withRoutes(async ({ baseUrl, projectId, worktreePath }) => {
+    const { addWorktree } = await import("../worktrees.js");
+    const { ptyManager } = await import("../pty-manager.js");
+    const { setTerminalTabs } = await import("../terminal-tabs.js");
+    const checkout = `${worktreePath}-feature`;
+    await runGit(worktreePath, ["worktree", "add", "-b", "feature", checkout]);
+    const worktree = await addWorktree({ projectId, name: "feature", path: checkout, branch: "feature", isMain: false });
+    const key = `${projectId}:${worktree.id}:server`;
+    try {
+      ptyManager.runCommand(key, checkout, "sleep 600");
+      await setTerminalTabs(projectId, worktree.id, [{ id: "server", label: "Server" }]);
+      await fs.writeFile(path.join(checkout, "dirty"), "keep");
+      const refused = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}`, { method: "DELETE" });
+      assert.equal(refused.status, 409);
+      assert.equal(ptyManager.isLive(key), true);
+      await fs.rm(path.join(checkout, "dirty"));
+      const removed = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}?force=1`, { method: "DELETE" });
+      assert.equal(removed.status, 200, await removed.text());
+      assert.equal(ptyManager.isLive(key), false);
+    } finally { ptyManager.kill(key); await fs.rm(checkout, { recursive: true, force: true }); }
+  });
+});
+
+test("manual listener sets the indicator without changing Run-button state", async () => {
+  await withRoutes(async ({ baseUrl, projectId, worktreeId, worktreePath }) => {
+    const { ptyManager } = await import("../pty-manager.js");
+    const { setTerminalTabs } = await import("../terminal-tabs.js");
+    const prefix = `${projectId}:${worktreeId}:`;
+    await fs.mkdir(path.join(worktreePath, ".controller"), { recursive: true });
+    await fs.writeFile(path.join(worktreePath, ".controller", "run.sh"), "#!/bin/bash\nsleep 600\n");
+    const runState = async () => {
+      const response = await fetch(`${baseUrl}/${projectId}/worktrees`);
+      assert.equal(response.status, 200);
+      const worktrees: { id: string; hasRunScript: boolean; serverRunning: boolean }[] = await response.json();
+      const worktree = worktrees.find((item) => item.id === worktreeId);
+      assert.ok(worktree);
+      assert.equal(worktree.hasRunScript, true);
+      return worktree.serverRunning;
+    };
+    try {
+      ptyManager.runCommand(`${prefix}manual`, worktreePath, "node -e 'require(\"net\").createServer().listen(0)'");
+      let listener = false;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const response = await fetch(`${baseUrl}/${projectId}/server-status?worktreeId=${worktreeId}`);
+        const state: { running: boolean } = await response.json();
+        if (state.running) { listener = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.equal(listener, true);
+      assert.equal(await runState(), false);
+      await setTerminalTabs(projectId, worktreeId, [{ id: "run", label: "Run" }]);
+      ptyManager.runCommand(`${prefix}run`, worktreePath, "sleep 600");
+      let running = false;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (await runState()) { running = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.equal(running, true);
+      ptyManager.kill(`${prefix}run`);
+      assert.equal(await runState(), false);
+    } finally { ptyManager.killByPrefix(prefix); }
+  });
+});
