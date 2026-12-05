@@ -272,13 +272,11 @@ test("runDueWakes silently skips sessions whose project cannot be located", asyn
   });
 });
 
-// Sanity: enqueueWake without a delay writes no runAt (the field is omitted
-// so the queue file stays clean and the existing tests keep their shape).
-test("enqueueWake without a delay does not stamp runAt", async () => {
+test("enqueueWake requires a future schedule", async () => {
   await withTempHome(async () => {
-    const message = await enqueueWake("s1", queueInput("plain"));
-    assert.equal(message.runAt, undefined);
-    assert.ok(existsSync(sessionQueueFile("s1")));
+    await assert.rejects(enqueueWake("s1", queueInput("plain")), /future/);
+    await assert.rejects(enqueueWake("s1", { ...queueInput("past"), runAtIso: new Date(0).toISOString() }), /future/);
+    assert.equal(existsSync(sessionQueueFile("s1")), false);
   });
 });
 

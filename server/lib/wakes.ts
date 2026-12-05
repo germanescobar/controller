@@ -107,6 +107,9 @@ export async function enqueueWake(
     }
     runAt = resolved;
   }
+  if (!runAt || Date.parse(runAt) <= Date.now()) {
+    throw new Error("Wake requires a future --delay or --run-at");
+  }
   const { delay, runAtIso, ...rest } = input;
   return enqueue(sessionId, { ...rest, origin: "wake", ...(runAt ? { runAt } : {}) });
 }

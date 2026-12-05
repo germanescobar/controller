@@ -207,3 +207,30 @@ test("lifecycle transactions serialize concurrent enqueues", async () => {
     assert.equal(enqueued, true);
   });
 });
+
+
+test("user messages run before ready automation, preserving FIFO within each group", async () => {
+  await withTempHome(async () => {
+    await enqueue("s1", { ...input("monitor"), origin: "monitor" });
+    await enqueue("s1", { ...input("wake"), origin: "wake", runAt: new Date(0).toISOString() });
+    await enqueue("s1", { ...input("first user"), origin: "user" });
+    await enqueue("s1", input("legacy user"));
+    await enqueue("s1", { ...input("sent"), origin: "send" });
+    const texts: string[] = [];
+    for (let next = await dequeueFirst("s1"); next; next = await dequeueFirst("s1")) {
+      texts.push(next.text);
+    }
+    assert.deepEqual(texts, ["first user", "legacy user", "sent", "monitor", "wake"]);
+  });
+});
+
+test("legacy autonomous entries remain inert when a user message arrives", async () => {
+  await withTempHome(async () => {
+    await enqueue("s1", { ...input("goal"), origin: "goal" });
+    await enqueue("s1", { ...input("immediate wake"), origin: "wake" });
+    await enqueue("s1", { ...input("user"), origin: "user" });
+    assert.equal((await dequeueFirst("s1"))?.text, "user");
+    assert.equal(await dequeueFirst("s1"), null);
+    assert.equal((await listQueue("s1")).length, 2);
+  });
+});
