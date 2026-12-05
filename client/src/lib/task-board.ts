@@ -106,9 +106,15 @@ export function selectedBoardTask(columns: BoardColumns, selection: BoardSelecti
   return columns[selection.column][selection.index] ?? null;
 }
 
-/* Merge local completions over fetched history and remove reopened tasks. */
-export function mergeBoardDone(active: readonly TaskView[], history: readonly TaskView[], recent: ReadonlyMap<string, TaskView>): TaskView[] {
+/* Overlay only unacknowledged local mutations; fetched history stays authoritative. */
+export function mergeBoardDone(
+  active: readonly TaskView[],
+  history: readonly TaskView[],
+  recent: ReadonlyMap<string, TaskView>,
+  acknowledged: ReadonlyMap<string, TaskView> = new Map(),
+): TaskView[] {
   const activeIds = new Set(active.map((task) => task.id));
-  return [...new Map([...history, ...recent.values()].map((task) => [task.id, task])).values()]
+  const pending = [...recent.values()].filter((task) => acknowledged.get(task.id) !== task);
+  return [...new Map([...history, ...pending].map((task) => [task.id, task])).values()]
     .filter((task) => !activeIds.has(task.id));
 }

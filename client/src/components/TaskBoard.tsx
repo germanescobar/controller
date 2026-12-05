@@ -7,6 +7,7 @@ import { PullRequestBadge } from "@/components/PullRequestBadge";
 import { SessionProviderIcon } from "@/components/provider-icon";
 import { TaskIndicator } from "@/components/task-queue";
 import { fetchTasks, type TaskView } from "../api.ts";
+import { createBoardDoneLoader, type BoardDoneHistory } from "../lib/board-done-loader.ts";
 import { useTasks } from "../lib/useTasks.tsx";
 import {
   BOARD_COLUMNS,
@@ -44,7 +45,10 @@ interface TaskBoardProps {
 
 export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest }: TaskBoardProps) {
   const { tasks, recentlyDone } = useTasks();
-  const [doneTasks, setDoneTasks] = useState<TaskView[]>([]);
+  const [doneHistory, setDoneHistory] = useState<BoardDoneHistory>(() => ({ tasks: [], acknowledged: new Map() }));
+  const recentRef = useRef(recentlyDone);
+  recentRef.current = recentlyDone;
+  const doneLoader = useRef<ReturnType<typeof createBoardDoneLoader> | null>(null);
   const [doneVisible, setDoneVisible] = useState(5);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const [selection, setSelection] = useState<BoardSelection | null>(null);
@@ -56,21 +60,25 @@ export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest 
     boardRef.current?.focus();
   }, []);
 
-  // Ignore superseded requests when the live store changes during a fetch.
   useEffect(() => {
-    let cancelled = false;
-    fetchTasks({ done: true })
-      .then((result) => { if (!cancelled) setDoneTasks(result); })
-      .catch((error: unknown) => {
-        if (!cancelled) toast.error(error instanceof Error ? error.message : "Failed to load done tasks");
-      })
-      .finally(() => { if (!cancelled) setDoneLoading(false); });
-    return () => { cancelled = true; };
+    const loader = createBoardDoneLoader(
+      () => fetchTasks({ done: true }),
+      () => recentRef.current,
+      setDoneHistory,
+      (error) => toast.error(error instanceof Error ? error.message : "Failed to load done tasks"),
+      () => setDoneLoading(false),
+    );
+    doneLoader.current = loader;
+    return () => { loader.dispose(); };
+  }, []);
+
+  useEffect(() => {
+    void doneLoader.current?.refresh();
   }, [recentlyDone, tasks]);
 
   const columns = useMemo(
-    () => buildBoardColumns(tasks, mergeBoardDone(tasks, doneTasks, recentlyDone)),
-    [tasks, doneTasks, recentlyDone]
+    () => buildBoardColumns(tasks, mergeBoardDone(tasks, doneHistory.tasks, recentlyDone, doneHistory.acknowledged)),
+    [tasks, doneHistory, recentlyDone]
   );
   const byId = useMemo(() => {
     const map = new Map<string, TaskView>();

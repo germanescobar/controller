@@ -82,3 +82,13 @@ test("local completions replace history without duplicates and reopened tasks di
   assert.deepEqual(mergeBoardDone([], [old], new Map([[old.id, updated]])), [updated]);
   assert.deepEqual(mergeBoardDone([task("done", "running")], [old], new Map()), []);
 });
+
+test("acknowledged completions yield to updated or absent server history", () => {
+  const local = task("done", "done", { doneAt: "2026-12-01T00:00:00Z" });
+  const recent = new Map([[local.id, local]]);
+  const server = { ...local, title: "Updated elsewhere", doneAt: "2026-12-05T00:00:00Z" };
+  assert.deepEqual(mergeBoardDone([], [server], recent, recent), [server]);
+  assert.deepEqual(mergeBoardDone([], [], recent, recent), []);
+  const completedAgain = { ...server, title: "Completed again locally" };
+  assert.deepEqual(mergeBoardDone([], [server], new Map([[local.id, completedAgain]]), recent), [completedAgain]);
+});
