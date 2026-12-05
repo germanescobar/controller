@@ -105,3 +105,16 @@ export function selectedBoardTask(columns: BoardColumns, selection: BoardSelecti
   if (!selection) return null;
   return columns[selection.column][selection.index] ?? null;
 }
+
+/* Overlay only unacknowledged local mutations; fetched history stays authoritative. */
+export function mergeBoardDone(
+  active: readonly TaskView[],
+  history: readonly TaskView[],
+  recent: ReadonlyMap<string, TaskView>,
+  acknowledged: ReadonlyMap<string, TaskView> = new Map(),
+): TaskView[] {
+  const activeIds = new Set(active.map((task) => task.id));
+  const pending = [...recent.values()].filter((task) => acknowledged.get(task.id) !== task);
+  return [...new Map([...history, ...pending].map((task) => [task.id, task])).values()]
+    .filter((task) => !activeIds.has(task.id));
+}

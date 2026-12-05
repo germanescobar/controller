@@ -1,6 +1,5 @@
 import { ServerIndicator } from "./server-indicator";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -8,12 +7,14 @@ import { PullRequestBadge } from "@/components/PullRequestBadge";
 import { SessionProviderIcon } from "@/components/provider-icon";
 import { TaskIndicator } from "@/components/task-queue";
 import { fetchTasks, type TaskView } from "../api.ts";
+import { createBoardDoneLoader, type BoardDoneHistory } from "../lib/board-done-loader.ts";
 import { useTasks } from "../lib/useTasks.tsx";
 import {
   BOARD_COLUMNS,
   boardDropAction,
   boardKeyDirection,
   buildBoardColumns,
+  mergeBoardDone,
   formatRelativeTime,
   moveBoardSelection,
   selectedBoardTask,
@@ -26,7 +27,7 @@ import { TASK_STATUS_LABELS, type TaskStatus } from "../../../shared/tasks.ts";
  * The global task board (design §6): Needs attention · Running · In Review
  * · Done across every project. Cards can be dragged onto Done, or out of
  * Done to reopen; the other columns are derived and do not accept drops.
- * Done is history, so it starts collapsed and pages in.
+ * Done shows recent completions and pages in older history.
  *
  * Keyboard (while the board has focus): arrows or h/j/k/l move between
  * cards, Enter opens the selected task, and d marks it Done.
@@ -44,11 +45,14 @@ interface TaskBoardProps {
 
 export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest }: TaskBoardProps) {
   const { tasks, recentlyDone } = useTasks();
-  const [doneOpen, setDoneOpen] = useState(false);
-  const [doneTasks, setDoneTasks] = useState<TaskView[]>([]);
-  const [doneVisible, setDoneVisible] = useState(DONE_PAGE_SIZE);
+  const [doneHistory, setDoneHistory] = useState<BoardDoneHistory>(() => ({ tasks: [], acknowledged: new Map() }));
+  const recentRef = useRef(recentlyDone);
+  recentRef.current = recentlyDone;
+  const doneLoader = useRef<ReturnType<typeof createBoardDoneLoader> | null>(null);
+  const [doneVisible, setDoneVisible] = useState(5);
   const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
   const [selection, setSelection] = useState<BoardSelection | null>(null);
+  const [doneLoading, setDoneLoading] = useState(true);
   const boardRef = useRef<HTMLDivElement>(null);
 
   // Focus the board on open so navigation keys work right away.
@@ -56,21 +60,25 @@ export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest 
     boardRef.current?.focus();
   }, []);
 
-  const loadDone = useCallback(() => {
-    fetchTasks({ done: true })
-      .then(setDoneTasks)
-      .catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Failed to load done tasks"));
+  useEffect(() => {
+    const loader = createBoardDoneLoader(
+      () => fetchTasks({ done: true }),
+      () => recentRef.current,
+      setDoneHistory,
+      (error) => toast.error(error instanceof Error ? error.message : "Failed to load done tasks"),
+      () => setDoneLoading(false),
+    );
+    doneLoader.current = loader;
+    return () => { loader.dispose(); };
   }, []);
 
-  // Reload Done when it is opened and whenever this client completes or
-  // reopens a task.
   useEffect(() => {
-    if (doneOpen) loadDone();
-  }, [doneOpen, recentlyDone, tasks.length, loadDone]);
+    void doneLoader.current?.refresh();
+  }, [recentlyDone, tasks]);
 
   const columns = useMemo(
-    () => buildBoardColumns(tasks, doneTasks.filter((done) => !tasks.some((task) => task.id === done.id))),
-    [tasks, doneTasks]
+    () => buildBoardColumns(tasks, mergeBoardDone(tasks, doneHistory.tasks, recentlyDone, doneHistory.acknowledged)),
+    [tasks, doneHistory, recentlyDone]
   );
   const byId = useMemo(() => {
     const map = new Map<string, TaskView>();
@@ -80,8 +88,8 @@ export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest 
 
   // Navigation only covers cards that are on screen.
   const visibleColumns = useMemo<BoardColumns>(
-    () => ({ ...columns, done: doneOpen ? columns.done.slice(0, doneVisible) : [] }),
-    [columns, doneOpen, doneVisible]
+    () => ({ ...columns, done: columns.done.slice(0, doneVisible) }),
+    [columns, doneVisible]
   );
   const selectedTask = selectedBoardTask(visibleColumns, selection);
 
@@ -157,21 +165,13 @@ export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest 
               )}
             >
               <header className="flex items-center justify-between px-3 py-2">
-                {isDone ? (
-                  <button type="button" onClick={() => setDoneOpen((value) => !value)} className="flex items-center gap-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {doneOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    {TASK_STATUS_LABELS.done}
-                    {doneOpen ? <span className="text-muted-foreground/70">{columns.done.length}</span> : null}
-                  </button>
-                ) : (
-                  <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {TASK_STATUS_LABELS[column]} <span className="text-muted-foreground/70">{cards.length}</span>
-                  </span>
-                )}
+                <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  {TASK_STATUS_LABELS[column]} <span className="text-muted-foreground/70">{cards.length}</span>
+                </span>
               </header>
               <div className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-                {isDone && !doneOpen ? (
-                  <p className="px-1 text-xs text-muted-foreground">Drop a card here to mark it done.</p>
+                {isDone && cards.length === 0 ? (
+                  <p className="px-1 text-xs text-muted-foreground">{doneLoading ? "Loading…" : "Drop a card here to mark it done."}</p>
                 ) : (
                   cards.map((task) => (
                     <TaskCard
@@ -184,7 +184,7 @@ export function TaskBoard({ onOpenTask, onMarkDone, onReopen, onOpenPullRequest 
                     />
                   ))
                 )}
-                {isDone && doneOpen && columns.done.length > doneVisible ? (
+                {isDone && columns.done.length > doneVisible ? (
                   <Button size="sm" variant="ghost" onClick={() => setDoneVisible((count) => count + DONE_PAGE_SIZE)}>
                     Show more
                   </Button>
