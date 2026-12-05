@@ -6,7 +6,7 @@ import { getSessionRuntime } from "./session-runtime.js";
 import { readSessionFlags, type PersistedSessionFlags } from "./session-attention.js";
 import { projectStoreDir } from "./paths.js";
 import { getQueuePause, isQueuedMessageReady, listQueue } from "./session-queue.js";
-import { readSessionGoal } from "./goal-state.js";
+import { listMonitors } from "./monitors.js";
 import { refreshWorktreePullRequests } from "./worktree-pull-requests.js";
 import { emitWorktreeUpdated } from "./events.js";
 import {
@@ -156,16 +156,14 @@ async function gatherSignals(
   flags: PersistedSessionFlags
 ): Promise<SessionActivitySignals> {
   const runtime = getSessionRuntime(header.id);
-  const [queue, pause, goal] = await Promise.all([
+  const [queue, pause] = await Promise.all([
     listQueue(header.id),
     getQueuePause(header.id),
-    readSessionGoal(header.id),
   ]);
   const now = Date.now();
   // A paused queue does not advance on its own, so its entries are not
   // pending work; a user-input pause is already reported as awaiting input.
   const queued = !pause && queue.some((message) => isQueuedMessageReady(message, now));
-  const delayedWake = !pause && queue.some((message) => !isQueuedMessageReady(message, now));
   return {
     sessionId: header.id,
     lastActiveAt: header.lastActiveAt,
@@ -176,7 +174,7 @@ async function gatherSignals(
     errored: !runtime.active && flags.errored.has(header.id),
     active: runtime.active,
     queued,
-    followUpPending: delayedWake || goal !== null,
+    followUpPending: listMonitors(header.id).some((monitor) => monitor.status === "running"),
   };
 }
 

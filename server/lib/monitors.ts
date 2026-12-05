@@ -156,11 +156,11 @@ export function startMonitor(params: {
       `Session ${params.sessionId} already has ${existing} monitors (max ${limits.maxPerSession})`
     );
   }
-  const persistent = params.persistent;
+  const persistent = false;
   const timeoutMs = persistent
     ? null
     : Math.min(
-        Math.max(params.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1_000),
+        Math.max(Number.isFinite(params.timeoutMs) ? params.timeoutMs! : DEFAULT_TIMEOUT_MS, 1_000),
         MAX_TIMEOUT_MS
       );
   const deadlineAt = timeoutMs == null ? null : Date.now() + timeoutMs;
