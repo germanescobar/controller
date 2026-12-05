@@ -105,3 +105,10 @@ export function selectedBoardTask(columns: BoardColumns, selection: BoardSelecti
   if (!selection) return null;
   return columns[selection.column][selection.index] ?? null;
 }
+
+/* Merge local completions over fetched history and remove reopened tasks. */
+export function mergeBoardDone(active: readonly TaskView[], history: readonly TaskView[], recent: ReadonlyMap<string, TaskView>): TaskView[] {
+  const activeIds = new Set(active.map((task) => task.id));
+  return [...new Map([...history, ...recent.values()].map((task) => [task.id, task])).values()]
+    .filter((task) => !activeIds.has(task.id));
+}
