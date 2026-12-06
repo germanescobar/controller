@@ -191,3 +191,70 @@ test("shared app-server scopes command environments to new and resumed threads",
     manager.shutdown();
   }
 });
+
+test("turn-scoped processes release writers before another Controller resumes", async () => {
+  const { CodexTurnManager } = await import("../codex-app-server.js");
+  let owner: FakeChild | undefined;
+  const children: FakeChild[] = [];
+  const poolOptions = {
+    spawnAppServer: async () => {
+      const child = new FakeChild((request, child) => {
+        if (request.id === undefined) return;
+        if (request.method === "thread/start" || request.method === "thread/resume") {
+          if (owner && !owner.killed && owner !== child) {
+            child.fail(request.id, "thread thread-1 already has an active writer");
+          } else {
+            owner = child;
+            child.reply(request.id, { thread: { id: "thread-1" } });
+          }
+        } else healthy(request, child);
+      });
+      children.push(child);
+      return child;
+    },
+  };
+  const first = new CodexTurnManager(poolOptions);
+  const second = new CodexTurnManager(poolOptions);
+  const options = { message: "hello", cwd: "/tmp", env: {} };
+  try {
+    const initial = await first.startPlanTurn(options, () => {});
+    children[0].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: initial.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await initial.done;
+    assert.equal(children[0].killed, true);
+    const events: AgentStreamEvent[] = [];
+    const resumed = await second.startPlanTurn({ ...options, resumeSessionId: initial.sessionId }, e => events.push(e));
+    children[1].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: resumed.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await resumed.done;
+    assert.equal(resumed.sessionId, initial.sessionId);
+    assert.equal(events.filter(e => e.type === "run.completed").length, 1);
+    assert.equal(children[1].requests.filter(r => r.method === "turn/start").length, 1);
+    assert.equal(children[1].killed, true);
+  } finally {
+    first.shutdown(); second.shutdown();
+  }
+});
+
+test("writer conflicts retry resume without starting or echoing the turn twice", async () => {
+  let resumes = 0;
+  const { manager, children } = managerWith([(request, child) => {
+    if (request.method === "thread/resume" && request.id !== undefined) {
+      if (++resumes === 1) child.fail(request.id, "thread thread-1 already has an active writer");
+      else child.reply(request.id, { thread: { id: "thread-1" } });
+    } else healthy(request, child);
+  }]);
+  const events: AgentStreamEvent[] = [];
+  try {
+    const turn = await manager.startPlanTurn({ message: "wake", cwd: "/tmp", env: {}, resumeSessionId: "thread-1" }, e => events.push(e));
+    assert.equal(resumes, 2);
+    assert.equal(events.filter(e => e.type === "run.started").length, 1);
+    assert.equal(children[0].requests.filter(r => r.method === "turn/start").length, 1);
+    children[0].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: turn.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await turn.done;
+  } finally { manager.shutdown(); }
+});

@@ -480,7 +480,7 @@ export class CodexAppServerManager {
     const approval = codexAppServerApprovalConfig(
       options.autoApprove ?? DEFAULT_AUTO_APPROVE
     );
-    const response = await this.call("thread/resume", {
+    const response = await this.resumeThread({
       threadId: options.resumeSessionId,
       model: options.model ?? null,
       serviceTier,
@@ -512,6 +512,23 @@ export class CodexAppServerManager {
     };
     this.sessions.set(runtime.sessionId, runtime);
     return runtime;
+  }
+
+  /* A previous app-server can still be exiting after its Controller lease
+   * is released. Only retry the explicit pre-start ownership rejection;
+   * timeouts and turn/start failures have ambiguous delivery and must surface. */
+  private async resumeThread(params: Record<string, unknown>): Promise<unknown> {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        return await this.call("thread/resume", params);
+      } catch (error) {
+        if (!(error instanceof Error) ||
+            !/^thread .+ already has an active writer$/.test(error.message) ||
+            Date.now() >= deadline) throw error;
+        await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      }
+    }
   }
 
   private emitStarted(runtime: SessionRuntime, model: string) {
@@ -857,4 +874,79 @@ async function spawnCodexAppServer(env: Record<string, string>): Promise<AppServ
   );
 }
 
-export const codexAppServerManager = new CodexAppServerManager();
+/* A loaded Codex thread retains its writer until its app-server exits, even
+ * after turn/completed and thread/unsubscribe. Scope processes to turns so
+ * another Controller process can acquire the thread after our run lease ends.
+ * Keep the active manager addressable for interrupts, steering and approvals. */
+export class CodexTurnManager {
+  private readonly active = new Map<string, CodexAppServerManager>();
+
+  constructor(private readonly options: CodexAppServerManagerOptions = {}) {}
+
+  async startPlanTurn(
+    options: StartPlanTurnOptions,
+    listener: (event: AgentStreamEvent) => void
+  ): Promise<{ sessionId: string; done: Promise<void> }> {
+    const manager = new CodexAppServerManager(this.options);
+    let sessionId = options.resumeSessionId;
+    if (sessionId && this.active.has(sessionId)) {
+      throw new Error("A Codex turn is already in progress for this session");
+    }
+    if (sessionId) this.active.set(sessionId, manager);
+    const cleanup = () => {
+      manager.shutdown();
+      if (sessionId && this.active.get(sessionId) === manager) this.active.delete(sessionId);
+    };
+    try {
+      const turn = await manager.startPlanTurn(options, (event) => {
+        if (event.type === "run.started") {
+          sessionId = event.sessionId;
+          this.active.set(sessionId, manager);
+        }
+        listener(event);
+      });
+      return { sessionId: turn.sessionId, done: turn.done.finally(cleanup) };
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+
+  async listModels(env: Record<string, string>): Promise<CodexModelListItem[]> {
+    const manager = new CodexAppServerManager(this.options);
+    try {
+      return await manager.listModels(env);
+    } finally {
+      manager.shutdown();
+    }
+  }
+
+  stopSession(sessionId: string): Promise<void> {
+    return this.requireActive(sessionId).stopSession(sessionId);
+  }
+
+  steerSession(sessionId: string, message: string): Promise<"steered" | "turn-ended"> {
+    return this.active.get(sessionId)?.steerSession(sessionId, message) ?? Promise.resolve("turn-ended");
+  }
+
+  submitUserInput(sessionId: string, answers: Record<string, string | string[]>): Promise<void> {
+    return this.requireActive(sessionId).submitUserInput(sessionId, answers);
+  }
+
+  submitApproval(sessionId: string, requestId: string, decision: ClaudeApprovalDecision): Promise<void> {
+    return this.requireActive(sessionId).submitApproval(sessionId, requestId, decision);
+  }
+
+  shutdown(): void {
+    for (const manager of this.active.values()) manager.shutdown();
+    this.active.clear();
+  }
+
+  private requireActive(sessionId: string): CodexAppServerManager {
+    const manager = this.active.get(sessionId);
+    if (!manager) throw new Error("No active Codex turn for this session");
+    return manager;
+  }
+}
+
+export const codexAppServerManager = new CodexTurnManager();
