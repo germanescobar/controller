@@ -186,7 +186,9 @@ export async function resolveQueuedMessage<T>(
 
 /** Whether a queued message can start at the current wall-clock time. */
 export function isQueuedMessageReady(message: QueuedMessage, now = Date.now()): boolean {
-  return !message.runAt || !(Date.parse(message.runAt) > now);
+  if (message.origin === "goal") return false;
+  if (message.origin === "wake" && !message.runAt) return false;
+  return !message.runAt || Date.parse(message.runAt) <= now;
 }
 
 /** Remove and return the first ready queued message, or null if none is ready.
@@ -200,7 +202,16 @@ export async function dequeueFirst(
   return withLock(sessionId, async () => {
     if (await readQueuePause(sessionId)) return null;
     const queue = await readQueue(sessionId);
-    const index = queue.findIndex((message) => isQueuedMessageReady(message));
+    const now = Date.now();
+    // Human messages and deliberate cross-session sends take precedence over
+    // automation already waiting in the queue. Keep FIFO within each group.
+    const messagingIndex = queue.findIndex((message) =>
+      (message.origin == null || message.origin === "user" || message.origin === "send") &&
+      isQueuedMessageReady(message, now)
+    );
+    const index = messagingIndex !== -1
+      ? messagingIndex
+      : queue.findIndex((message) => isQueuedMessageReady(message, now));
     if (index === -1) return null;
     const [first] = queue.splice(index, 1);
     await writeQueue(sessionId, queue);

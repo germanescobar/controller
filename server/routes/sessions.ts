@@ -3691,6 +3691,10 @@ sessionsRouter.post(
       }
       runAt = resolved;
     }
+    if (!runAt || Date.parse(runAt) <= Date.now()) {
+      res.status(400).json({ error: "Wake requires a future --delay or --run-at" });
+      return;
+    }
     const message: QueuedMessage = await enqueueMessage(req.params.sessionId, {
       text,
       visibleText: text,
@@ -3762,7 +3766,11 @@ wakeBySessionIdRouter.post("/:sessionId/wake", async (req, res) => {
     }
     runAt = resolved;
   }
-  const message: QueuedMessage = await enqueueMessage(req.params.sessionId, {
+  if (!runAt || Date.parse(runAt) <= Date.now()) {
+      res.status(400).json({ error: "Wake requires a future --delay or --run-at" });
+      return;
+    }
+    const message: QueuedMessage = await enqueueMessage(req.params.sessionId, {
     text,
     visibleText: text,
     origin: "wake",
@@ -3831,7 +3839,7 @@ async function enqueueExternalFollowUp(
     if (!current || current.session.status === "archived") {
       throw new Error(`Session ${session.id} is archived`);
     }
-    await queue.clearPause();
+    if (origin === "send") await queue.clearPause();
     return queue.enqueue({
       text,
       visibleText: text,
