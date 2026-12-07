@@ -52,3 +52,20 @@ test("tasks create can reuse a feature worktree but never the main one", async (
     }
   );
 });
+
+test("worktree self requires a task and preserves its worktree and parent link", async () => {
+  const { createTask } = await import("../tasks.js");
+  await withTaskFixture(
+    [{ id: "wt-a", name: "feature-a", isMain: false }],
+    async (fixture) => {
+      const base = { projectId: fixture.projectId, title: "Review", description: "Read-only review", worktreeId: "self" };
+      await assert.rejects(prepareTaskCreate(base), /requires a calling task session/);
+      const parent = await createTask({ projectId: fixture.projectId, worktreeId: "wt-a", title: "Parent", description: "", createdBy: { kind: "user" }, primarySessionId: "parent-session" });
+      const prepared = await prepareTaskCreate({ ...base, callerTaskId: parent.id, callerSessionId: "parent-session" });
+      assert.equal(prepared.creator.parentTaskId, parent.id);
+      assert.equal(prepared.target.kind, "existing");
+      if (prepared.target.kind === "existing") assert.equal(prepared.target.worktree.id, "wt-a");
+      await assert.rejects(prepareTaskCreate({ ...base, callerTaskId: parent.id, callerSessionId: "other-session" }), /does not belong/);
+    }
+  );
+});

@@ -76,6 +76,19 @@ export async function prepareTaskCreate(request: CreateTaskRequest): Promise<{
     throw new TaskCreateError("pass either a worktree to reuse or a name for a new one, not both", 400);
   }
   const creator = await resolveCreator(request);
+  if (request.worktreeId === "self") {
+    if (!creator.parentTaskId) {
+      throw new TaskCreateError("--worktree self requires a calling task session", 400);
+    }
+    const parent = await readTask(creator.parentTaskId);
+    if (!parent || parent.projectId !== project.id) {
+      throw new TaskCreateError("Calling task belongs to a different project", 400);
+    }
+    if (request.callerSessionId && !parent.sessionIds.includes(request.callerSessionId)) {
+      throw new TaskCreateError("Calling session does not belong to the calling task", 400);
+    }
+    return { project, target: { kind: "existing", worktree: await existingWorktree(project, parent.worktreeId) }, creator };
+  }
   if (request.worktreeId) {
     return { project, target: { kind: "existing", worktree: await existingWorktree(project, request.worktreeId) }, creator };
   }
