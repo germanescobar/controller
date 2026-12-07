@@ -317,24 +317,38 @@ async function resolveSkillActivation(
   if (!provider) {
     return { error: `Unknown agent provider for skill: ${providerId}` };
   }
-  const body = await provider.readBody(skillName, cwd);
-  if (!body) {
-    return {
-      error: `Skill "${skillName}" was not found for ${provider.name}. ` +
-        `The agent's slash-command paths are disabled; the orchestrator is the only source of truth.`,
-    };
+  const skillNames = [skillName];
+  let message = userText;
+  for (let marker = parseSkillMarker(message); marker; marker = parseSkillMarker(message)) {
+    skillNames.push(marker.skillName);
+    message = marker.rest;
   }
-  // Strip a defensive leading `/<name>` from the user text. The orchestrator
-  // is the only path, so the message we hand to the agent is the bare user
-  // text; the skill block is prepended as system-style context.
-  const invocation = extractSkillInvocation(userText);
-  const trimmedText =
-    invocation && invocation.skillName === body.metadata.name.toLowerCase()
-      ? invocation.rest
-      : userText;
+
+  const bodies = [];
+  for (const name of skillNames) {
+    const body = await provider.readBody(name, cwd);
+    if (!body) {
+      return {
+        error: `Skill "${name}" was not found for ${provider.name}. ` +
+          `The agent's slash-command paths are disabled; the orchestrator is the only source of truth.`,
+      };
+    }
+    bodies.push(body);
+  }
+
+  // Accept a redundant slash invocation from older callers.
+  const invocation = extractSkillInvocation(message);
+  if (invocation?.skillName === bodies[0].metadata.name.toLowerCase()) {
+    message = invocation.rest;
+  }
   return {
-    agentMessage: buildSkillPrefix(body.metadata.name, body.body, path.dirname(body.metadata.path)) + trimmedText,
-    historyText: buildSkillHistoryMessage(body.metadata.name, trimmedText),
+    agentMessage: bodies.map(({ metadata, body }) =>
+      buildSkillPrefix(metadata.name, body, path.dirname(metadata.path))
+    ).join("") + message,
+    historyText: bodies.reduceRight(
+      (text, { metadata }) => buildSkillHistoryMessage(metadata.name, text),
+      message,
+    ),
   };
 }
 
@@ -838,13 +852,9 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
     agentInactivityTimeoutMs?: number;
   };
   const worktreeId = body.worktreeId;
-  const message = body.message;
+  const message = body.message ?? "";
   if (typeof worktreeId !== "string" || !worktreeId) {
     res.status(400).json({ error: "worktreeId is required" });
-    return;
-  }
-  if (typeof message !== "string" || !message.trim()) {
-    res.status(400).json({ error: "message is required" });
     return;
   }
   if (body.title !== undefined && (typeof body.title !== "string" || !body.title.trim())) {
@@ -855,6 +865,11 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
   const attachmentIds = Array.isArray(body.attachmentIds)
     ? body.attachmentIds.filter((id): id is string => typeof id === "string")
     : [];
+  const skillName = typeof body.skillName === "string" ? body.skillName.trim() || undefined : undefined;
+  if (typeof message !== "string" || (!message.trim() && !skillName && attachmentIds.length === 0)) {
+    res.status(400).json({ error: "message is required" });
+    return;
+  }
 
   // Reuse the SSE handler's validation + persistence path. The shim
   // response intercepts `writeHead(200, ...)` to hold the real response
@@ -874,7 +889,7 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
         provider: body.provider,
         model: body.model,
         mode,
-        skillName: body.skillName,
+        skillName,
         attachmentIds,
         mentions: Array.isArray(body.mentions)
           ? body.mentions.filter(
@@ -1529,7 +1544,7 @@ async function startSessionStream(
     }
   }
 
-  const message = req.query.message as string;
+  const message = typeof req.query.message === "string" ? req.query.message : "";
   // `historyText` overrides the text the persistence layer records
   // as the user_message event. The branch route sets this to the
   // pure `[/branch: …] <text>` marker so the chat transcript stays
@@ -1701,7 +1716,7 @@ async function startSessionStream(
     return;
   }
 
-  if (!message) {
+  if (!message.trim() && !skillName && attachmentIds.length === 0) {
     res.status(400).json({ error: "message query param is required" });
     return;
   }
@@ -4323,7 +4338,6 @@ function parseQueuedMessageInput(body: unknown): QueuedMessageInput | null {
   if (!body || typeof body !== "object") return null;
   const raw = body as Record<string, unknown>;
   const text = typeof raw.text === "string" ? raw.text : "";
-  if (!text.trim()) return null;
   if (typeof raw.provider !== "string" || !raw.provider) return null;
   if (typeof raw.model !== "string" || !raw.model) return null;
 
@@ -4331,6 +4345,8 @@ function parseQueuedMessageInput(body: unknown): QueuedMessageInput | null {
   const attachmentIds = Array.isArray(raw.attachmentIds)
     ? raw.attachmentIds.filter((id): id is string => typeof id === "string")
     : [];
+  const skillName = typeof raw.skillName === "string" ? raw.skillName.trim() || undefined : undefined;
+  if (!text.trim() && !skillName && attachmentIds.length === 0) return null;
   const reasoningEffort =
     typeof raw.reasoningEffort === "string"
       ? (raw.reasoningEffort as QueuedMessageInput["reasoningEffort"])
@@ -4387,7 +4403,7 @@ function parseQueuedMessageInput(body: unknown): QueuedMessageInput | null {
     serviceTier: raw.serviceTier === "fast" ? "fast" : undefined,
     mode,
     attachmentIds,
-    skillName: typeof raw.skillName === "string" ? raw.skillName : undefined,
+    skillName,
     mentions: mentions && mentions.length > 0 ? mentions : undefined,
     selections: selections && selections.length > 0 ? selections : undefined,
     // Deferred-wakeup (issue #339): an optional ISO timestamp that
@@ -5020,7 +5036,13 @@ export { dedupeUserMessageEvents, parseSkillMarker };
  * invocations are stored, so it is stripped before the title is truncated.
  */
 export function deriveAutoTitle(historyText: string): string {
-  const source = parseSkillMarker(historyText)?.rest ?? historyText;
+  let source = historyText;
+  const skillNames: string[] = [];
+  for (let marker = parseSkillMarker(source); marker; marker = parseSkillMarker(source)) {
+    skillNames.push(marker.skillName);
+    source = marker.rest;
+  }
+  if (!source && skillNames.length > 0) source = skillNames.join(", ");
   return source.length > 60 ? `${source.slice(0, 60)}...` : source;
 }
 

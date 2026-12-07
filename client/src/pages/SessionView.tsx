@@ -4200,6 +4200,8 @@ export function SessionView({
       target.sessionId === context.sessionId
     );
   };
+  const hasComposerContext = activeSkills.length > 0 || composerAttachments.length > 0;
+  const hasComposerContent = Boolean(message.trim()) || hasComposerContext;
   const composerHasDraftRef = useRef(false);
   composerHasDraftRef.current = Boolean(
     message || composerAttachments.length || activeSkills.length ||
@@ -5974,7 +5976,8 @@ export function SessionView({
     // the add-and-submit path keeps any selected files (and the full skill
     // stack now reflected in `activeSkills`).
     setPendingSkillSubmit(null);
-    void sendComposerMessage(text);
+    if (streamingRef.current) void handleEnqueue(text);
+    else void sendComposerMessage(text);
   }, [pendingSkillSubmit]);
 
   useEffect(() => {
@@ -6034,7 +6037,16 @@ export function SessionView({
     // drift apart.
     selections?: SelectionMention[],
   ) => {
-    if (!sentMessage.trim() || streamingRef.current) return false;
+    // For continuations the skill is whatever the queued item carried
+    // (possibly none); for fresh sends it's the first skill in the stack — the
+    // remaining skills travel as `[/skill: name]` markers inside the message.
+    const runSkillName = runOverrides
+      ? runOverrides.skillName
+      : activeSkills[0]?.name;
+
+    if (streamingRef.current || (!sentMessage.trim() && !runSkillName && !attachmentIds?.length)) {
+      return false;
+    }
     if (!providerReady) {
       setProviderLoadError(
         providerLoadError ?? "Could not start because agent providers are not ready. Retry provider discovery."
@@ -6075,13 +6087,6 @@ export function SessionView({
     const runReasoningEffort =
       runOverrides?.reasoningEffort ?? selectedReasoningEffort;
     const runServiceTier = runOverrides?.serviceTier ?? selectedServiceTier;
-    // For continuations the skill is whatever the queued item carried
-    // (possibly none); for fresh sends it's the first skill in the stack — the
-    // remaining skills travel as `[/skill: name]` markers inside the message.
-    const runSkillName = runOverrides
-      ? runOverrides.skillName
-      : activeSkills[0]?.name;
-
     // Track which session this stream belongs to
     sendContextRef.current = { projectId, worktreeId, sessionId: streamSessionId };
     debugSessionIsolation("stream.started", {
@@ -6621,9 +6626,9 @@ export function SessionView({
   const sendComposerMessage = async (textOverride?: string): Promise<void> => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
     const baseText = textOverride ?? message;
-    if (!baseText.trim() && composerAttachments.length === 0) return;
+    if (!baseText.trim() && !hasComposerContext) return;
     if (!validateComposerAttachments()) return;
-    const rawText = baseText.trim() || "Please use the attached files as context.";
+    const rawText = baseText.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
     const skillNames = activeSkills.map((s) => s.name);
     // `agentMessage` carries the trailing skills as markers (the first rides
     // through `skillName`); `visibleMessage` mirrors the full marker chain for
@@ -6682,14 +6687,14 @@ export function SessionView({
   // Enqueue the current composer contents to run after the active turn
   // completes (the default action for Enter while streaming). Requires a
   // known session to attach to.
-  const handleEnqueue = async () => {
+  const handleEnqueue = async (text = message) => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
-    if (!message.trim() && composerAttachments.length === 0) return;
+    if ((!text.trim() && !hasComposerContext) || !providerReady) return;
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     if (!validateComposerAttachments()) return;
     setAttachmentError(null);
-    const rawText = message.trim() || "Please use the attached files as context.";
+    const rawText = text.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
     const skillNames = activeSkills.map((s) => s.name);
     const agentMessage = buildSkillAgentText(skillNames, rawText);
     const visibleMessage = buildSkillHistoryText(skillNames, rawText);
@@ -6857,6 +6862,9 @@ export function SessionView({
   // text, or the first user-typed queued message when the composer is empty
   // ("promote queued to steer"). Codex steers natively; Claude/Anita stop the
   // run and resume with the steer text via the stream's `done` handler.
+  const steerableQueuedMessage = queue.find((item) =>
+    isUserQueuedMessage(item) && Boolean(parseSkillMarkers(item.text).text.trim())
+  );
   const handleSteer = async () => {
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
@@ -6865,10 +6873,9 @@ export function SessionView({
     let steerText = message.trim();
     let promotedId: string | null = null;
     if (!steerText) {
-      const first = queue.find(isUserQueuedMessage);
-      if (!first) return;
-      steerText = first.text;
-      promotedId = first.id;
+      if (hasComposerContext || !steerableQueuedMessage) return;
+      steerText = steerableQueuedMessage.text;
+      promotedId = steerableQueuedMessage.id;
     }
 
     if (promotedId && !providerUsesNativeSteering) {
@@ -7624,9 +7631,8 @@ export function SessionView({
         size="icon"
         title={
           streaming &&
-          !message.trim() &&
-          composerAttachments.length === 0 &&
-          queue.length > 0
+          !hasComposerContent &&
+          steerableQueuedMessage
             ? "Send queued message (interrupt)"
             : streaming
               ? "Queue for next run"
@@ -7636,9 +7642,7 @@ export function SessionView({
           activeWorktree?.presence === "removed" ||
           activeWorktree?.presence === "missing" ||
           steerInProgress ||
-          (!message.trim() &&
-            composerAttachments.length === 0 &&
-            !(streaming && queue.length > 0)) ||
+          (!hasComposerContent && !(streaming && steerableQueuedMessage)) ||
           !providerReady ||
           (streaming && !(activeStreamSessionId ?? sessionId))
         }
@@ -8538,9 +8542,8 @@ export function SessionView({
                   if (steerInProgress) return;
                   if (
                     streaming &&
-                    !message.trim() &&
-                    composerAttachments.length === 0 &&
-                    queue.some(isUserQueuedMessage)
+                    !hasComposerContent &&
+                    steerableQueuedMessage
                   ) {
                     // Secondary tap on Send while streaming with an empty
                     // composer: promote the first user-typed queued message into an

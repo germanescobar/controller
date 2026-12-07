@@ -1537,6 +1537,46 @@ test("brand-new Codex session with image and file attachments uses app-server ap
   }
 });
 
+test("Codex receives selected skill instructions and image input with no typed text", async () => {
+  const imageId = "composer-image";
+  await withSessionStartEnv(
+    async ({ binDir, homeDir, projectPath }) => {
+      await installFakeCodex(binDir, {
+        argvFile: path.join(homeDir, "codex-argv.txt"),
+        sessionId: "sess-context-only",
+        turnStartParamsFile: path.join(homeDir, "turn-start-params.json"),
+      });
+      await saveImageAttachment(projectPath, imageId);
+      for (const name of ["first-check", "second-check"]) {
+        const skillDir = path.join(projectPath, ".codex", "skills", name);
+        await fs.mkdir(skillDir, { recursive: true });
+        await fs.writeFile(
+          path.join(skillDir, "SKILL.md"),
+          `---\nname: ${name}\ndescription: Test skill\n---\nInstructions for ${name}.\n`,
+        );
+      }
+    },
+    async ({ baseUrl, worktreeId, homeDir }) => {
+      const query = new URLSearchParams({ worktreeId, provider: "codex", message: "  " });
+      const rejected = await fetch(`${baseUrl}/sessions/stream?${query}`);
+      assert.equal(rejected.status, 400);
+      await rejected.json();
+
+      query.set("skillName", "first-check");
+      query.set("attachmentIds", imageId);
+      query.set("message", "[/skill: second-check]");
+      const result = await fetch(`${baseUrl}/sessions/stream?${query}`);
+      assert.equal(result.status, 200);
+      await result.text();
+
+      const params = JSON.parse(await fs.readFile(path.join(homeDir, "turn-start-params.json"), "utf8"));
+      assert.match(params.input[0].text, /Instructions for first-check\./);
+      assert.match(params.input[0].text, /Instructions for second-check\./);
+      assert.equal(params.input[1].type, "localImage");
+    },
+  );
+});
+
 test("queued Codex pre-start conflicts retain the original wake and transcript until retry succeeds", async () => {
   const sessionId = "codex-queued-conflict";
   await withSessionStartEnv(async ({ binDir, homeDir }) => {
