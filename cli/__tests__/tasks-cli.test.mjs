@@ -262,3 +262,16 @@ test("sessions start --task fills the project and worktree from the task", async
   assert.equal(post.body.worktreeId, "wt-1");
   assert.match(result.stdout, /Started session s2/);
 });
+
+test("tasks comment self resolves its task and posts session attribution", async () => {
+  const cli = await loadCli();
+  const result = await run(async (url, init) => {
+    if (url.endsWith("/by-session/s1")) return json(200, TASK);
+    assert.ok(url.endsWith("/task-1/comments"));
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), { body: "Verified tests", sessionId: "s1", cwd: process.cwd() });
+    return json(201, { id: "comment-1" });
+  }, () => cli.runTasks(["comment", "self", "Verified tests"], "http://controller.test"), { CONTROLLER_SESSION_ID: "s1" });
+  assert.equal(result.exitCode, null, result.stderr);
+  assert.match(result.stdout, /comment-1/);
+});

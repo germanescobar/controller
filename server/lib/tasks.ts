@@ -180,6 +180,8 @@ export async function importTaskSeenAt(taskId: string, seenAt: string): Promise<
 export async function deleteTask(taskId: string): Promise<void> {
   await withLock(taskFile(taskId), async () => {
     const task = await readTask(taskId);
+    await fs.rm(taskFile(taskId) + ".comments", { force: true });
+    await fs.rm(taskFile(taskId) + ".comments.bak", { force: true });
     await fs.rm(taskFile(taskId), { force: true });
     await fs.rm(`${taskFile(taskId)}.bak`, { force: true });
     cache = null;

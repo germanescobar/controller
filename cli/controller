@@ -252,6 +252,7 @@ const USAGE = `Usage:
   controller tasks create [--project <project>] --title <title> --description <text|@file> \\
       [--agent|--provider codex|claude|anita] [--model <model>] \\
       [--name <worktree-name> | --worktree <worktreeId>] [--json]
+  controller tasks comment <taskId|self> <message>
   controller tasks show <taskId|self> [--json]
   controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
   controller tasks done <taskId>
@@ -1107,7 +1108,9 @@ export async function runTasks(argv, serverUrl) {
   if (parsed.action === "show") {
     const task = await fetchTask(serverUrl, taskId);
     if (parsed.json) {
-      process.stdout.write(`${JSON.stringify(task)}\n`);
+      const thread = await getJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`);
+      if (thread.response.status >= 400) fail(serverError(thread.result, "Failed to read comments"));
+      process.stdout.write(`${JSON.stringify({ ...task, comments: thread.result })}\n`);
       return;
     }
     process.stdout.write(`${formatTaskDetails(task)}\n`);
