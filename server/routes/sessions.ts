@@ -61,7 +61,7 @@ import {
   type ClaudePermissionSuggestion,
 } from "../lib/agents.js";
 import { getAgentSetting } from "../lib/agent-settings.js";
-import { codexAppServerManager } from "../lib/codex-app-server.js";
+import { codexAppServerManager, CodexWriterConflictError } from "../lib/codex-app-server.js";
 import { canonicalProviderId, DEFAULT_PROVIDER_ID } from "../lib/provider-id.js";
 import {
   buildSkillHistoryMessage,
@@ -102,7 +102,8 @@ import {
   listQueue,
   removeFromQueue,
   dequeueFirst,
-  isQueuedMessageReady,
+  firstReadyQueuedMessage,
+  deferQueuedMessage,
   resolveQueuedMessage,
   clearQueue,
   withSessionQueueTransaction,
@@ -2562,6 +2563,8 @@ async function startSessionStream(
  * discarding req/res shims. Each headless run advances the queue again on
  * completion, so the whole queue drains one-at-a-time without a client.
  */
+const queuedCodexTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage }>();
+
 async function advanceSessionQueue(
   projectId: string,
   worktreeId: string,
@@ -2569,7 +2572,7 @@ async function advanceSessionQueue(
 ): Promise<void> {
   let next: QueuedMessage | null;
   try {
-    next = await dequeueFirst(sessionId);
+    next = await dequeueFirst(sessionId, { retainCodex: true });
   } catch (error) {
     console.error(`[session] failed to dequeue queued message (session=${sessionId}):`, error);
     return;
@@ -2578,18 +2581,24 @@ async function advanceSessionQueue(
 
   const sink = makeHeadlessStreamResponse();
   let threw = false;
+  const request = makeHeadlessStreamRequest(projectId, worktreeId, sessionId, next);
+  if (next.provider === "codex") queuedCodexTurns.set(request, { sessionId, message: next });
   try {
-    await startSessionStream(
-      makeHeadlessStreamRequest(projectId, worktreeId, sessionId, next),
-      sink.res
-    );
+    await startSessionStream(request, sink.res);
   } catch (error) {
+    if (error instanceof CodexWriterConflictError && next.provider === "codex") {
+      await deferQueuedMessage(sessionId, next.id, new Date(Date.now() + 5_000).toISOString());
+      return;
+    }
     threw = true;
     console.error(
       `[session] headless queue run errored (session=${sessionId}):`,
       error instanceof Error ? error.message : error
     );
   }
+
+  // Permanent failures consume the retained item just as other providers do.
+  if (next.provider === "codex") await removeFromQueue(sessionId, next.id);
 
   // If the replay actually started a run, that run's own completion handler
   // advances the queue again — nothing more to do here.
@@ -2664,7 +2673,7 @@ async function releaseRunLeaseAndDrain(
 
   try {
     if (await getQueuePause(sessionId)) return;
-    if (!(await listQueue(sessionId)).some((message) => isQueuedMessageReady(message))) return;
+    if (!firstReadyQueuedMessage(await listQueue(sessionId))) return;
     const located = await locateSessionById(sessionId);
     if (!located) return;
     void scheduleSessionQueueAdvance(located.projectId, located.worktreeId, sessionId);
@@ -2931,6 +2940,11 @@ async function streamCodexPlanSession(
     startOptions: { providerThreadId?: string } = {}
   ) {
     streamSessionId = sessionId;
+    const queued = queuedCodexTurns.get(req);
+    if (queued) {
+      await removeFromQueue(queued.sessionId, queued.message.id);
+      queuedCodexTurns.delete(req);
+    }
     if (controllerSessionId) await clearQueuePause(sessionId);
     markSessionActive(sessionId, {
       provider: providerId,
@@ -3128,6 +3142,10 @@ async function streamCodexPlanSession(
     await finishStream(0);
   } catch (error) {
     await eventProcessing;
+    if (error instanceof CodexWriterConflictError && queuedCodexTurns.has(req) && !userMessageWritten) {
+      res.end();
+      throw error;
+    }
     if (!finished) {
       const text = error instanceof Error ? error.message : String(error);
       sseSend({ type: "error", text });

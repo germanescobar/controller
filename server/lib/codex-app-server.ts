@@ -12,6 +12,7 @@ import {
   type AgentUserInputQuestion,
   type ClaudeApprovalDecision,
 } from "./agents.js";
+import { approvalFingerprint, codexApprovalGrants, type CodexApprovalGrants } from "./codex-approval-grants.js";
 import { childProcessEnv } from "./shell-env.js";
 import {
   DEFAULT_AUTO_APPROVE,
@@ -96,6 +97,8 @@ const DEFAULT_CALL_TIMEOUTS: CallTimeouts = {
 export interface CodexAppServerManagerOptions {
   spawnAppServer?: SpawnAppServer;
   timeouts?: CallTimeouts;
+  writerRetryMs?: number;
+  approvalGrants?: CodexApprovalGrants;
 }
 
 interface PendingUserInputRequest {
@@ -112,6 +115,8 @@ interface PendingUserInputRequest {
 interface PendingApproval {
   jsonRpcId: JsonRpcId;
   kind: "command" | "fileChange";
+  fingerprint?: string;
+  submitting?: boolean;
 }
 
 interface SessionRuntime {
@@ -121,6 +126,8 @@ interface SessionRuntime {
   mode: "default" | "plan";
   startedEmitted: boolean;
   turnInProgress: boolean;
+  approvalGrants: Set<string>;
+  env: Record<string, string>;
   currentTurnId?: string;
   listeners: Set<(event: AgentStreamEvent) => void>;
   pendingUserInput?: PendingUserInputRequest;
@@ -196,6 +203,8 @@ function firstParsedEvent(result: AgentStreamParseResult): AgentStreamEvent | nu
   return Array.isArray(result) ? result[0] ?? null : result;
 }
 
+export class CodexWriterConflictError extends Error {}
+
 export class CodexAppServerManager {
   private child: AppServerChild | null = null;
   private parser = new JsonRpcStreamParser();
@@ -206,10 +215,14 @@ export class CodexAppServerManager {
   private readonly codexProvider = getAgentProvider("codex");
   private readonly spawnAppServer: SpawnAppServer;
   private readonly timeouts: CallTimeouts;
+  private readonly writerRetryMs: number;
+  private readonly approvalGrants: CodexApprovalGrants;
 
   constructor(options: CodexAppServerManagerOptions = {}) {
     this.spawnAppServer = options.spawnAppServer ?? spawnCodexAppServer;
     this.timeouts = options.timeouts ?? DEFAULT_CALL_TIMEOUTS;
+    this.writerRetryMs = options.writerRetryMs ?? 30_000;
+    this.approvalGrants = options.approvalGrants ?? codexApprovalGrants;
   }
 
   /** Stop the process and clear its thread state when the manager is disposed. */
@@ -237,10 +250,13 @@ export class CodexAppServerManager {
         : await this.createSession(options);
     }
 
+    const grants = await this.approvalGrants.load(runtime.threadId);
     if (runtime.turnInProgress) {
       throw new Error("A Codex turn is already in progress for this session");
     }
 
+    runtime.approvalGrants = grants;
+    runtime.env = options.env;
     runtime.cwd = options.cwd;
     runtime.mode = options.mode ?? "plan";
     // `run.started` is a turn-level event in our UI/persistence layer, so we
@@ -370,10 +386,20 @@ export class CodexAppServerManager {
     if (!runtime || !pending) {
       throw new Error("No pending approval matches this request.");
     }
-    runtime.pendingApprovals.delete(requestId);
-    this.sendResponse(pending.jsonRpcId, {
-      decision: mapApprovalDecision(decision),
-    });
+    if (pending.submitting) throw new Error("This approval is already being submitted.");
+    pending.submitting = true;
+    try {
+      if (decision === "always_allow" && pending.fingerprint) {
+        await this.approvalGrants.remember(runtime.threadId, pending.fingerprint);
+        runtime.approvalGrants.add(pending.fingerprint);
+      }
+      this.sendResponse(pending.jsonRpcId, {
+        decision: mapApprovalDecision(decision),
+      });
+      runtime.pendingApprovals.delete(requestId);
+    } finally {
+      pending.submitting = false;
+    }
   }
 
   /**
@@ -388,7 +414,12 @@ export class CodexAppServerManager {
     params: Record<string, unknown>
   ) {
     const requestId = String(jsonRpcId);
-    runtime.pendingApprovals.set(requestId, { jsonRpcId, kind });
+    const fingerprint = approvalFingerprint(kind, params, runtime.cwd, runtime.env);
+    if (fingerprint && runtime.approvalGrants.has(fingerprint)) {
+      this.sendResponse(jsonRpcId, { decision: "acceptForSession" });
+      return;
+    }
+    runtime.pendingApprovals.set(requestId, { jsonRpcId, kind, fingerprint });
     const itemId = typeof params.itemId === "string" ? params.itemId : "";
     this.emit(runtime, {
       type: "tool.approval_requested",
@@ -467,6 +498,8 @@ export class CodexAppServerManager {
       mode: options.mode ?? "plan",
       startedEmitted: false,
       turnInProgress: false,
+      approvalGrants: new Set(),
+      env: options.env,
       listeners: new Set(),
       pendingApprovals: new Map(),
       parseEvent: this.codexProvider?.createParser?.() ?? (() => null),
@@ -480,7 +513,7 @@ export class CodexAppServerManager {
     const approval = codexAppServerApprovalConfig(
       options.autoApprove ?? DEFAULT_AUTO_APPROVE
     );
-    const response = await this.call("thread/resume", {
+    const response = await this.resumeThread({
       threadId: options.resumeSessionId,
       model: options.model ?? null,
       serviceTier,
@@ -506,12 +539,31 @@ export class CodexAppServerManager {
       mode: options.mode ?? "plan",
       startedEmitted: false,
       turnInProgress: false,
+      approvalGrants: new Set(),
+      env: options.env,
       listeners: new Set(),
       pendingApprovals: new Map(),
       parseEvent: this.codexProvider?.createParser?.() ?? (() => null),
     };
     this.sessions.set(runtime.sessionId, runtime);
     return runtime;
+  }
+
+  /* A previous app-server can still be exiting after its Controller lease
+   * is released. Only retry the explicit pre-start ownership rejection;
+   * timeouts and turn/start failures have ambiguous delivery and must surface. */
+  private async resumeThread(params: Record<string, unknown>): Promise<unknown> {
+    const deadline = Date.now() + this.writerRetryMs;
+    for (;;) {
+      try {
+        return await this.call("thread/resume", params);
+      } catch (error) {
+        if (!(error instanceof Error) ||
+            !/^thread .+ already has an active writer$/.test(error.message)) throw error;
+        if (Date.now() >= deadline) throw new CodexWriterConflictError(error.message, { cause: error });
+        await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      }
+    }
   }
 
   private emitStarted(runtime: SessionRuntime, model: string) {
@@ -857,4 +909,79 @@ async function spawnCodexAppServer(env: Record<string, string>): Promise<AppServ
   );
 }
 
-export const codexAppServerManager = new CodexAppServerManager();
+/* A loaded Codex thread retains its writer until its app-server exits, even
+ * after turn/completed and thread/unsubscribe. Scope processes to turns so
+ * another Controller process can acquire the thread after our run lease ends.
+ * Keep the active manager addressable for interrupts, steering and approvals. */
+export class CodexTurnManager {
+  private readonly active = new Map<string, CodexAppServerManager>();
+
+  constructor(private readonly options: CodexAppServerManagerOptions = {}) {}
+
+  async startPlanTurn(
+    options: StartPlanTurnOptions,
+    listener: (event: AgentStreamEvent) => void
+  ): Promise<{ sessionId: string; done: Promise<void> }> {
+    const manager = new CodexAppServerManager(this.options);
+    let sessionId = options.resumeSessionId;
+    if (sessionId && this.active.has(sessionId)) {
+      throw new Error("A Codex turn is already in progress for this session");
+    }
+    if (sessionId) this.active.set(sessionId, manager);
+    const cleanup = () => {
+      manager.shutdown();
+      if (sessionId && this.active.get(sessionId) === manager) this.active.delete(sessionId);
+    };
+    try {
+      const turn = await manager.startPlanTurn(options, (event) => {
+        if (event.type === "run.started") {
+          sessionId = event.sessionId;
+          this.active.set(sessionId, manager);
+        }
+        listener(event);
+      });
+      return { sessionId: turn.sessionId, done: turn.done.finally(cleanup) };
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+
+  async listModels(env: Record<string, string>): Promise<CodexModelListItem[]> {
+    const manager = new CodexAppServerManager(this.options);
+    try {
+      return await manager.listModels(env);
+    } finally {
+      manager.shutdown();
+    }
+  }
+
+  stopSession(sessionId: string): Promise<void> {
+    return this.requireActive(sessionId).stopSession(sessionId);
+  }
+
+  steerSession(sessionId: string, message: string): Promise<"steered" | "turn-ended"> {
+    return this.active.get(sessionId)?.steerSession(sessionId, message) ?? Promise.resolve("turn-ended");
+  }
+
+  submitUserInput(sessionId: string, answers: Record<string, string | string[]>): Promise<void> {
+    return this.requireActive(sessionId).submitUserInput(sessionId, answers);
+  }
+
+  submitApproval(sessionId: string, requestId: string, decision: ClaudeApprovalDecision): Promise<void> {
+    return this.requireActive(sessionId).submitApproval(sessionId, requestId, decision);
+  }
+
+  shutdown(): void {
+    for (const manager of this.active.values()) manager.shutdown();
+    this.active.clear();
+  }
+
+  private requireActive(sessionId: string): CodexAppServerManager {
+    const manager = this.active.get(sessionId);
+    if (!manager) throw new Error("No active Codex turn for this session");
+    return manager;
+  }
+}
+
+export const codexAppServerManager = new CodexTurnManager();

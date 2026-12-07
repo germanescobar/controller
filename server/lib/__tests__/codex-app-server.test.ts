@@ -12,6 +12,7 @@ import type { AgentStreamEvent } from "../agents.js";
 interface JsonRpcRequest {
   id?: number;
   method: string;
+  result?: { decision?: string };
   params?: Record<string, unknown>;
 }
 
@@ -190,4 +191,199 @@ test("shared app-server scopes command environments to new and resumed threads",
   } finally {
     manager.shutdown();
   }
+});
+
+test("turn-scoped processes release writers before another Controller resumes", async () => {
+  const { CodexTurnManager } = await import("../codex-app-server.js");
+  let owner: FakeChild | undefined;
+  const children: FakeChild[] = [];
+  const poolOptions = {
+    spawnAppServer: async () => {
+      const child = new FakeChild((request, child) => {
+        if (request.id === undefined) return;
+        if (request.method === "thread/start" || request.method === "thread/resume") {
+          if (owner && !owner.killed && owner !== child) {
+            child.fail(request.id, "thread thread-1 already has an active writer");
+          } else {
+            owner = child;
+            child.reply(request.id, { thread: { id: "thread-1" } });
+          }
+        } else healthy(request, child);
+      });
+      children.push(child);
+      return child;
+    },
+  };
+  const first = new CodexTurnManager(poolOptions);
+  const second = new CodexTurnManager(poolOptions);
+  const options = { message: "hello", cwd: "/tmp", env: {} };
+  try {
+    const initial = await first.startPlanTurn(options, () => {});
+    children[0].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: initial.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await initial.done;
+    assert.equal(children[0].killed, true);
+    const events: AgentStreamEvent[] = [];
+    const resumed = await second.startPlanTurn({ ...options, resumeSessionId: initial.sessionId }, e => events.push(e));
+    children[1].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: resumed.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await resumed.done;
+    assert.equal(resumed.sessionId, initial.sessionId);
+    assert.equal(events.filter(e => e.type === "run.completed").length, 1);
+    assert.equal(children[1].requests.filter(r => r.method === "turn/start").length, 1);
+    assert.equal(children[1].killed, true);
+  } finally {
+    first.shutdown(); second.shutdown();
+  }
+});
+
+test("writer conflicts retry resume without starting or echoing the turn twice", async () => {
+  let resumes = 0;
+  const { manager, children } = managerWith([(request, child) => {
+    if (request.method === "thread/resume" && request.id !== undefined) {
+      if (++resumes === 1) child.fail(request.id, "thread thread-1 already has an active writer");
+      else child.reply(request.id, { thread: { id: "thread-1" } });
+    } else healthy(request, child);
+  }]);
+  const events: AgentStreamEvent[] = [];
+  try {
+    const turn = await manager.startPlanTurn({ message: "wake", cwd: "/tmp", env: {}, resumeSessionId: "thread-1" }, e => events.push(e));
+    assert.equal(resumes, 2);
+    assert.equal(events.filter(e => e.type === "run.started").length, 1);
+    assert.equal(children[0].requests.filter(r => r.method === "turn/start").length, 1);
+    children[0].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: turn.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await turn.done;
+  } finally { manager.shutdown(); }
+});
+
+test("session grants survive turn cleanup and a different Controller manager without broadening scope", async () => {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  const { CodexTurnManager } = await import("../codex-app-server.js");
+  const { approvalFingerprint } = await import("../codex-approval-grants.js");
+  const home = await fs.mkdtemp(path.resolve(".approval-test-"));
+  const previousHome = process.env.CONTROLLER_HOME;
+  process.env.CONTROLLER_HOME = home;
+  const children: FakeChild[] = [];
+  const options = {
+    spawnAppServer: async () => {
+      const child = new FakeChild(healthy);
+      children.push(child);
+      return child;
+    },
+  };
+  const first = new CodexTurnManager(options);
+  const second = new CodexTurnManager(options);
+  const events: AgentStreamEvent[] = [];
+  const turnOptions = { message: "hello", cwd: "/workspace", env: { PORT: "3000" }, autoApprove: false };
+  const command = { command: "npm test", cwd: "/workspace", reason: "Run tests", environmentId: "local" };
+  const file = { grantRoot: "/workspace/src", reason: "Write files" };
+  function request(child: FakeChild, id: number, kind: "command" | "fileChange", context: Record<string, string>) {
+    child.stdout.write(JSON.stringify({ id, method: kind === "command"
+      ? "item/commandExecution/requestApproval" : "item/fileChange/requestApproval",
+    params: { threadId: "thread-1", turnId: `turn-${id}`, itemId: `item-${id}`, startedAtMs: id, ...context } }) + "\n");
+  }
+  function complete(child: FakeChild) {
+    child.stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: "thread-1", turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+  }
+  try {
+    const initial = await first.startPlanTurn(turnOptions, e => events.push(e));
+    request(children[0], 100, "command", command);
+    await first.submitApproval(initial.sessionId, "100", "always_allow");
+    request(children[0], 101, "fileChange", file);
+    await first.submitApproval(initial.sessionId, "101", "always_allow");
+    request(children[0], 102, "command", { ...command, command: "npm run once" });
+    await first.submitApproval(initial.sessionId, "102", "allow");
+    request(children[0], 103, "command", { ...command, command: "npm run denied" });
+    await first.submitApproval(initial.sessionId, "103", "deny");
+    complete(children[0]);
+    await initial.done;
+    assert.equal(children[0].killed, true);
+    events.length = 0;
+
+    const resumed = await second.startPlanTurn({ ...turnOptions, env: { ...turnOptions.env, CONTROLLER_SESSION_ID: initial.sessionId, CONTROLLER_TASK_ID: "task-created-after-first-turn", CONTROLLER_SERVER_URL: "http://localhost:3355" }, resumeSessionId: initial.sessionId }, e => events.push(e));
+    request(children[1], 200, "command", command);
+    request(children[1], 201, "fileChange", file);
+    assert.equal(events.filter(e => e.type === "tool.approval_requested").length, 0);
+    for (const id of [200, 201]) {
+      assert.equal(children[1].requests.find(r => r.id === id)?.result?.decision, "acceptForSession");
+    }
+    const changes = [
+      { ...command, command: "npm run once" },
+      { ...command, command: "npm run denied" },
+      { ...command, command: "npm publish" },
+      { ...command, cwd: "/elsewhere" },
+      { ...command, reason: "Needs extra access" },
+    ];
+    changes.forEach((context, i) => request(children[1], 300 + i, "command", context));
+    request(children[1], 400, "fileChange", { ...file, grantRoot: "/elsewhere" });
+    request(children[1], 401, "fileChange", { reason: "Write files" });
+    assert.equal(events.filter(e => e.type === "tool.approval_requested").length, 7);
+    assert.notEqual(approvalFingerprint("command", command, turnOptions.cwd, turnOptions.env),
+      approvalFingerprint("command", command, turnOptions.cwd, { PORT: "4000" }));
+    complete(children[1]);
+    await resumed.done;
+
+    events.length = 0;
+    const unrelated = await first.startPlanTurn({ ...turnOptions, resumeSessionId: "thread-2" }, e => events.push(e));
+    children[2].stdout.write(JSON.stringify({ id: 500, method: "item/commandExecution/requestApproval",
+      params: { threadId: "thread-2", itemId: "item-500", ...command } }) + "\n");
+    assert.equal(events.filter(e => e.type === "tool.approval_requested").length, 1);
+    children[2].stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: "thread-2", turn: { id: "turn-2", status: "completed" },
+    } }) + "\n");
+    await unrelated.done;
+  } finally {
+    first.shutdown(); second.shutdown();
+    if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
+    else process.env.CONTROLLER_HOME = previousHome;
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a failed durable grant write leaves the approval pending for retry", async () => {
+  const child = new FakeChild(healthy);
+  const manager = new CodexAppServerManager({
+    spawnAppServer: async () => child,
+    approvalGrants: {
+      load: async () => new Set(),
+      remember: async () => { throw new Error("grant store unavailable"); },
+    },
+  });
+  try {
+    const turn = await manager.startPlanTurn(turnOptions, () => {});
+    child.stdout.write(JSON.stringify({ id: 100, method: "item/commandExecution/requestApproval",
+      params: { threadId: turn.sessionId, itemId: "item-100", command: "npm test", cwd: "/tmp" } }) + "\n");
+    await assert.rejects(manager.submitApproval(turn.sessionId, "100", "always_allow"), /grant store unavailable/);
+    assert.equal(child.requests.some(r => r.id === 100), false);
+    await manager.submitApproval(turn.sessionId, "100", "allow");
+    assert.equal(child.requests.find(r => r.id === 100)?.result?.decision, "accept");
+    child.stdout.write(JSON.stringify({ method: "turn/completed", params: {
+      threadId: turn.sessionId, turn: { id: "turn-1", status: "completed" },
+    } }) + "\n");
+    await turn.done;
+  } finally { manager.shutdown(); }
+});
+
+test("an exhausted writer retry is distinguishable and never starts or echoes a turn", async () => {
+  const { CodexWriterConflictError } = await import("../codex-app-server.js");
+  const child = new FakeChild((request, child) => {
+    if (request.method === "thread/resume" && request.id !== undefined) {
+      child.fail(request.id, "thread thread-1 already has an active writer");
+    } else healthy(request, child);
+  });
+  const manager = new CodexAppServerManager({ spawnAppServer: async () => child, writerRetryMs: 0 });
+  const events: AgentStreamEvent[] = [];
+  try {
+    await assert.rejects(manager.startPlanTurn({ ...turnOptions, resumeSessionId: "thread-1" }, e => events.push(e)), CodexWriterConflictError);
+    assert.equal(child.requests.filter(r => r.method === "thread/resume").length, 1);
+    assert.equal(child.requests.filter(r => r.method === "turn/start").length, 0);
+    assert.deepEqual(events, []);
+  } finally { manager.shutdown(); }
 });
