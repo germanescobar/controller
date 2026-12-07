@@ -468,7 +468,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
   return [
     `This conversation belongs to the task "${role.task.title}" (id ${role.task.id}).`,
     `Read the full task description with ${cli} tasks show self.`,
-    `Keep the description current as the work evolves: ${cli} tasks update self --description <d|@file>. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
+    `Keep the description as the task brief; edit it only for intentional scope changes: ${cli} tasks update self --description <d|@file>. Post concise progress, verification, blockers, completion evidence and artifact links with ${cli} tasks comment self <message>. Read comments with ${cli} tasks show self. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
     `On startup and follow-up turns, reconcile the current request with the full task description and each acceptance criterion. Treat status questions and corrections as steering unless the user explicitly pauses or replaces the task.`,
     `Before yielding, check every acceptance criterion against implementation and verification. Continue all available in-scope work in this turn; a partial implementation, plan, commit, or passing subset of tests is not completion. Listing unfinished work in the final response does not justify stopping when that work can proceed.`,
     `Stop early only for a concrete blocker, explicit user direction, or genuinely pending external work. State exactly what remains, why it cannot proceed, and what input or event unblocks it. Do not create automatic goal or instant follow-up loops to compensate for incomplete work.`,

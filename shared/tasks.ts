@@ -230,3 +230,11 @@ export function pickNextTask<T extends QueueTask>(
 export function taskSessionUri(task: Pick<Task, "projectId" | "worktreeId">, sessionId: string): string {
   return `controller://project/${task.projectId}/worktree/${task.worktreeId}/session/${sessionId}`;
 }
+
+export const TASK_COMMENT_MAX_LENGTH = 20000;
+export interface TaskComment {
+  id: string;
+  body: string;
+  createdAt: string;
+  sessionId?: string;
+}

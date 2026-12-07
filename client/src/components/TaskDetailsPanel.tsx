@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { SessionProviderIcon } from "@/components/provider-icon";
 import { PullRequestBadge } from "@/components/PullRequestBadge";
+import { TaskComments } from "./TaskComments.tsx";
 import { fetchTask, updateTask, type TaskView } from "../api.ts";
 import { useTasks } from "../lib/useTasks.tsx";
 import { TASK_STATUS_LABELS, type SessionActivityState } from "../../../shared/tasks.ts";
@@ -133,6 +134,7 @@ export function TaskDetailsPanel({
         ) : null}
       </section>
 
+      <TaskComments key={task.id} task={task} />
       <RelatedTasks task={task} onOpenSession={onOpenSession} />
     </div>
   );

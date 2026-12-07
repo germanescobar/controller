@@ -218,3 +218,18 @@ Decisions made while building v1. They refine the agreed design without changing
 - **Live updates.** Task status depends on live session state that changes without a task write, so the client polls `GET /api/tasks?done=false` every 3 seconds while visible. Mutations apply their response immediately.
 
 Task completion belongs to the user. Agent CLI calls (identified by CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID) cannot mark tasks Done, even with explicit IDs or from additional sessions. `tasks done self` is unsupported. The UI and explicit-ID human CLI retain completion; review derivation and reopen behavior are unchanged.
+
+### Task comments
+
+The task description remains the brief; use its Edit control or
+`tasks update self --description` for intentional scope changes.
+Record progress, verification, blockers and review/artifact links with
+`controller tasks comment self "Verified ..."`. `tasks show self` reads the
+chronological thread. Users can post in the Task Details Comments section.
+Comments accept Markdown, are limited to 20,000 characters, and cannot be
+edited or deleted. Posting does not change execution status or mark Done.
+
+The API exposes GET and POST `/api/tasks/:taskId/comments`; POST accepts
+`{ body, sessionId? }`. Session attribution must reference an attached session.
+Comments live in a separate atomic registry beside the task, serialized under
+the task lock, so board/sidebar task lists do not carry comment bodies.

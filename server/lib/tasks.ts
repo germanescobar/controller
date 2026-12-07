@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readJsonRegistry, withLock, writeJsonRegistry } from "./json-registry.js";
 import { isSafeId, taskFile, tasksDir } from "./paths.js";
 import { emitTaskRemoved, emitTaskUpdated } from "./events.js";
-import type { Task, TaskCreator } from "../../shared/tasks.js";
+import { TASK_COMMENT_MAX_LENGTH, type TaskComment, type Task, type TaskCreator } from "../../shared/tasks.js";
 
 /*
  * Task storage (design §9): one JSON record per task under
@@ -180,6 +180,8 @@ export async function importTaskSeenAt(taskId: string, seenAt: string): Promise<
 export async function deleteTask(taskId: string): Promise<void> {
   await withLock(taskFile(taskId), async () => {
     const task = await readTask(taskId);
+    await fs.rm(taskFile(taskId) + ".comments", { force: true });
+    await fs.rm(taskFile(taskId) + ".comments.bak", { force: true });
     await fs.rm(taskFile(taskId), { force: true });
     await fs.rm(`${taskFile(taskId)}.bak`, { force: true });
     cache = null;
@@ -256,4 +258,31 @@ function isTaskCreator(value: unknown): value is TaskCreator {
     return typeof creator.sessionId === "string" && typeof creator.taskId === "string";
   }
   return false;
+}
+
+/* Separate registry keeps comment bodies out of task list polling. */
+export async function readTaskComments(taskId: string): Promise<TaskComment[]> {
+  if (!await readTask(taskId)) throw new TaskNotFoundError(taskId);
+  return (await readJsonRegistry<TaskComment[]>(taskFile(taskId) + ".comments", {
+    defaultValue: [],
+    backup: taskFile(taskId) + ".comments.bak",
+  })).value;
+}
+
+export async function appendTaskComment(taskId: string, body: string, sessionId?: string): Promise<TaskComment> {
+  if (!body.trim() || body.length > TASK_COMMENT_MAX_LENGTH) {
+    throw new TaskValidationError(`comment must contain 1–${TASK_COMMENT_MAX_LENGTH} characters`);
+  }
+  return withLock(taskFile(taskId), async () => {
+    const task = await readTask(taskId);
+    if (!task) throw new TaskNotFoundError(taskId);
+    if (sessionId && !task.sessionIds.includes(sessionId)) {
+      throw new TaskValidationError("Comment session must belong to the task");
+    }
+    const comments = await readTaskComments(taskId);
+    const comment: TaskComment = { id: randomUUID(), body: body.trim(), createdAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) };
+    await writeJsonRegistry(taskFile(taskId) + ".comments", [...comments, comment]);
+    emitTaskUpdated(task.projectId, task.id);
+    return comment;
+  });
 }

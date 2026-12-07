@@ -252,6 +252,7 @@ const USAGE = `Usage:
   controller tasks create [--project <project>] --title <title> --description <text|@file> \\
       [--agent|--provider codex|claude|anita] [--model <model>] \\
       [--name <worktree-name> | --worktree <worktreeId|self>] [--json]
+  controller tasks comment <taskId|self> <message>
   controller tasks show <taskId|self> [--json]
   controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
   controller tasks done <taskId>
@@ -1014,6 +1015,10 @@ export function parseTasks(argv) {
         },
       };
     }
+    case "comment": {
+      if (args.length !== 2) fail("Usage: tasks comment <task|self> <message>");
+      return { action: "comment", taskRef: args[0], message: args[1] };
+    }
     case "show": {
       assertKnownFlags(args, ["--json"], "tasks show");
       return { action: "show", taskRef: singleTaskRef(args, ["--json"], "tasks show"), json: args.includes("--json") };
@@ -1094,13 +1099,24 @@ export async function runTasks(argv, serverUrl) {
     return;
   }
   const taskId = await resolveTaskId(serverUrl, parsed.taskRef);
+  if (parsed.action === "comment") {
+    const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`, { body: parsed.message, sessionId: process.env.CONTROLLER_SESSION_ID });
+    if (response.status >= 400) fail(serverError(result, "Failed to post comment"));
+    process.stdout.write(JSON.stringify(result) + "\n");
+    return;
+  }
   if (parsed.action === "show") {
     const task = await fetchTask(serverUrl, taskId);
     if (parsed.json) {
-      process.stdout.write(`${JSON.stringify(task)}\n`);
+      const thread = await getJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`);
+      if (thread.response.status >= 400) fail(serverError(thread.result, "Failed to read comments"));
+      process.stdout.write(`${JSON.stringify({ ...task, comments: thread.result })}\n`);
       return;
     }
     process.stdout.write(`${formatTaskDetails(task)}\n`);
+    const thread = await getJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`);
+    if (thread.response.status >= 400) fail(serverError(thread.result, "Failed to read comments"));
+    process.stdout.write("Comments:\n" + JSON.stringify(thread.result, null, 2) + "\n");
     return;
   }
   if (parsed.action === "update") {

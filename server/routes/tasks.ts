@@ -1,5 +1,7 @@
 import { Router, type Response } from "express";
 import {
+  appendTaskComment,
+  readTaskComments,
   attachSession,
   findTaskBySessionId,
   importTaskSeenAt,
@@ -286,3 +288,16 @@ function queryString(value: unknown): string | undefined {
 function stringField(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
+
+tasksRouter.get("/tasks/:taskId/comments", async (req, res) => {
+  await respond(res, async () => ({ status: 200, body: await readTaskComments(req.params.taskId) }));
+});
+tasksRouter.post("/tasks/:taskId/comments", async (req, res) => {
+  await respond(res, async () => {
+    const { body, sessionId } = req.body ?? {};
+    if (typeof body !== "string" || (sessionId !== undefined && typeof sessionId !== "string")) {
+      throw new TaskValidationError("A comment body and optional sessionId are required");
+    }
+    return { status: 201, body: await appendTaskComment(req.params.taskId, body, sessionId) };
+  });
+});
