@@ -1313,7 +1313,7 @@ test("parseSessions maps start to a session-start payload, including the verbati
     "--model",
     "gpt-5",
     "--mode",
-    "plan",
+    "default",
     "--skill",
     "github-issues",
   ]);
@@ -1324,7 +1324,7 @@ test("parseSessions maps start to a session-start payload, including the verbati
     message: "Implement the project-mgmt block",
     provider: "codex",
     model: "gpt-5",
-    mode: "plan",
+    mode: "default",
     skillName: "github-issues",
   });
 });
@@ -5529,4 +5529,34 @@ test("retired goal commands have no CLI implementation", async () => {
   const cli = await loadCli();
   assert.equal(cli.parseGoal, undefined);
   assert.equal(cli.runGoal, undefined);
+});
+
+test("new explicit Plan requests fail for both provider flag aliases", () => {
+  for (const provider of ["codex", "claude"]) {
+    for (const flag of ["--provider", "--agent"]) {
+      for (const args of [
+        ["sessions", "start", "hello", "--worktree", "wt-1"],
+        ["sessions", "wake", "session-1", "hello"],
+        ["schedules", "add", "--worktree", "wt-1", "--prompt", "hello", "--at", "2026-12-08T00:00:00Z"],
+      ]) {
+        const result = spawnSync(process.execPath, [path.join(repoRoot, "cli/controller"), ...args, flag, provider, "--mode", "plan"], { encoding: "utf8" });
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /Plan mode is no longer supported/);
+      }
+    }
+  }
+});
+
+test("Plan parsing preserves default, inherited, and explicit Anita providers", async () => {
+  const cli = await loadCli();
+  for (const providerFlags of [[], ["--provider", "anita"], ["--agent", "anita"]]) {
+    const start = cli.parseSessions(["start", "hello", "--worktree", "wt-1", ...providerFlags, "--mode", "plan"]);
+    assert.equal(start.body.mode, "plan");
+    const inherited = cli.parseSessions(["start", "hello", "--worktree", "wt-1", "--parent", "parent-1", ...providerFlags, "--mode", "plan"]);
+    assert.equal(inherited.body.mode, "plan");
+    const wake = cli.parseSessions(["wake", "session-1", "hello", ...providerFlags, "--mode", "plan"]);
+    assert.equal(wake.body.mode, "plan");
+    const schedule = cli.parseSchedules(["add", "--worktree", "wt-1", "--prompt", "hello", "--at", "2027-01-01T00:00:00Z", ...providerFlags, "--mode", "plan"]);
+    assert.equal(schedule.body.mode, "plan");
+  }
 });

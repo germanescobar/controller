@@ -732,14 +732,9 @@ const claudeProvider: AgentProvider = {
   name: "Claude",
   command: "claude",
 
-  spawn({ message, cwd, env, command, attachments = [], resumeSessionId, model, reasoningEffort, mode, autoApprove = DEFAULT_AUTO_APPROVE }) {
-    const planMode = mode === "plan";
+  spawn({ message, cwd, env, command, attachments = [], resumeSessionId, model, reasoningEffort, autoApprove = DEFAULT_AUTO_APPROVE }) {
     const prompt = withAttachmentContext(message, attachments);
-    // The CLI must route `can_use_tool` requests to us — over the stream-json
-    // control channel — whenever the user should see approval prompts. That is
-    // true in plan mode (interactive approval loop) and whenever auto-approve
-    // is off (manual approval for every action).
-    const usesControlChannel = planMode || !autoApprove;
+    const usesControlChannel = !autoApprove;
 
     const args = [
       "-p",
@@ -747,11 +742,7 @@ const claudeProvider: AgentProvider = {
       "stream-json",
       "--verbose",
       "--permission-mode",
-      // Plan mode drives an interactive approval loop, so it cannot bypass
-      // permissions. Otherwise the mode follows the auto-approve setting:
-      // `bypassPermissions` runs fully autonomously, `default` makes the CLI
-      // ask before every action.
-      planMode ? "plan" : claudePermissionMode(autoApprove),
+      claudePermissionMode(autoApprove),
       // Turn off Claude Code's built-in slash commands so the orchestrator
       // is the only path. The orchestrator's skill catalog is the single
       // source of truth for `/<name>` invocations; the CLI's `/help`,

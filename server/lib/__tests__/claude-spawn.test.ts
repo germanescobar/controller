@@ -85,12 +85,11 @@ test("claude auto-approve off uses default mode + stdio approval control channel
   assert.ok(!args.includes("Hello"), `prompt must not be an argv arg, got: ${args.join(" ")}`);
 });
 
-test("claude plan mode keeps the control channel regardless of auto-approve", async () => {
-  const args = await captureClaudeArgs({ mode: "plan", autoApprove: true });
-  const modeIndex = args.indexOf("--permission-mode");
-  assert.equal(args[modeIndex + 1], "plan");
-  assert.ok(
-    args.includes("--permission-prompt-tool"),
-    `plan mode must open the control channel, got: ${args.join(" ")}`
-  );
+test("legacy Claude plan values follow auto-approval settings", async () => {
+  for (const autoApprove of [true, false]) {
+    const args = await captureClaudeArgs({ mode: "plan", autoApprove });
+    const modeIndex = args.indexOf("--permission-mode");
+    assert.equal(args[modeIndex + 1], autoApprove ? "bypassPermissions" : "default");
+    assert.equal(args.includes("--permission-prompt-tool"), !autoApprove);
+  }
 });

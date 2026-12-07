@@ -164,3 +164,26 @@ test("schedule routes return 400 for an encoded traversal id (issue #453)", asyn
     assert.equal(await fs.readFile(projectsFile, "utf-8"), before);
   });
 });
+
+test("scheduled Plan requests preserve default and explicit Anita behavior", async () => {
+  await withRoutes(async ({ baseUrl, worktreeId }) => {
+    for (const provider of [undefined, "anita", "codex", "claude"]) {
+      const response = await fetch(`${baseUrl}/schedules`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          worktreeId, provider, mode: "plan", prompt: "hello",
+          runAt: "2027-01-01T00:00:00.000Z",
+        }),
+      });
+      const body = await response.json() as { mode?: string; error?: string };
+      if (provider === "codex" || provider === "claude") {
+        assert.equal(response.status, 400);
+        assert.match(body.error ?? "", /Plan mode is no longer supported/);
+      } else {
+        assert.equal(response.status, 201, JSON.stringify(body));
+        assert.equal(body.mode, "plan");
+      }
+    }
+  });
+});

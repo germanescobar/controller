@@ -258,7 +258,7 @@ export class CodexAppServerManager {
     runtime.approvalGrants = grants;
     runtime.env = options.env;
     runtime.cwd = options.cwd;
-    runtime.mode = options.mode ?? "plan";
+    runtime.mode = "default";
     // `run.started` is a turn-level event in our UI/persistence layer, so we
     // need to re-emit it for every follow-up turn on an existing thread.
     runtime.startedEmitted = false;
@@ -458,7 +458,7 @@ export class CodexAppServerManager {
     options: StartPlanTurnOptions
   ): CollaborationModePayload {
     return {
-      mode: options.mode === "plan" ? "plan" : "default",
+      mode: "default",
       settings: {
         model: options.model ?? "",
         reasoning_effort: options.reasoningEffort ?? null,
@@ -495,7 +495,7 @@ export class CodexAppServerManager {
       sessionId: thread.id,
       threadId: thread.id,
       cwd: options.cwd,
-      mode: options.mode ?? "plan",
+      mode: "default",
       startedEmitted: false,
       turnInProgress: false,
       approvalGrants: new Set(),
@@ -536,7 +536,7 @@ export class CodexAppServerManager {
       sessionId: threadId,
       threadId,
       cwd: options.cwd,
-      mode: options.mode ?? "plan",
+      mode: "default",
       startedEmitted: false,
       turnInProgress: false,
       approvalGrants: new Set(),

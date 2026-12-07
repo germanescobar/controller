@@ -257,3 +257,19 @@ test("retired goal API endpoints return 404", async () => {
     }
   });
 });
+
+test("HTTP entry points reject explicit Plan requests before enqueue or launch", async () => {
+  await withRoutes(async ({ baseUrl, projectId, sessionId }) => {
+    for (const provider of ["codex", "claude"]) {
+      for (const endpoint of ["start", `${sessionId}/queue`, `${sessionId}/wake`]) {
+        const response = await fetch(`${baseUrl}/${projectId}/sessions/${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "plan", provider, model: "test-model", message: "hello" }),
+        });
+        assert.equal(response.status, 400);
+        assert.match((await response.json()).error, /Plan mode is no longer supported/);
+      }
+    }
+  });
+});
