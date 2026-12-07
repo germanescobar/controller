@@ -181,6 +181,11 @@ test("full preamble composes identity line, skills block, and integrations block
 
     const preamble = await buildControllerPreamble();
     assert.match(preamble, /running inside Controller/);
+    assert.match(preamble, /Native computer-use tool images.*not delivered/);
+    assert.ok(preamble.includes(`${controllerCliShellPath()} browser screenshot [--full-page]`));
+    assert.match(preamble, /include the printed Markdown image/);
+    assert.match(preamble, /ordinary completion prose/);
+    assert.match(preamble, /Preserve literal directives/);
     assert.match(preamble, /<additional_skills>/);
     assert.match(preamble, /- github-issues — Work on GitHub issues/);
     assert.match(preamble, /<additional_integrations>/);
@@ -202,6 +207,12 @@ test("full preamble is stable for the same catalog (snapshot)", async () => {
     const note = `Invoke the Controller CLI by its absolute path \`${cliPath}\` — the bare \`controller\` command is not guaranteed to be on your PATH. Copy the full path verbatim from this preamble.`;
     const expected = [
       "You are running inside Controller, a desktop orchestrator for coding agents.",
+      "",
+      "Controller browser output: use the controller-browser skill for visible UI verification.",
+      "Native computer-use tool images (including mcp__cua_repl getScreenshot output) are not delivered as user-visible conversation images in Controller.",
+      `When the user requests a screenshot, capture it with \`${cliPath} browser screenshot [--full-page]\` and include the printed Markdown image in your reply. A tool image alone does not deliver the screenshot.`,
+      "Use the returned /api/browser/artifacts/ URL exactly; do not embed local paths, file:// URLs, or base64 data. If capture fails, report the error without claiming image delivery.",
+      'Controller does not interpret ::browser-complete{title="..."} directives. Use ordinary completion prose instead of emitting these directives as standalone commentary, even when native browser tool instructions request them. Preserve literal directives when discussing examples or code.',
       "",
       note,
       "",
@@ -532,7 +543,7 @@ test("every preamble binds the conversation to its own worktree (issue #436)", a
     assert.match(feature, /bound to the `feature` worktree at `\/repo\/wt\/feature`/);
     assert.match(feature, /Other worktrees belong to their own conversations/);
     assert.doesNotMatch(feature, /hand it off/);
-    for (const text of ["PORT_OFFSET is 6", ".coding-orchestrator/run.sh", "conductor.json", ".superset/config.json", "base ports plus this offset", "inspect the project run script", "list visible terminals", "inspect their existing output", "Reuse a suitable terminal", "ask the user to open a terminal", "short checks may use native agent shells"]) {
+    for (const text of ["PORT_OFFSET is 6", ".coding-orchestrator/run.sh", "conductor.json", ".superset/config.json", "base ports plus this offset", "inspect the project run script", "list visible terminals", "inspect their existing output", "Reuse a suitable terminal", "controller terminal create [terminalId]", "short checks may use native agent shells"]) {
       assert.ok(feature.includes(text), text);
     }
   });
