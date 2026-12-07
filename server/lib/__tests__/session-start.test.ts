@@ -1593,3 +1593,53 @@ test("queued Codex pre-start conflicts retain the original wake and transcript u
     assert.equal(events.filter(e => e.type === "error").length, 0);
   });
 });
+
+test("task startup and resumed turns deliver completion guidance to the provider", async () => {
+  const sessionId = "task-guidance-session";
+  await withSessionStartEnv(
+    async ({ binDir, homeDir }) => {
+      await fs.writeFile(path.join(binDir, "anita"), `#!/usr/bin/env bash
+set -e
+printf '%s\\n' "$*" > "${homeDir}/task-args.txt"
+printf '%s\\n' '{"type":"run.started","sessionId":"${sessionId}"}'
+printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}"}'
+exit 0
+`, { mode: 0o755 });
+    },
+    async ({ baseUrl, projectId, worktreeId, homeDir }) => {
+      const { createTask } = await import("../tasks.js");
+      const { buildTaskPrompt } = await import("../task-create.js");
+      const task = await createTask({
+        id: "guidance-task", projectId, worktreeId,
+        title: "Review a two-requirement change",
+        description: "1. Implement validation.\n2. Verify invalid input and link evidence.",
+        createdBy: { kind: "user" },
+      });
+      for (const resumed of [false, true]) {
+        if (resumed) {
+          const { getSessionRuntime } = await import("../session-runtime.js");
+          const deadline = Date.now() + 5000;
+          while (getSessionRuntime(sessionId).active && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          assert.equal(getSessionRuntime(sessionId).active, false, "fixture run must finish before resume");
+        }
+        const response = await fetch(`${baseUrl}/sessions`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ worktreeId, provider: "anita",
+            message: resumed ? "Continue verification." : buildTaskPrompt(task),
+            ...(resumed ? { resumeSessionId: sessionId } : { taskId: task.id }),
+          }),
+        });
+        assert.equal(response.status, 200, await response.text());
+        const argv = await fs.readFile(path.join(homeDir, "task-args.txt"), "utf-8");
+        assert.match(argv, /--system-prompt/);
+        assert.match(argv, /belongs to the task "Review a two-requirement change"/);
+        assert.match(argv, /each acceptance criterion/);
+        assert.match(argv, /Continue all available in-scope work/);
+        assert.match(argv, /Only the user marks tasks Done/);
+        assert.match(argv, /embed the printed Markdown image/);
+      }
+    },
+  );
+});

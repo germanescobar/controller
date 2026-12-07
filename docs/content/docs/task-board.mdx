@@ -157,3 +157,19 @@ current tasks and project memory when needed. Cancel keeps the original selectio
 Confirm creates a fresh provider thread; errors leave the current coordinator
 selected. Switching does not archive the prior session or cancel queued work.
 Coordinators do not offer conversation branching.
+
+### Task completion and review evidence
+
+Task agents reconcile startup and follow-up requests with the full description and
+its acceptance criteria before yielding. They should finish available implementation
+and verification in the current turn. A blocker handoff identifies the unfinished
+criteria, the reason work cannot continue, and the input or event needed to resume.
+Agents leave tasks open; only the user marks them Done.
+
+Review handoffs summarize changes, actual verification, and evidence. For visible
+changes, agents exercise the workflow and embed the Markdown image printed by
+`controller browser screenshot` in the conversation. Screenshot URLs have the
+retention limits described in [Browser preview](/docs/browser-preview); raw local
+paths and native tool images alone do not deliver review evidence. Nonvisual work
+uses test results, focused reproductions, and diff or PR links instead. This guidance
+does not add automatic continuation loops or depend on child-task results.
