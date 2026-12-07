@@ -138,7 +138,7 @@ const USAGE = `Usage:
 
   controller sessions start [<project>] <message> \\
       --worktree <worktreeId> \\
-      [--provider|--agent codex|claude|anita] [--model <model>] [--mode default|plan] [--skill <name>] \\
+      [--provider|--agent codex|claude|anita] [--model <model>] [--mode default] [--skill <name>] \\
       [--parent <sessionId|self>] [--title <title>] [--inactivity-timeout <duration>]
 
   \`<message>\` is a positional argument (issue #355). Flags can come
@@ -185,7 +185,7 @@ const USAGE = `Usage:
 
   controller sessions wake <sessionId> <message> \\
       [--delay <duration>] [--run-at <iso>] \\
-      [--provider|--agent codex|claude|anita] [--model <model>] [--mode default|plan] [--skill <name>]
+      [--provider|--agent codex|claude|anita] [--model <model>] [--mode default] [--skill <name>]
 
   Same positional-message + \`--\` end-of-flags shape as \`sessions start\`.
 
@@ -280,7 +280,7 @@ const USAGE = `Usage:
   controller schedules add [<project>] --worktree <id> --prompt <text> \\
       [--at <iso>] [--cron <expr>] [--timezone <tz>] \\
       [--every minute|hour|day|weekday] [--on-day <0-6>] [--at-hour <0-23>] [--at-minute <0-59>] \\
-      [--provider|--agent codex|claude|anita] [--model <id>] [--mode default|plan] \\
+      [--provider|--agent codex|claude|anita] [--model <id>] [--mode default] \\
       [--enabled true|false] [--source user|agent]
   controller schedules enable <project> <scheduleId>
   controller schedules disable <project> <scheduleId>
@@ -1432,6 +1432,7 @@ export function parseSessions(argv) {
       }
       const model = flagValue(flagArgs, "--model");
       const mode = flagValue(flagArgs, "--mode");
+      if (mode === "plan" && provider !== "anita") fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
       const skill = flagValue(flagArgs, "--skill");
       const titleFlag = flagValue(flagArgs, "--title");
       if (titleFlag !== undefined && !titleFlag.trim()) {
@@ -1577,6 +1578,7 @@ export function parseSessions(argv) {
       }
       const model = flagValue(flagArgs, "--model");
       const mode = flagValue(flagArgs, "--mode");
+      if (mode === "plan" && provider !== "anita") fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
       const skill = flagValue(flagArgs, "--skill");
       // `--delay` is the documented default; `--run-at` exists for the UI
       // (date picker) and for tests. The server resolves either into an
@@ -2634,6 +2636,7 @@ export function parseSchedules(argv) {
       }
       const model = flagValue(args, "--model");
       const mode = flagValue(args, "--mode");
+      if (mode === "plan" && provider !== "anita") fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
       const enabled = flagValue(args, "--enabled");
       const source = flagValue(args, "--source");
 

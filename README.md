@@ -246,3 +246,13 @@ controller schedules remove  my-project <scheduleId>
 Each schedule starts a *new* session on the given worktree when it fires; the
 session shows up in the sidebar like any other. The same operations are
 available over HTTP under `/api/projects/:id/schedules` for the UI.
+
+Controller no longer offers an explicit Plan mode for Codex or Claude. Use normal
+conversation to ask either agent for a plan. New API requests with `mode: "plan"`
+and CLI commands with `--mode plan` for these agents fail with an error; omit
+`--mode` or use `--mode default`. This applies to session starts, queued turns,
+Wake, and newly created schedules. Existing saved sessions, composer drafts,
+schedules, and queued turns with the legacy `plan` value run in normal mode
+without manual repair. Historical transcripts and provider planning events,
+structured questions, and approval handling remain available. Other providers
+retain their existing behavior.

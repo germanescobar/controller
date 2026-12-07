@@ -47,6 +47,10 @@ schedulesRouter.post("/:projectId/schedules", async (req, res) => {
       return;
     }
     const body = (req.body ?? {}) as Partial<ScheduleInput>;
+    if (body.mode === "plan" && (!body.provider || body.provider === "codex" || body.provider === "claude")) {
+      res.status(400).json({ error: "Plan mode is no longer supported for Codex or Claude; use default mode." });
+      return;
+    }
     if (typeof body.worktreeId !== "string" || !body.worktreeId) {
       res.status(400).json({ error: "worktreeId is required" });
       return;

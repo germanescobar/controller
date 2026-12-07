@@ -322,10 +322,6 @@ const CLAUDE_REASONING_EFFORTS = new Set<ReasoningEffort>([
   "xhigh",
 ]);
 
-function supportsPlanMode(provider: string): boolean {
-  return provider === "codex" || provider === "claude";
-}
-
 function supportsReasoningEffort(provider: string): boolean {
   return provider === "codex" || provider === "claude";
 }
@@ -3959,9 +3955,7 @@ export function SessionView({
     useState<ReasoningEffort>(initialComposerDraft.reasoningEffort ?? "medium");
   const [selectedServiceTier, setSelectedServiceTier] =
     useState<ServiceTier>(initialComposerDraft.serviceTier ?? "flex");
-  const [selectedMode, setSelectedMode] = useState<"default" | "plan">(
-    initialComposerDraft.mode ?? "default"
-  );
+  const selectedMode = "default";
   const [sessionTitle, setSessionTitle] = useState<string | undefined>();
   // True while this session has no user turn yet (the UI's
   // empty-message branch shortcut creates it that way — issue #364
@@ -4215,7 +4209,6 @@ export function SessionView({
     (provider) => provider.id === selectedProvider
   );
   const providerReady = !!sessionId || (providersLoaded && selectedProviderIsAvailable);
-  const providerSupportsPlanMode = supportsPlanMode(selectedProvider);
   const providerSupportsReasoningEffort = supportsReasoningEffort(selectedProvider);
   const providerSupportsServiceTier = supportsServiceTier(selectedProvider);
   const providerUsesNativeSteering = usesNativeSteering(selectedProvider);
@@ -4734,12 +4727,6 @@ export function SessionView({
   }, [selectedProvider, providerResolved, providerReady, sessionId]);
 
   useEffect(() => {
-    if (!providerSupportsPlanMode && selectedMode !== "default") {
-      setSelectedMode("default");
-    }
-  }, [providerSupportsPlanMode, selectedMode]);
-
-  useEffect(() => {
     if (!providerSupportsReasoningEffort) {
       setShowReasoningEffortPicker(false);
     }
@@ -4872,7 +4859,6 @@ export function SessionView({
           if (sessionResult.status === "fulfilled") {
             const session = sessionResult.value;
             setSelectedProvider(canonicalProviderId(session.provider));
-            setSelectedMode(session.mode || "default");
             if (session.model) {
               setSelectedModel(session.model);
             }
@@ -4928,7 +4914,6 @@ export function SessionView({
       const draft = loadComposerDraft(composerDraftKey);
       const provider = draft.provider ?? selectedProvider;
       if (draft.provider) setSelectedProvider(draft.provider);
-      setSelectedMode(draft.mode ?? "default");
       setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
       setSelectedServiceTier(draft.serviceTier ?? "flex");
       // Stage the drafted model so the provider-ready effect prefers it over the
@@ -6117,7 +6102,7 @@ export function SessionView({
           ? runServiceTier
           : undefined,
       provider: runProvider || undefined,
-      mode: supportsPlanMode(runProvider) ? modeOverride ?? selectedMode : "default",
+      mode: "default",
       worktreeId,
       attachmentIds,
       // Continuations (queue replay, emulated steer) accept mentions
@@ -6725,7 +6710,7 @@ export function SessionView({
           providerSupportsServiceTier && selectedServiceTier === "fast"
             ? "fast"
             : undefined,
-        mode: providerSupportsPlanMode ? selectedMode : "default",
+        mode: "default",
         attachmentIds: uploadedAttachments.map((attachment) => attachment.id),
         skillName: activeSkills[0]?.name,
         mentions,
@@ -6973,7 +6958,7 @@ export function SessionView({
         model: selectedModel,
         reasoningEffort: providerSupportsReasoningEffort ? selectedReasoningEffort : undefined,
         serviceTier: providerSupportsServiceTier && selectedServiceTier === "fast" ? "fast" : undefined,
-        mode: providerSupportsPlanMode ? selectedMode : "default",
+        mode: "default",
         worktreeId,
         mentions: steerMentions,
         selections: steerSelections,
@@ -9102,35 +9087,8 @@ export function SessionView({
                         )}
                       </div>
                       <span className="hidden text-muted-foreground/40 sm:inline">|</span>
-                      {providerSupportsPlanMode && (
+                      {providerSupportsReasoningEffort && (
                         <>
-                          <div className="flex items-center rounded-md border border-border bg-background/60 p-0.5">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedMode("default")}
-                              disabled={streaming}
-                              className={`rounded px-2 py-1 text-xs transition-colors ${
-                                selectedMode === "default"
-                                  ? "bg-accent text-accent-foreground"
-                                  : "text-muted-foreground"
-                              } ${streaming ? "cursor-not-allowed opacity-50" : ""}`}
-                            >
-                              Default
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedMode("plan")}
-                              disabled={streaming}
-                              className={`rounded px-2 py-1 text-xs transition-colors ${
-                                selectedMode === "plan"
-                                  ? "bg-accent text-accent-foreground"
-                                  : "text-muted-foreground"
-                              } ${streaming ? "cursor-not-allowed opacity-50" : ""}`}
-                            >
-                              Plan
-                            </button>
-                          </div>
-                          <span className="hidden text-muted-foreground/40 sm:inline">|</span>
                           {providerSupportsReasoningEffort && (
                             <>
                               <div className="relative" ref={reasoningEffortPickerRef}>

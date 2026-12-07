@@ -1,4 +1,4 @@
-import { Router, type Request, type Response } from "express";
+import { Router, type Request, type Response, type NextFunction } from "express";
 import { randomUUID } from "node:crypto";
 import { exec } from "node:child_process";
 import fs from "node:fs/promises";
@@ -450,6 +450,23 @@ async function persistRunDiffEvent(
 }
 
 export const sessionsRouter = Router();
+// Reject new explicit requests at the HTTP boundary. Internal replay paths
+// bypass this middleware so legacy queued turns and schedules can still run.
+async function rejectPlanRequest(req: Request, res: Response, next: NextFunction) {
+  if (req.body?.mode !== "plan" && req.query.mode !== "plan") return next();
+  const sessionId = req.path.match(/\/sessions\/([^/]+)/)?.[1] ?? req.path.match(/^\/([^/]+)\/wake$/)?.[1];
+  const inheritedId = sessionId ?? req.body?.parentId ?? req.query.parentId;
+  const located = typeof inheritedId === "string" && isSafeId(inheritedId)
+    ? await locateSessionById(inheritedId) : undefined;
+  const provider = req.body?.provider || req.query.provider || located?.session.provider || DEFAULT_PROVIDER_ID;
+  if (provider === "codex" || provider === "claude") {
+    res.status(400).json({ error: "Plan mode is no longer supported for Codex or Claude; use default mode." });
+    return;
+  }
+  next();
+}
+sessionsRouter.use(rejectPlanRequest);
+
 rejectUnsafeIdParam(sessionsRouter, "sessionId", "session");
 rejectUnsafeIdParam(sessionsRouter, "attachmentId", "attachment");
 
@@ -1655,7 +1672,9 @@ async function startSessionStream(
       model = fallback.trim();
     }
   }
-  const mode = (req.query.mode as "default" | "plan" | undefined) || "default";
+  const mode = providerId === "codex" || providerId === "claude"
+    ? "default"
+    : (req.query.mode as "default" | "plan" | undefined) || "default";
   const attachmentIds = (req.query.attachmentIds as string | undefined)
     ?.split(",")
     .map((id) => id.trim())
@@ -1933,7 +1952,7 @@ async function startSessionStream(
   //
   // Two exceptions keep their pipe open for the whole turn:
   // - Claude routes the prompt and live approval decisions over the
-  //   stream-json control channel in plan mode and whenever auto-approve is
+  //   stream-json control channel whenever auto-approve is
   //   off (manual approval for every action).
   // - Anita reads manual-approval decisions over its stdin line protocol
   //   (`approval.response` JSON lines) when auto-approve is off, so the
@@ -1942,7 +1961,7 @@ async function startSessionStream(
   //   we still close the pipe. Anita detaches its own stdin reader at
   //   end-of-run, so an open pipe no longer hangs it.
   const claudeUsesControlChannel =
-    providerId === "claude" && (mode === "plan" || !autoApprove);
+    providerId === "claude" && !autoApprove;
   const anitaUsesApprovalChannel = providerId === "anita" && !autoApprove;
   if (
     (providerId === "anita" && !anitaUsesApprovalChannel) ||
@@ -3751,6 +3770,7 @@ sessionsRouter.post(
 // for those. The shared `locateSessionById` helper below enumerates every
 // project × worktree pair.
 export const wakeBySessionIdRouter = Router();
+wakeBySessionIdRouter.use(rejectPlanRequest);
 rejectUnsafeIdParam(wakeBySessionIdRouter, "sessionId", "session");
 wakeBySessionIdRouter.post("/:sessionId/wake", async (req, res) => {
   const located = await locateSessionById(req.params.sessionId);

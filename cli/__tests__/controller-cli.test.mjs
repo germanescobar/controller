@@ -1313,7 +1313,7 @@ test("parseSessions maps start to a session-start payload, including the verbati
     "--model",
     "gpt-5",
     "--mode",
-    "plan",
+    "default",
     "--skill",
     "github-issues",
   ]);
@@ -1324,7 +1324,7 @@ test("parseSessions maps start to a session-start payload, including the verbati
     message: "Implement the project-mgmt block",
     provider: "codex",
     model: "gpt-5",
-    mode: "plan",
+    mode: "default",
     skillName: "github-issues",
   });
 });
@@ -5529,4 +5529,20 @@ test("retired goal commands have no CLI implementation", async () => {
   const cli = await loadCli();
   assert.equal(cli.parseGoal, undefined);
   assert.equal(cli.runGoal, undefined);
+});
+
+test("new explicit Plan requests fail for both provider flag aliases", () => {
+  for (const provider of ["codex", "claude"]) {
+    for (const flag of ["--provider", "--agent"]) {
+      for (const args of [
+        ["sessions", "start", "hello", "--worktree", "wt-1"],
+        ["sessions", "wake", "session-1", "hello"],
+        ["schedules", "add", "--worktree", "wt-1", "--prompt", "hello", "--at", "2026-12-08T00:00:00Z"],
+      ]) {
+        const result = spawnSync(process.execPath, [path.join(repoRoot, "cli/controller"), ...args, flag, provider, "--mode", "plan"], { encoding: "utf8" });
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /Plan mode is no longer supported/);
+      }
+    }
+  }
 });
