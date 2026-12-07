@@ -4,8 +4,6 @@ import {
   listSessionMonitors,
   type Monitor,
   type QueuedMessage,
-  type SessionGoal,
-  getSessionGoal,
 } from "../api.ts";
 
 /* Poll pending follow-ups, active goal, and monitors for the floating panel. */
@@ -18,7 +16,6 @@ export interface SessionRuntimeState {
   /** Currently running monitors for the session. */
   monitors: Monitor[];
   followUps: QueuedMessage[];
-  goal: SessionGoal | null;
 }
 
 const EMPTY_STATE: SessionRuntimeState = {
@@ -26,7 +23,6 @@ const EMPTY_STATE: SessionRuntimeState = {
   delayMessagePreview: null,
   monitors: [],
   followUps: [],
-  goal: null,
 };
 
 /**
@@ -95,10 +91,9 @@ export function useSessionRuntimeState(
       inFlight = true;
       // These independent surfaces share the same polling interval.
       try {
-        const [queue, monitors, goal] = await Promise.all([
+        const [queue, monitors] = await Promise.all([
           fetchSessionQueue(projectId, sessionId).catch(() => []),
           listSessionMonitors(sessionId).catch(() => []),
-          getSessionGoal(projectId, sessionId, worktreeId).catch(() => null),
         ]);
         if (cancelled) return;
         const delayed = queue.find((message) => typeof message.runAt === "string" && message.runAt);
@@ -125,8 +120,7 @@ export function useSessionRuntimeState(
           delayRunAt,
           delayMessagePreview,
           monitors,
-          goal,
-          followUps: queue.filter((message) => !isUserQueuedMessage(message)),
+          followUps: queue.filter((message) => Boolean(message.runAt) && (!message.origin || message.origin === "wake")),
         });
       } finally {
         inFlight = false;

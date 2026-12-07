@@ -484,7 +484,7 @@ test("the runtime rows render after the relationships and after the action row",
   assert.ok(monitorPos > delayPos, "monitor row should follow delay row");
 });
 
-test("activity rows show every generated follow-up and the active goal compactly", () => {
+test("activity rows hide retired goals and unscheduled automation", () => {
   const html = render("desktop", {
     followUps: [
       { id: "wake", origin: "wake", text: "Check CI", visibleText: "Check CI", provider: "codex", model: "gpt-6", mode: "default", attachmentIds: [], createdAt: "2026-10-18T00:00:00Z" },
@@ -492,9 +492,9 @@ test("activity rows show every generated follow-up and the active goal compactly
     ],
     goal: { sessionId: "s", condition: "CI is green", setAt: "2026-10-18T00:00:00Z", updatedAt: "2026-10-18T00:00:00Z", turnsEvaluated: 1 },
   });
-  assert.match(html, /Follow-ups \(2\)/);
-  assert.match(html, /Check CI/);
-  assert.match(html, /Continue until green/);
-  assert.match(html, /Goal: CI is green/);
+  assert.doesNotMatch(html, /Follow-ups/);
+  assert.doesNotMatch(html, /Check CI/);
+  assert.doesNotMatch(html, /Continue until green/);
+  assert.doesNotMatch(html, /Goal: CI is green/);
   assert.doesNotMatch(html, /Cancel follow-up/);
 });

@@ -223,7 +223,8 @@ export function FocusConversationControls({
 
   const showMonitorRow =
     Array.isArray(monitors) && monitors.length > 0;
-  const showRuntime = hasDelay || showMonitorRow || followUps.length > 0 || Boolean(goal);
+  const scheduledWakes = followUps.filter((item) => Boolean(item.runAt) && (!item.origin || item.origin === "wake"));
+  const showRuntime = hasDelay || showMonitorRow || scheduledWakes.length > 0;
 
   const handleOpenTarget = (
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -419,7 +420,7 @@ export function FocusConversationControls({
           data-testid={`focus-conversation-runtime-${variant}`}
           className="flex min-w-0 flex-col gap-1 border-t border-blue-500/20 pt-1.5 text-xs text-muted-foreground"
         >
-          {hasDelay && followUps.length === 0 ? (
+          {hasDelay && scheduledWakes.length === 0 ? (
             <div
               data-testid="focus-conversation-runtime-delay"
               className="flex min-w-0 items-start gap-2"
@@ -444,21 +445,16 @@ export function FocusConversationControls({
               </div>
             </div>
           ) : null}
-          {followUps.length > 0 ? (
+          {scheduledWakes.length > 0 ? (
             <div className="flex min-w-0 flex-col gap-0.5" data-testid="focus-conversation-follow-ups">
-              <span className="text-[10px] font-medium uppercase">Follow-ups ({followUps.length})</span>
-              {followUps.map((item) => (
+              <span className="text-[10px] font-medium uppercase">Wakes ({scheduledWakes.length})</span>
+              {scheduledWakes.map((item) => (
                 <button key={item.id} type="button" onClick={() => setDetail({ kind: "followUp", item })}
                   className="min-w-0 truncate text-left text-xs hover:underline" title={item.visibleText || item.text}>
-                  <Hourglass className="mr-1 inline h-3 w-3" />{truncateWakePreview(item.visibleText || item.text)}
+                  <Hourglass className="mr-1 inline h-3 w-3" />{truncateWakePreview(item.visibleText || item.text)} <time dateTime={item.runAt ?? undefined}>{item.runAt ? new Date(item.runAt).toLocaleString() : ""}</time>
                 </button>
               ))}
             </div>
-          ) : null}
-          {goal ? (
-            <button type="button" onClick={() => setDetail({ kind: "goal" })} className="truncate text-left text-xs hover:underline" data-testid="focus-conversation-goal">
-              Goal: {truncateWakePreview(goal.condition)}
-            </button>
           ) : null}
           {showMonitorRow ? (
             <div
@@ -506,10 +502,10 @@ export function FocusConversationControls({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {detail?.kind === "monitor" ? "Monitor" : detail?.kind === "goal" ? "Goal" : "Follow-up"}
+              {detail?.kind === "monitor" ? "Monitor" : "Wake"}
             </DialogTitle>
             <DialogDescription>
-              {detail?.kind === "monitor" ? detail.item.description : detail?.kind === "goal" ? "Active completion condition" : "Queued agent turn"}
+              {detail?.kind === "monitor" ? detail.item.description : "Scheduled agent turn"}
             </DialogDescription>
           </DialogHeader>
           {detail?.kind === "followUp" ? (
@@ -528,24 +524,12 @@ export function FocusConversationControls({
               {detail.item.deadlineAt ? <p>Stops: {new Date(detail.item.deadlineAt).toLocaleString()}</p> : null}
             </div>
           ) : null}
-          {detail?.kind === "goal" && goal ? (
-            <div className="space-y-2 text-sm">
-              <p className="whitespace-pre-wrap break-words">{goal.condition}</p>
-              <p>Set: {new Date(goal.setAt).toLocaleString()} · Evaluated: {goal.turnsEvaluated} turns</p>
-              {goal.maxTurns ? <p>Maximum: {goal.maxTurns} turns</p> : null}
-              {goal.expiresAt ? <p>Expires: {new Date(goal.expiresAt).toLocaleString()}</p> : null}
-              {goal.lastReason ? <p>Last result: {goal.lastReason}</p> : null}
-            </div>
-          ) : null}
           <DialogFooter>
             {detail?.kind === "followUp" && onCancelFollowUp ? (
-              <Button variant="destructive" onClick={() => { onCancelFollowUp(detail.item.id); setDetail(null); }}>Cancel follow-up</Button>
+              <Button variant="destructive" onClick={() => { onCancelFollowUp(detail.item.id); setDetail(null); }}>Cancel wake</Button>
             ) : null}
             {detail?.kind === "monitor" && onStopMonitor ? (
               <Button variant="destructive" onClick={() => { onStopMonitor(detail.item.id); setDetail(null); }}>Stop monitor</Button>
-            ) : null}
-            {detail?.kind === "goal" && onClearGoal ? (
-              <Button variant="destructive" onClick={() => { onClearGoal(); setDetail(null); }}>Clear goal</Button>
             ) : null}
           </DialogFooter>
         </DialogContent>

@@ -7834,7 +7834,7 @@ export function SessionView({
                   delayMessagePreview={sessionRuntime.delayMessagePreview}
                   monitors={sessionRuntime.monitors}
                   followUps={sessionRuntime.followUps}
-                  goal={sessionRuntime.goal}
+
                   onCancelFollowUp={(id) => void handleRemoveQueued(id)}
                   onStopMonitor={stopMonitor}
                   onClearGoal={clearGoal}
@@ -8076,7 +8076,7 @@ export function SessionView({
               delayMessagePreview={sessionRuntime.delayMessagePreview}
               monitors={sessionRuntime.monitors}
               followUps={sessionRuntime.followUps}
-              goal={sessionRuntime.goal}
+
               onCancelFollowUp={(id) => void handleRemoveQueued(id)}
               onStopMonitor={stopMonitor}
               onClearGoal={clearGoal}
