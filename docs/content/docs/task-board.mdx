@@ -9,7 +9,7 @@ Controller organizes delegated work as **tasks**. Each project has one
 ## Coordinators
 
 Every project has exactly one coordinator. It runs on the project's main
-worktree and appears as the first entry under the project in the sidebar.
+worktree and opens when you click the project in the sidebar.
 Controller creates it the first time you open it, as a fresh conversation, and
 you pick the agent on your first message.
 
@@ -139,16 +139,21 @@ The Done column shows the five most recently completed tasks, newest first. Use 
 ## Switching coordinators
 
 Click a project in the sidebar to open its Coordinator directly. Projects no
-longer expand into conversation lists. The coordinator's floating panel shows
+longer expand into conversation lists. Use the separate **Worktrees and
+conversations** button for session history, server controls, new main-worktree
+conversations and archived worktrees. The coordinator's floating panel shows
 that project's active tasks, grouped like the global task queue. Select a task
 to open its usual conversation; task conversations retain their details panel.
 
 Before its first turn, a coordinator can choose its initial agent and model.
 Changing either after it starts asks for confirmation. Controller automatically prepares a short handoff of
 the current objective, relevant decisions, blockers and immediate work links.
-It uses the configured OpenRouter key and the same lightweight model as goal
-evaluation. If handoff preparation fails, the original coordinator remains
-selected and the dialog shows a retryable error. Tool output is excluded and
+When an OpenRouter key is configured, it uses the same lightweight model as
+goal evaluation. Without a key, or when summarization fails, it uses a bounded
+fallback that identifies the latest request and marks decisions and blockers
+as unverified. The handoff links to the source conversation and notes that
+pending work remains there. Other preparation failures leave the original
+coordinator selected and show a retryable dialog error. Tool output is excluded and
 both source context and handoff size are bounded. The replacement can read
 current tasks and project memory when needed. Cancel keeps the original selection.
 Confirm creates a fresh provider thread; errors leave the current coordinator

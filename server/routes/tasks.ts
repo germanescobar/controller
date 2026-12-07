@@ -19,7 +19,7 @@ import { worktreeRemovalOffer } from "../lib/task-worktree.js";
 import { getWorktree } from "../lib/worktrees.js";
 import { createUnstartedSession } from "../lib/sessions.js";
 import { emitSessionAdded } from "../lib/events.js";
-import { ensureCoordinator, replaceCoordinator, ProjectNotFoundError } from "../lib/coordinators.js";
+import { ensureCoordinator, replaceCoordinator, CoordinatorSwitchError, ProjectNotFoundError } from "../lib/coordinators.js";
 import { ensureTasksBackfilled } from "../lib/task-backfill.js";
 import { rejectUnsafeIdParam } from "./safe-id-param.js";
 import { isTaskStatus, type Task, type TaskView } from "../../shared/tasks.js";
@@ -231,11 +231,12 @@ tasksRouter.post("/projects/:projectId/coordinator", async (req, res) => {
 
 tasksRouter.post("/projects/:projectId/coordinator/switch", async (req, res) => {
   await respond(res, async () => {
-    const { previousId, provider, model } = req.body;
+    const { previousId, provider, model } = req.body ?? {};
     if (typeof previousId !== "string" || typeof provider !== "string" || !provider || typeof model !== "string") {
       return { status: 400, body: { error: "A provider, model and previous coordinator are required" } };
     }
-    return { status: 201, body: await replaceCoordinator(req.params.projectId, previousId, provider, model) };
+    const coordinator = await replaceCoordinator(req.params.projectId, previousId, provider, model);
+    return { status: coordinator.created ? 201 : 200, body: coordinator };
   });
 });
 
@@ -266,6 +267,8 @@ async function respond(
 function sendError(res: Response, error: unknown): void {
   if (error instanceof TaskNotFoundError || error instanceof ProjectNotFoundError) {
     res.status(404).json({ error: error.message });
+  } else if (error instanceof CoordinatorSwitchError) {
+    res.status(error.status).json({ error: error.message });
   } else if (error instanceof TaskCreateError) {
     res.status(error.status).json({ error: error.message });
   } else if (error instanceof TaskValidationError) {

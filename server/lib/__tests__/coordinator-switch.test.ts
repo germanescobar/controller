@@ -34,3 +34,24 @@ test("handoff failure leaves old coordinator selected and overlapping requests p
     assert.equal(results.filter((result) => result.status === "rejected").length, 1);
   });
 });
+
+test("preparing handoff does not block opening the current coordinator", async () => {
+  await withTaskFixture([{ id: "main", name: "main", isMain: true }], async (fixture) => {
+    const old = await ensureCoordinator(fixture.projectId);
+    let release: (summary: string) => void = () => { throw new Error("not initialized"); };
+    const waiting = new Promise<string>((resolve) => { release = resolve; });
+    let entered: () => void = () => {};
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const replacement = replaceCoordinator(fixture.projectId, old.sessionId, "codex", "new", async () => { entered(); return waiting; });
+    await started;
+    try {
+      assert.equal((await ensureCoordinator(fixture.projectId)).sessionId, old.sessionId);
+      await assert.rejects(replaceCoordinator(fixture.projectId, old.sessionId, "codex", "other"), /already preparing/);
+    } finally { release("Objective: finish review"); }
+    const next = await replacement;
+    const session = await getSession(fixture.worktreePath("main"), next.sessionId);
+    assert.match(session?.coordinatorHandoff ?? "", new RegExp(old.sessionId));
+    assert.match(session?.coordinatorHandoff ?? "", /Background context only/);
+    assert.match(session?.coordinatorHandoff ?? "", /pending work remains/i);
+  });
+});

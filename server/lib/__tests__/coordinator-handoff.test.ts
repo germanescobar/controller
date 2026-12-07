@@ -11,3 +11,30 @@ test("handoff excludes tool output and bounds conversational context", () => {
   assert.doesNotMatch(source, /secret tool output/);
   assert.ok(handoffSource(Array.from({ length: 1000 }, () => event("user_message", "x".repeat(5000)))).length <= 18000);
 });
+
+test("whole recent turns survive tool-heavy history and missing-key fallback remains bounded", async () => {
+  const { withTaskFixture } = await import("./task-fixtures.js");
+  const { appendEvent } = await import("../sessions.js");
+  const { generateCoordinatorHandoff, fallbackHandoff } = await import("../coordinator-handoff.js");
+  await withTaskFixture([{ id: "main", name: "main", isMain: true }], async (fixture) => {
+    const oldKey = process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    try {
+      await appendEvent(fixture.worktreePath("main"), "s", { id: "objective", sessionId: "s", timestamp: "", type: "user_message", data: { text: "Keep project navigation direct" } });
+      for (let i = 0; i < 450; i++) await appendEvent(fixture.worktreePath("main"), "s", { id: `tool-${i}`, sessionId: "s", timestamp: "", type: "tool_result", data: { text: "Excluded tool output" } });
+      const handoff = await generateCoordinatorHandoff(fixture.worktreePath("main"), "s");
+      assert.match(handoff, /Keep project navigation direct/);
+      assert.doesNotMatch(handoff, /Excluded tool output/);
+      assert.ok(fallbackHandoff("user_message: " + "x".repeat(5000)).length < 1000);
+    } finally {
+      if (oldKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = oldKey;
+    }
+  });
+});
+
+test("assistant text blocks preserve decisions without embedding tool blocks", () => {
+  const source = handoffSource([{ id: "a", sessionId: "s", timestamp: "", type: "assistant_response", data: { content: [{ type: "text", text: "Decision: direct navigation" }, { type: "tool_result", text: "Excluded output" }] } }]);
+  assert.match(source, /Decision: direct navigation/);
+  assert.doesNotMatch(source, /Excluded output/);
+});

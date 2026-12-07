@@ -798,23 +798,39 @@ export async function saveSession(
  */
 export async function createUnstartedSession(
   worktree: { id: string; path: string },
-  title: string
+  title: string,
+  options: Pick<SessionState, "provider" | "model" | "coordinatorHandoff"> = { model: "" }
 ): Promise<string> {
   const sessionId = randomUUID();
   const now = new Date().toISOString();
-  await saveSession(worktree.path, {
-    id: sessionId,
-    title,
-    workingDirectory: worktree.path,
-    worktreeId: worktree.id,
-    model: "",
-    messages: [],
-    createdAt: now,
-    lastActiveAt: now,
-    status: "active",
-    unstarted: true,
-  });
+  try {
+    await saveSession(worktree.path, {
+      id: sessionId,
+      title,
+      workingDirectory: worktree.path,
+      worktreeId: worktree.id,
+      ...options,
+      messages: [],
+      createdAt: now,
+      lastActiveAt: now,
+      status: "active",
+      unstarted: true,
+    });
+  } catch (error) {
+    try {
+      await fs.rm(sessionFilePath(worktree.path, sessionId), { force: true });
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Session creation and cleanup failed");
+    }
+    throw error;
+  }
   return sessionId;
+}
+
+/* Used only to roll back an unpublished replacement; never remove a started session. */
+export async function removeUnstartedSession(projectPath: string, sessionId: string): Promise<void> {
+  const session = await getSession(projectPath, sessionId);
+  if (session?.unstarted) await fs.rm(sessionFilePath(projectPath, sessionId), { force: true });
 }
 
 /** Append a single event to the JSONL events file. */

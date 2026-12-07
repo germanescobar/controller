@@ -456,10 +456,6 @@ function AppBody() {
     if (setView({ page: "board" })) closeSidebar();
   };
 
-  const handleSelectProject = (projectId: string) => {
-    if (setView({ page: "session", projectId })) setActiveProjectId(projectId);
-  };
-
   const handleSelectSession = (
     projectId: string,
     sessionId: string,
@@ -871,7 +867,6 @@ function AppBody() {
           activeProjectId={activeProjectId}
           activeWorktreeId={activeView.page === "session" ? activeView.worktreeId : undefined}
           activeSessionId={activeView.page === "session" ? activeView.sessionId : undefined}
-          onSelectProject={handleSelectProject}
           onSelectSession={handleSelectSession}
           onNewThread={handleNewThread}
           onOpenPullRequest={handleOpenPullRequest}
@@ -998,6 +993,7 @@ function AppBody() {
             projectId={activeView.projectId}
             sessionId={activeView.sessionId}
             worktreeId={activeView.worktreeId}
+            onCoordinatorChanged={() => void loadProjects()}
             projectTaskQueue={<TaskQueue tasks={tasksStore.tasks} projectId={activeView.projectId} boardOpen={false} onOpenBoard={handleOpenBoard} onOpenTask={openTask} onMarkDone={(task) => void completeTask(task)} onOpenPullRequest={(task) => handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)} />}
             project={projects.find((p) => p.id === activeView.projectId)}
             mobileSidebarOpen={sessionSidebarOpen}
@@ -1031,7 +1027,7 @@ function AppBody() {
             onTaskChange={tasksStore.applyTask}
             onReopenTask={(task) => void handleReopenTask(task)}
             onNewTaskSession={(task) => void handleNewTaskSession(task)}
-            onOpenConversation={(target) => { void loadProjects(); handleOpenConversation(target); }}
+            onOpenConversation={handleOpenConversation}
             onTitleChange={() => setSidebarRefreshKey((key) => key + 1)}
             onArchive={handleArchiveCurrentSession}
             onDiffSummary={setMobileDiffSummary}

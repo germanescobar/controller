@@ -177,6 +177,7 @@ interface SessionViewProps {
   worktreeId?: string;
   project?: Project;
   projectTaskQueue?: React.ReactNode;
+  onCoordinatorChanged?: () => void;
   mobileSidebarOpen?: boolean;
   mobileSidebarTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   onMobileSidebarClose?: () => void;
@@ -3753,6 +3754,7 @@ export function SessionView({
   worktreeId,
   project,
   projectTaskQueue,
+  onCoordinatorChanged,
   mobileSidebarOpen = false,
   mobileSidebarTriggerRef,
   onMobileSidebarClose,
@@ -3940,10 +3942,13 @@ export function SessionView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
+  const coordinatorViewMounted = useRef(true);
+  useEffect(() => { coordinatorViewMounted.current = true; return () => { coordinatorViewMounted.current = false; }; }, []);
   const coordinatorSwitch = useCoordinatorSwitch(async (selection) => {
     if (!sessionId) throw new Error("No coordinator selected");
     const replacement = await switchCoordinator(projectId, sessionId, selection.provider, selection.model);
-    onOpenConversation?.(replacement);
+    onCoordinatorChanged?.();
+    if (coordinatorViewMounted.current && transcriptTargetRef.current.sessionId === sessionId) onOpenConversation?.(replacement);
   });
   const requestCoordinatorSwitch = (provider: string, model: string) => {
     coordinatorSwitch.request({ provider: selectedProvider, model: selectedModel }, { provider, model });
@@ -7714,7 +7719,7 @@ export function SessionView({
   // click can't double-fire. The current source is whichever
   // session owns the live stream, falling back to the route session
   // id when the stream is dormant (scrolled-back timeline).
-  const onBranch = project?.coordinatorSessionId === sessionId
+  const onBranch = isCoordinator
     ? undefined
     : handleBranchCurrent;
   const branching =
@@ -7809,7 +7814,7 @@ export function SessionView({
       <Dialog open={coordinatorSwitch.selection !== null} onOpenChange={(open) => { if (!open) coordinatorSwitch.cancel(); }}>
         <DialogContent showCloseButton={!coordinatorSwitch.busy}>
           <DialogTitle>Switch coordinator?</DialogTitle>
-          <DialogDescription>Controller will create a new coordinator session with the selected agent and model, prepare a short handoff of the current objective, relevant decisions and blockers, and make it this project's Coordinator. It can read current tasks and project memory on demand.</DialogDescription>
+          <DialogDescription>Controller will create a new coordinator session with the selected agent and model, prepare a short handoff of the current objective, relevant decisions and blockers, and make it this project's Coordinator. It can read current tasks and project memory on demand. Pending work stays on the previous conversation; its link is included in the handoff.</DialogDescription>
           {coordinatorSwitch.error && <p role="alert" className="text-sm text-destructive">{coordinatorSwitch.error}</p>}
           <DialogFooter>
             <Button variant="outline" disabled={coordinatorSwitch.busy} onClick={coordinatorSwitch.cancel}>Cancel</Button>

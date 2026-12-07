@@ -818,3 +818,30 @@ test("first turn on a cut branch only sees the transcript up to the cut (issue #
     }
   );
 });
+
+test("coordinator handoff is framed in the first fresh prompt and discarded after starting", async () => {
+  await withBranchEnv(
+    async ({ binDir, homeDir }) => { await installFakeAgent(binDir, homeDir, "coordinator-provider-thread"); },
+    async ({ baseUrl, projectPath, homeDir, worktreeId }) => {
+      const { createUnstartedSession } = await import("../sessions.js");
+      const handoff = "Handoff from previous coordinator: controller://project/proj-1/session/previous\nBackground context only; current request takes precedence.\nObjective: verify handoff delivery.";
+      const sessionId = await createUnstartedSession({ id: worktreeId, path: projectPath }, "Coordinator", { provider: "anita", model: "", coordinatorHandoff: handoff });
+      const response = await fetch(`${baseUrl}/sessions`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ worktreeId, message: "Continue the current objective", provider: "anita", resumeSessionId: sessionId }),
+      });
+      assert.equal(response.status, 200);
+      await response.json();
+      const invocations = await readArgvInvocations(path.join(homeDir, "argv.txt"));
+      assert.equal(invocations.length, 1);
+      assert.ok(!invocations[0].includes("--resume"));
+      assert.match(invocations[0], /session\/previous/);
+      assert.match(invocations[0], /Background context only/);
+      assert.match(invocations[0], /Continue the current objective/);
+      const session = await readSessionFile(projectPath, sessionId);
+      assert.equal(session.coordinatorHandoff, undefined);
+      assert.notEqual(session.unstarted, true);
+      assert.equal(session.providerThreadId, "coordinator-provider-thread");
+    },
+  );
+});
