@@ -69,3 +69,9 @@ test("the row of the open session's task is highlighted", () => {
   const rowB = html.slice(html.indexOf("Task b") - 900, html.indexOf("Task b"));
   assert.match(rowB, /bg-sidebar-accent text-sidebar-foreground/);
 });
+
+test("project queue excludes other projects and Done tasks", () => {
+  const html = renderToStaticMarkup(<TaskQueue tasks={[task("mine", "running"), task("other", "needs_attention", { projectId: "other" }), task("done", "done")]} projectId="p" boardOpen={false} onOpenBoard={() => {}} onOpenTask={() => {}} onMarkDone={() => {}} onOpenPullRequest={() => {}} />);
+  assert.match(html, /Task mine/);
+  assert.doesNotMatch(html, /Task other|Task done/);
+});

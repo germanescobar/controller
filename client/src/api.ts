@@ -2711,3 +2711,12 @@ export async function ensureCoordinator(projectId: string): Promise<CoordinatorR
   await throwIfNotOk(res, "Failed to open the coordinator");
   return (await res.json()) as CoordinatorRef;
 }
+
+export async function switchCoordinator(projectId: string, previousId: string, provider: string, model: string, handoff: string): Promise<CoordinatorRef> {
+  const res = await fetch(`${BASE}/projects/${encodeURIComponent(projectId)}/coordinator/switch`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ previousId, provider, model, handoff }),
+  });
+  await throwIfNotOk(res, "Failed to switch coordinator");
+  return await res.json() as CoordinatorRef;
+}

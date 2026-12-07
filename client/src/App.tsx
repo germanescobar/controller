@@ -1,3 +1,4 @@
+import { TaskQueue } from "./components/task-queue";
 import { formatChord, isMacPlatform } from "./lib/shortcut-match.ts";
 import { Component, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
 import { ArrowRight, Menu, PanelRight, X } from "lucide-react";
@@ -997,6 +998,7 @@ function AppBody() {
             projectId={activeView.projectId}
             sessionId={activeView.sessionId}
             worktreeId={activeView.worktreeId}
+            projectTaskQueue={<TaskQueue tasks={tasksStore.tasks} projectId={activeView.projectId} boardOpen={false} onOpenBoard={handleOpenBoard} onOpenTask={openTask} onMarkDone={(task) => void completeTask(task)} onOpenPullRequest={(task) => handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)} />}
             project={projects.find((p) => p.id === activeView.projectId)}
             mobileSidebarOpen={sessionSidebarOpen}
             mobileSidebarTriggerRef={sessionSidebarTriggerRef}
@@ -1029,7 +1031,7 @@ function AppBody() {
             onTaskChange={tasksStore.applyTask}
             onReopenTask={(task) => void handleReopenTask(task)}
             onNewTaskSession={(task) => void handleNewTaskSession(task)}
-            onOpenConversation={handleOpenConversation}
+            onOpenConversation={(target) => { void loadProjects(); handleOpenConversation(target); }}
             onTitleChange={() => setSidebarRefreshKey((key) => key + 1)}
             onArchive={handleArchiveCurrentSession}
             onDiffSummary={setMobileDiffSummary}

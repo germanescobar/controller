@@ -1,6 +1,6 @@
 import { getProject, setProjectCoordinator } from "./projects.js";
 import { ensureMainWorktree } from "./worktrees.js";
-import { createUnstartedSession, readSessionHeader } from "./sessions.js";
+import { createUnstartedSession, readSessionHeader, getSession, saveSession } from "./sessions.js";
 import { withLock } from "./json-registry.js";
 import { emitSessionAdded } from "./events.js";
 
@@ -55,4 +55,21 @@ export async function ensureCoordinator(projectId: string): Promise<CoordinatorR
 export async function isCoordinatorSession(projectId: string, sessionId: string): Promise<boolean> {
   const project = await getProject(projectId);
   return project?.coordinatorSessionId === sessionId;
+}
+
+/* Serialize replacement with lazy creation; stale confirmations cannot replace a newer coordinator. */
+export async function replaceCoordinator(projectId: string, previousId: string, provider: string, model: string, handoff: string): Promise<CoordinatorRef> {
+  return withLock(`coordinator:${projectId}`, async () => {
+    const project = await getProject(projectId);
+    if (!project) throw new ProjectNotFoundError(projectId);
+    if (project.coordinatorSessionId !== previousId) throw new Error("Coordinator changed. Reopen the Coordinator before switching again.");
+    const main = await ensureMainWorktree(project);
+    const sessionId = await createUnstartedSession(main, COORDINATOR_TITLE);
+    const session = await getSession(main.path, sessionId);
+    if (!session) throw new Error("Could not prepare replacement coordinator");
+    await saveSession(main.path, { ...session, provider, model, coordinatorHandoff: handoff });
+    await setProjectCoordinator(projectId, sessionId);
+    emitSessionAdded(projectId, main.id, sessionId);
+    return { projectId, worktreeId: main.id, sessionId, created: true };
+  });
 }

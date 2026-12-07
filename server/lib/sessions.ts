@@ -45,6 +45,7 @@ export interface SessionState {
   // the user's first follow-up resume, after which the session
   // behaves like any other and the pickers lock.
   unstarted?: boolean;
+  coordinatorHandoff?: string;
   // Provider-thread id (issue #382). Set on the first turn after a
   // branch — the branched session's `id` is a Controller-chosen UUID
   // (so the URL is stable before any agent runs), and the provider

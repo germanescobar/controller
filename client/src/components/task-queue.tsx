@@ -15,6 +15,7 @@ import { buildTaskQueue, type TaskView } from "../../../shared/tasks.ts";
 
 interface TaskQueueProps {
   tasks: TaskView[];
+  projectId?: string;
   activeSessionId?: string;
   boardOpen: boolean;
   onOpenBoard: () => void;
@@ -25,6 +26,7 @@ interface TaskQueueProps {
 
 export function TaskQueue({
   tasks,
+  projectId,
   activeSessionId,
   boardOpen,
   onOpenBoard,
@@ -32,7 +34,7 @@ export function TaskQueue({
   onMarkDone,
   onOpenPullRequest,
 }: TaskQueueProps) {
-  const sections = useMemo(() => buildTaskQueue(tasks), [tasks]);
+  const sections = useMemo(() => buildTaskQueue(projectId ? tasks.filter((task) => task.projectId === projectId) : tasks), [tasks, projectId]);
   const empty =
     sections.needsAttention.length + sections.inReview.length + sections.running.length === 0;
   return (

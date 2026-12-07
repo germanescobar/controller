@@ -135,3 +135,19 @@ reload. Idle shells and commands without listening sockets do not show it.
 Task completion belongs to the user. Agent CLI calls (identified by CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID) cannot mark tasks Done, even with explicit IDs or from additional sessions. `tasks done self` is unsupported. The UI and explicit-ID human CLI retain completion; review derivation and reopen behavior are unchanged.
 
 The Done column shows the five most recently completed tasks, newest first. Use **Show more** to reveal 20 older tasks at a time. The expanded list stays expanded during live updates.
+
+## Switching coordinators
+
+Click a project in the sidebar to open its Coordinator directly. Projects no
+longer expand into conversation lists. The coordinator's floating panel shows
+that project's active tasks, grouped like the global task queue. Select a task
+to open its usual conversation; task conversations retain their details panel.
+
+Before its first turn, a coordinator can choose its initial agent and model.
+Changing either after it starts asks for confirmation and a short handoff:
+current objective and relevant decisions, open questions or blockers, and links
+to work needing attention. Keep this bounded; the replacement can read current
+tasks and project memory when needed. Cancel keeps the original selection.
+Confirm creates a fresh provider thread; errors leave the current coordinator
+selected. Switching does not archive the prior session or cancel queued work.
+Coordinators do not offer conversation branching.

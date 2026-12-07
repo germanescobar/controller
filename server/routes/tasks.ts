@@ -19,7 +19,7 @@ import { worktreeRemovalOffer } from "../lib/task-worktree.js";
 import { getWorktree } from "../lib/worktrees.js";
 import { createUnstartedSession } from "../lib/sessions.js";
 import { emitSessionAdded } from "../lib/events.js";
-import { ensureCoordinator, ProjectNotFoundError } from "../lib/coordinators.js";
+import { ensureCoordinator, replaceCoordinator, ProjectNotFoundError } from "../lib/coordinators.js";
 import { ensureTasksBackfilled } from "../lib/task-backfill.js";
 import { rejectUnsafeIdParam } from "./safe-id-param.js";
 import { isTaskStatus, type Task, type TaskView } from "../../shared/tasks.js";
@@ -226,6 +226,16 @@ tasksRouter.post("/projects/:projectId/coordinator", async (req, res) => {
   await respond(res, async () => {
     const coordinator = await ensureCoordinator(req.params.projectId);
     return { status: coordinator.created ? 201 : 200, body: coordinator };
+  });
+});
+
+tasksRouter.post("/projects/:projectId/coordinator/switch", async (req, res) => {
+  await respond(res, async () => {
+    const { previousId, provider, model, handoff } = req.body;
+    if (typeof previousId !== "string" || typeof provider !== "string" || !provider || typeof model !== "string" || typeof handoff !== "string" || !handoff.trim() || handoff.length > 4000) {
+      return { status: 400, body: { error: "A provider, model, previous coordinator and handoff (up to 4000 characters) are required" } };
+    }
+    return { status: 201, body: await replaceCoordinator(req.params.projectId, previousId, provider, model, handoff) };
   });
 });
 

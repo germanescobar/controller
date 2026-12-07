@@ -1,3 +1,4 @@
+import { switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
 import { diffLines } from "diff";
@@ -174,6 +175,7 @@ interface SessionViewProps {
   sessionId?: string;
   worktreeId?: string;
   project?: Project;
+  projectTaskQueue?: React.ReactNode;
   mobileSidebarOpen?: boolean;
   mobileSidebarTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   onMobileSidebarClose?: () => void;
@@ -3749,6 +3751,7 @@ export function SessionView({
   sessionId,
   worktreeId,
   project,
+  projectTaskQueue,
   mobileSidebarOpen = false,
   mobileSidebarTriggerRef,
   onMobileSidebarClose,
@@ -3935,6 +3938,31 @@ export function SessionView({
   const PAGE_SIZE = 100;
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [models, setModels] = useState<Model[]>([]);
+  const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
+  const [coordinatorSwitch, setCoordinatorSwitch] = useState<{ provider: string; model: string } | null>(null);
+  const [handoff, setHandoff] = useState("");
+  const [switchingCoordinator, setSwitchingCoordinator] = useState(false);
+  const switchInFlight = useRef(false);
+  const requestCoordinatorSwitch = (provider: string, model: string) => {
+    if (provider === selectedProvider && model === selectedModel) return;
+    setHandoff("Current objective and decisions:\n\nOpen questions / blockers:\n\nWork needing immediate attention (links):\n");
+    setCoordinatorSwitch({ provider, model });
+  };
+  const confirmCoordinatorSwitch = async () => {
+    if (!sessionId || !coordinatorSwitch || switchInFlight.current) return;
+    switchInFlight.current = true;
+    setSwitchingCoordinator(true);
+    try {
+      const replacement = await switchCoordinator(projectId, sessionId, coordinatorSwitch.provider, coordinatorSwitch.model, handoff);
+      onOpenConversation?.(replacement);
+      setCoordinatorSwitch(null);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to switch coordinator");
+    } finally {
+      switchInFlight.current = false;
+      setSwitchingCoordinator(false);
+    }
+  };
   const [selectedModel, setSelectedModel] = useState<string>(
     initialComposerDraft.model ?? ""
   );
@@ -7701,7 +7729,9 @@ export function SessionView({
   // click can't double-fire. The current source is whichever
   // session owns the live stream, falling back to the route session
   // id when the stream is dormant (scrolled-back timeline).
-  const onBranch = handleBranchCurrent;
+  const onBranch = project?.coordinatorSessionId === sessionId
+    ? undefined
+    : handleBranchCurrent;
   const branching =
     (branchingSessionId !== null &&
       branchingSessionId === (activeStreamSessionId ?? sessionId)) ||
@@ -7763,7 +7793,7 @@ export function SessionView({
 
   const mobileSidebarTabs: { id: MobilePanel; label: string; icon: React.ReactNode }[] = [
     { id: "agent" as const, label: "Agent", icon: <MessageSquare className="h-4 w-4" /> },
-    ...(task ? [{ id: "task" as const, label: "Task", icon: <ListChecks className="h-4 w-4" /> }] : []),
+    ...((task || isCoordinator) ? [{ id: "task" as const, label: "Task", icon: <ListChecks className="h-4 w-4" /> }] : []),
     { id: "terminal" as const, label: "Terminal", icon: <TerminalSquare className="h-4 w-4" /> },
     ...(gitDiffFiles.length > 0 || branchDiffFiles.length > 0
       ? [{ id: "changes" as const, label: "Changes", icon: <Diff className="h-4 w-4" /> }]
@@ -7791,6 +7821,19 @@ export function SessionView({
 
   return (
     <>
+              {coordinatorSwitch && (
+                <div role="dialog" aria-modal="true" aria-label="Switch coordinator" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+                  <div className="w-full max-w-lg space-y-4 rounded-lg border bg-background p-6">
+                    <h2 className="font-semibold">Switch coordinator?</h2>
+                    <p className="text-sm text-muted-foreground">Controller will create a new coordinator session with the selected agent and model and make it this project's Coordinator. Add a short handoff below. The new coordinator can read tasks and project memory on demand.</p>
+                    <textarea aria-label="Coordinator handoff" maxLength={4000} value={handoff} onChange={(event) => setHandoff(event.target.value)} className="h-48 w-full rounded border bg-background p-2 text-sm" />
+                    <div className="flex justify-end gap-3">
+                      <button disabled={switchingCoordinator} onClick={() => setCoordinatorSwitch(null)}>Cancel</button>
+                      <button disabled={switchingCoordinator || !handoff.trim()} onClick={() => void confirmCoordinatorSwitch()}>{switchingCoordinator ? "Switching…" : "Create coordinator"}</button>
+                    </div>
+                  </div>
+                </div>
+              )}
       {sessionId && (
         <Dialog open={mobileSidebarOpen} onOpenChange={(open) => { if (!open) onMobileSidebarClose?.(); }}>
           <DialogContent
@@ -8060,6 +8103,7 @@ export function SessionView({
           {sessionId && onFocusSkip && onFocusDone && onToggleAutoAdvance ? (
             <FocusConversationControls
               variant="desktop"
+              navigation={isCoordinator ? <div className="max-h-80 overflow-auto">{projectTaskQueue}</div> : undefined}
               bindings={shortcutBindings}
               taskStatus={task?.status ?? null}
               autoAdvance={autoAdvance}
@@ -8340,7 +8384,7 @@ export function SessionView({
                           copiedId={copiedId === render.key ? render.key : null}
                           onCopy={() => copyStreamText(render.key, item.text)}
                           onBranch={
-                            render.key === lastStreamBranchableKey
+                            onBranch && render.key === lastStreamBranchableKey
                               ? () => onBranch()
                               : undefined
                           }
@@ -9030,12 +9074,12 @@ export function SessionView({
                           // locks back to the session's chosen
                           // provider.
                           onClick={() =>
-                            (!sessionId || unstarted) &&
+                            (!sessionId || unstarted || isCoordinator) &&
                             setShowProviderPicker(!showProviderPicker)
                           }
-                          disabled={!!sessionId && !unstarted}
+                          disabled={!!sessionId && !unstarted && !isCoordinator}
                           className={`flex min-w-0 max-w-full items-center gap-1 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors ${
-                            sessionId && !unstarted
+                            sessionId && !unstarted && !isCoordinator
                               ? "opacity-50 cursor-not-allowed"
                               : "hover:bg-accent hover:text-foreground"
                           }`}
@@ -9043,7 +9087,7 @@ export function SessionView({
                           <span className="truncate">
                             {agentProviders.find((p) => p.id === selectedProvider)?.name ?? selectedProvider}
                           </span>
-                          {(!sessionId || unstarted) && (
+                          {(!sessionId || unstarted || isCoordinator) && (
                             <ChevronDown className="h-3 w-3" />
                           )}
                         </button>
@@ -9056,6 +9100,11 @@ export function SessionView({
                                 onClick={() => {
                                   // Explicit provider choice: drop any staged
                                   // draft model so this provider's default loads.
+                                  if (isCoordinator && !unstarted) {
+                                    requestCoordinatorSwitch(p.id, p.id === selectedProvider ? selectedModel : "");
+                                    setShowProviderPicker(false);
+                                    return;
+                                  }
                                   pendingDraftModelRef.current = null;
                                   setSelectedProvider(p.id);
                                   setShowProviderPicker(false);
@@ -9212,6 +9261,11 @@ export function SessionView({
                                           onClick={() => {
                                             // Explicit model choice supersedes
                                             // any staged draft model.
+                                            if (isCoordinator && !unstarted) {
+                                              requestCoordinatorSwitch(selectedProvider, model.id);
+                                              setShowModelPicker(false);
+                                              return;
+                                            }
                                             pendingDraftModelRef.current = null;
                                             setSelectedModel(model.id);
                                             setShowModelPicker(false);
@@ -9308,7 +9362,7 @@ export function SessionView({
           >
             {/* Tab bar — desktop only; mobile uses the header tabs */}
             <div className="hidden md:flex h-9 shrink-0 items-center border-b border-border bg-[#1c1c1e] px-2 gap-1">
-              {task && (
+              {(task || isCoordinator) && (
                 <button
                   onClick={() => requestRightTab("task", { keepMobile: true })}
                   className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
@@ -9540,6 +9594,9 @@ export function SessionView({
                     worktreeId={worktreeId}
                   />
                 </div>
+              )}
+              {rightTab === "task" && isCoordinator && (
+                <div className="absolute inset-0 overflow-auto bg-background">{projectTaskQueue}</div>
               )}
               {rightTab === "task" && task && (
                 <div className="absolute inset-0 overflow-hidden bg-background">
