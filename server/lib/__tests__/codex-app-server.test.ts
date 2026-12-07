@@ -189,7 +189,7 @@ test("shared app-server scopes command environments to new and resumed threads",
       { "shell_environment_policy.set": { PORT_OFFSET: "0" } },
     ]);
   } finally {
-    manager.shutdown();
+    await manager.shutdown();
   }
 });
 
@@ -386,4 +386,15 @@ test("an exhausted writer retry is distinguishable and never starts or echoes a 
     assert.equal(child.requests.filter(r => r.method === "turn/start").length, 0);
     assert.deepEqual(events, []);
   } finally { manager.shutdown(); }
+});
+
+test("legacy Codex Plan values start default collaboration turns", async () => {
+  const { manager, children } = managerWith([healthy]);
+  const turn = await manager.startPlanTurn({ ...turnOptions, mode: "plan" }, () => {});
+  turn.done.catch(() => {});
+  const request = children[0].requests.find((request) => request.method === "turn/start");
+  assert.deepEqual(request?.params?.collaborationMode, {
+    mode: "default", settings: { model: "", reasoning_effort: null, developer_instructions: null },
+  });
+  await manager.shutdown();
 });
