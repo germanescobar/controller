@@ -686,10 +686,7 @@ exists and you need to locate it, message it, or watch it.
 - \`${cliPath} sessions children <parentId|self>\` — list the children of a session across every project × worktree.
 - \`${cliPath} sessions send <targetSessionId> <message> --from <parentId|self>\` — enqueue a durable user turn on an existing session without spawning a new one.
 - \`${cliPath} sessions start <message> --worktree <worktreeId> [--parent <id|self>] [--title <title>] [--provider <id>] [--inactivity-timeout <duration>]\` — start a session with an optional idle window such as \`20m\`. Supply a concise \`--title\` when spawning a child and keep the full task in \`<message>\`. With a parent and no explicit provider, the child inherits the parent's provider. The timeout persists on the session and applies to resumed turns.
-- \`${cliPath} sessions wake <sessionId|self> <message> [--delay <duration>] [--run-at <iso>]\` — enqueue a follow-up on a session, optionally held until a wall-clock deadline. Durations are \`30s\`, \`5m\`, \`1h\`, \`2d\`.
-- \`${cliPath} sessions goal set <sessionId|self> --condition <text> [--max-turns <n>] [--expires-at <iso>]\` — attach a completion condition the server re-evaluates after every turn.
-- \`${cliPath} sessions goal show <sessionId|self>\` — read the current goal and the evaluator's turn count.
-- \`${cliPath} sessions goal clear <sessionId|self>\` — drop the goal and stop the loop.
+- \`${cliPath} sessions wake <sessionId|self> <message> [--delay <duration>] [--run-at <iso>]\` — enqueue a follow-up on a session, held until a required future deadline. Durations are \`30s\`, \`5m\`, \`1h\`, \`2d\`.
 - \`${cliPath} sessions monitor start <sessionId|self> --description <text> --command <shell> [--on-line <regex>] [--timeout-ms <ms>] [--persistent]\` — spawn a long-running child process whose stdout lands in the session event log.
 - \`${cliPath} sessions monitor list <sessionId|self>\` — the monitors currently attached to a session.
 - \`${cliPath} sessions monitor stop <monitorId>\` — stop one monitor.
@@ -699,7 +696,6 @@ exists and you need to locate it, message it, or watch it.
 \`self\` resolves to the calling session's id through the
 \`\$CONTROLLER_SESSION_ID\` env var the orchestrator injects at spawn time
 (issue #375). Every session-id-taking verb accepts it: \`wake <self>\`,
-\`goal set <self>\` / \`show <self>\` / \`clear <self>\`, \`monitor start <self>\` /
 \`list <self>\`, in addition to \`start --parent self\`, \`list --parent self\`,
 \`children self\`, and \`send self\` / \`send … --from self\`. The
 only verb that does **not** accept \`self\` is \`monitor stop <monitorId>\`,
@@ -714,7 +710,6 @@ passing the literal string \`self\` to the server.
 \`\`\`sh
 # Anywhere you would write a session id, you can write \`self\`:
 ${cliPath} sessions wake self "Re-check the build" --delay 30s
-${cliPath} sessions goal set self --condition "all CI checks pass"
 ${cliPath} sessions monitor start self --description "CI" --command "gh pr checks --watch"
 \`\`\`
 
@@ -828,9 +823,6 @@ ${cliPath} sessions monitor start "\$SELF" \\
   --command "gh pr checks --watch" \\
   --on-line '^\\[CI\\] (passed|failed)\$'
 
-# 5. Stay on the task until a condition holds, then let the goal clear.
-${cliPath} sessions goal set "\$SELF" \\
-  --condition "all required CI checks on PR #42 are SUCCESS" --max-turns 5
 \`\`\`
 
 ## Notes
@@ -839,16 +831,12 @@ ${cliPath} sessions goal set "\$SELF" \\
   \`[/from: <parentTitle>] <controller-uri> <message>\` marker as the target's
   next user turn, so the child can link back to the parent conversation. It
   runs after the child's current turn, or immediately when the child is idle.
-- \`sessions wake\` with no \`--delay\` replays as soon as the live turn
-  finishes. Don't poll with short delays for work Controller already
-  notifies you about — use a monitor or a goal instead.
+- Wakes require a future deadline via \`--delay\` or \`--run-at\`.
 - Before ending a turn with pending work, register a Controller follow-up and
   check that the CLI returned success. A provider-native wait or background
   task cannot resume this Controller session after the turn ends. A monitor
   needs \`--on-line\` matching stdout to queue a follow-up. Do not promise a
   later report without a registered Controller follow-up.
-- A goal re-fires only while the queue is empty; \`--max-turns\` is the hard
-  ceiling and \`goal clear\` is the manual stop.
 - Monitors are capped at 8 per session and 1000 captured lines per monitor;
   \`--timeout-ms\` defaults to 5 minutes and maxes out at 1 hour.
 - The \`--flag=value\` shorthand is rejected on the sessions surfaces — use a

@@ -5,7 +5,6 @@ import { FocusConversationControls } from "../focus-conversation-controls.tsx";
 import type {
   Monitor,
   QueuedMessage,
-  SessionGoal,
   SessionChildSummary,
   SessionSummary,
 } from "../../api.ts";
@@ -28,8 +27,7 @@ function render(
     delayRunAt?: string | null;
     delayMessagePreview?: string | null;
     monitors?: Monitor[];
-    followUps?: QueuedMessage[];
-    goal?: SessionGoal | null;
+    wakes?: QueuedMessage[];
     navigation?: React.ReactNode;
   } = {},
 ) {
@@ -55,8 +53,7 @@ function render(
       delayRunAt={options.delayRunAt ?? null}
       delayMessagePreview={options.delayMessagePreview ?? null}
       monitors={options.monitors ?? []}
-      followUps={options.followUps ?? []}
-      goal={options.goal ?? null}
+      wakes={options.wakes ?? []}
       navigation={options.navigation}
     />,
   );
@@ -484,17 +481,29 @@ test("the runtime rows render after the relationships and after the action row",
   assert.ok(monitorPos > delayPos, "monitor row should follow delay row");
 });
 
-test("activity rows show every generated follow-up and the active goal compactly", () => {
+test("activity rows hide retired goals and unscheduled automation", () => {
   const html = render("desktop", {
-    followUps: [
+    wakes: [
       { id: "wake", origin: "wake", text: "Check CI", visibleText: "Check CI", provider: "codex", model: "gpt-6", mode: "default", attachmentIds: [], createdAt: "2026-10-18T00:00:00Z" },
       { id: "goal", origin: "goal", text: "Continue until green", visibleText: "Continue until green", provider: "codex", model: "gpt-6", mode: "default", attachmentIds: [], createdAt: "2026-10-18T00:00:00Z" },
     ],
-    goal: { sessionId: "s", condition: "CI is green", setAt: "2026-10-18T00:00:00Z", updatedAt: "2026-10-18T00:00:00Z", turnsEvaluated: 1 },
   });
-  assert.match(html, /Follow-ups \(2\)/);
-  assert.match(html, /Check CI/);
-  assert.match(html, /Continue until green/);
-  assert.match(html, /Goal: CI is green/);
+  assert.doesNotMatch(html, /Follow-ups/);
+  assert.doesNotMatch(html, /Check CI/);
+  assert.doesNotMatch(html, /Continue until green/);
+  assert.doesNotMatch(html, /Goal: CI is green/);
   assert.doesNotMatch(html, /Cancel follow-up/);
+});
+
+test("a scheduled wake appears once with its scheduled time", () => {
+  const runAt = "2027-01-01T12:00:00Z";
+  const html = render("desktop", {
+    delayRunAt: runAt,
+    delayMessagePreview: "Check scheduled CI",
+    wakes: [{ id: "wake", origin: "wake", runAt, text: "Check scheduled CI", visibleText: "Check scheduled CI", provider: "codex", model: "gpt-6", mode: "default", attachmentIds: [], createdAt: "2026-10-18T00:00:00Z" }],
+  });
+  assert.match(html, /Wakes \(1\)/);
+  assert.equal((html.match(/data-testid="focus-conversation-wakes"/g) ?? []).length, 1);
+  assert.match(html, /dateTime="2027-01-01T12:00:00Z"/);
+  assert.doesNotMatch(html, /Next run in|Follow-ups|Goal:/);
 });

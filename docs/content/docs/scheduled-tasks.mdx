@@ -1,6 +1,6 @@
 ---
 title: Scheduled tasks
-description: Continue a session later, keep it working toward a goal, or watch a command for changes.
+description: Continue a session later, watch a command for changes.
 ---
 
 Controller can continue an existing session without starting a new conversation.
@@ -20,7 +20,7 @@ The follow-up waits until the delay passes, then Controller starts it on a
 scheduler tick. Messages sent to the same session while it waits can run
 first; the pending follow-up does not hold up the message queue. Durations
 include `30s`, `5m`, `1h`, and `2d`. You can use `--run-at <iso>` for a
-specific time instead. The message is a positional
+specific future time instead. One of these future deadlines is required. The message is a positional
 argument, so put it in quotes when it contains spaces.
 
 List pending follow-ups or cancel one by the ID printed by `wake`:
@@ -31,28 +31,13 @@ controller sessions queue list self --json
 controller sessions queue remove self <messageId>
 ```
 
-The queue includes messages from the user, wakes, goals, sends, and monitors.
+The queue includes user messages, scheduled wakes, sends, and monitor triggers.
+Legacy goal and unscheduled wake entries remain inert.
 `list` shows each ID, origin, run time, and message text; `--json` emits the
 full queue as a JSON array. `remove` succeeds only while the message is still
-queued. It does not interrupt a running session. Clearing a goal or stopping
+queued. It does not interrupt a running session. Stopping
 a monitor stops future messages from that source, but any messages already
 queued remain until they run or you remove them.
-
-## Keep working toward a goal
-
-Use `goal` when the session should continue until a condition is met:
-
-```bash
-controller sessions goal set self \
-  --condition "all required CI checks on PR #123 are SUCCESS" \
-  --max-turns 5
-```
-
-After each turn, Controller evaluates the condition. If it is met, the goal
-clears. Otherwise, Controller queues another turn when the session's queue is
-empty. `--max-turns` limits the evaluations; `--expires-at <iso>` sets an
-absolute deadline. Use `controller sessions goal show self` to inspect the
-goal or `controller sessions goal clear self` to stop it.
 
 ## Watch a command
 
@@ -86,24 +71,17 @@ use `--on-line` to queue a new turn when a matching line arrives.
 ## Example: stay with a PR until CI passes
 
 Finish implementation, push, open the PR, and check CI in the current turn.
-Only if CI is still pending and no actionable work remains, attach a goal and
-queue a later check:
+Only if CI is still pending and no actionable work remains, queue a later check:
 
 ```bash
 gh pr create --fill
-controller sessions goal set self \
-  --condition "all required CI checks on PR #123 are SUCCESS" \
-  --max-turns 5
 controller sessions wake self \
   "Check gh pr checks 123. If all checks pass, finish. If one fails, read its log, fix it, and push again." \
   --delay 30s
 ```
 
 When the delayed turn runs, the agent checks CI and fixes failures in that turn,
-yielding only while waiting for CI. At the end of each turn, Controller evaluates
-the goal. It clears the goal when
-the checks pass, or queues another turn while the goal remains active, up to
-the turn limit. For a command that announces a final status, a monitor with
+yielding only while waiting for CI. Schedule another future wake if needed. For a command that announces a final status, a monitor with
 `--on-line` can queue the follow-up as soon as that line appears.
 
 ## Where to inspect state
@@ -112,7 +90,7 @@ On macOS, Controller's default state directory is
 `~/Library/Application Support/Controller` (or `CONTROLLER_HOME` if set):
 
 - Delayed wakes live in `queues/<sessionId>.json` with a `runAt` time.
-- Goals live in `goals/<sessionId>.json`.
+- Legacy goal sidecars in `goals/<sessionId>.json` are preserved but inert.
 - Monitor output lives in the session event log. Active monitor processes are
   held in memory and do not survive a server restart.
 
