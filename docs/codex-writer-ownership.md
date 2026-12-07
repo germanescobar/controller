@@ -20,3 +20,18 @@ not retried because their delivery may be ambiguous.
 Outstanding: a conflict exceeding that retry window still follows the existing
 failure path; durable queue recovery for that case and full live Controller
 wake verification remain required before this task is complete.
+
+Session approval grants are stored under
+`<Controller home>/codex-approval-grants/<provider thread id>/` as hashed scope
+markers. A later turn, including one served by another Controller process,
+automatically answers matching approval requests. Grants require the same tool
+kind, working directory, command environment and approval context; commands
+match exactly, and file approvals require an explicit absolute `grantRoot`.
+Request ids and timing do not affect matching. The injected
+`CONTROLLER_SESSION_ID` is excluded because it is absent on the first turn and
+thread identity already scopes the grant. Other environment changes require a
+new approval. Allow-once and denied decisions never create grants. Requests
+without enough scope information (including file changes without `grantRoot`)
+continue to prompt. A failed grant write keeps the request pending so the user
+can retry or choose Allow once. The store contains hashes, not command text or
+environment values.

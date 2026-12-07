@@ -12,6 +12,7 @@ import {
   type AgentUserInputQuestion,
   type ClaudeApprovalDecision,
 } from "./agents.js";
+import { approvalFingerprint, codexApprovalGrants, type CodexApprovalGrants } from "./codex-approval-grants.js";
 import { childProcessEnv } from "./shell-env.js";
 import {
   DEFAULT_AUTO_APPROVE,
@@ -96,6 +97,7 @@ const DEFAULT_CALL_TIMEOUTS: CallTimeouts = {
 export interface CodexAppServerManagerOptions {
   spawnAppServer?: SpawnAppServer;
   timeouts?: CallTimeouts;
+  approvalGrants?: CodexApprovalGrants;
 }
 
 interface PendingUserInputRequest {
@@ -112,6 +114,8 @@ interface PendingUserInputRequest {
 interface PendingApproval {
   jsonRpcId: JsonRpcId;
   kind: "command" | "fileChange";
+  fingerprint?: string;
+  submitting?: boolean;
 }
 
 interface SessionRuntime {
@@ -121,6 +125,8 @@ interface SessionRuntime {
   mode: "default" | "plan";
   startedEmitted: boolean;
   turnInProgress: boolean;
+  approvalGrants: Set<string>;
+  env: Record<string, string>;
   currentTurnId?: string;
   listeners: Set<(event: AgentStreamEvent) => void>;
   pendingUserInput?: PendingUserInputRequest;
@@ -206,10 +212,12 @@ export class CodexAppServerManager {
   private readonly codexProvider = getAgentProvider("codex");
   private readonly spawnAppServer: SpawnAppServer;
   private readonly timeouts: CallTimeouts;
+  private readonly approvalGrants: CodexApprovalGrants;
 
   constructor(options: CodexAppServerManagerOptions = {}) {
     this.spawnAppServer = options.spawnAppServer ?? spawnCodexAppServer;
     this.timeouts = options.timeouts ?? DEFAULT_CALL_TIMEOUTS;
+    this.approvalGrants = options.approvalGrants ?? codexApprovalGrants;
   }
 
   /** Stop the process and clear its thread state when the manager is disposed. */
@@ -237,10 +245,13 @@ export class CodexAppServerManager {
         : await this.createSession(options);
     }
 
+    const grants = await this.approvalGrants.load(runtime.threadId);
     if (runtime.turnInProgress) {
       throw new Error("A Codex turn is already in progress for this session");
     }
 
+    runtime.approvalGrants = grants;
+    runtime.env = options.env;
     runtime.cwd = options.cwd;
     runtime.mode = options.mode ?? "plan";
     // `run.started` is a turn-level event in our UI/persistence layer, so we
@@ -370,10 +381,20 @@ export class CodexAppServerManager {
     if (!runtime || !pending) {
       throw new Error("No pending approval matches this request.");
     }
-    runtime.pendingApprovals.delete(requestId);
-    this.sendResponse(pending.jsonRpcId, {
-      decision: mapApprovalDecision(decision),
-    });
+    if (pending.submitting) throw new Error("This approval is already being submitted.");
+    pending.submitting = true;
+    try {
+      if (decision === "always_allow" && pending.fingerprint) {
+        await this.approvalGrants.remember(runtime.threadId, pending.fingerprint);
+        runtime.approvalGrants.add(pending.fingerprint);
+      }
+      this.sendResponse(pending.jsonRpcId, {
+        decision: mapApprovalDecision(decision),
+      });
+      runtime.pendingApprovals.delete(requestId);
+    } finally {
+      pending.submitting = false;
+    }
   }
 
   /**
@@ -388,7 +409,12 @@ export class CodexAppServerManager {
     params: Record<string, unknown>
   ) {
     const requestId = String(jsonRpcId);
-    runtime.pendingApprovals.set(requestId, { jsonRpcId, kind });
+    const fingerprint = approvalFingerprint(kind, params, runtime.cwd, runtime.env);
+    if (fingerprint && runtime.approvalGrants.has(fingerprint)) {
+      this.sendResponse(jsonRpcId, { decision: "acceptForSession" });
+      return;
+    }
+    runtime.pendingApprovals.set(requestId, { jsonRpcId, kind, fingerprint });
     const itemId = typeof params.itemId === "string" ? params.itemId : "";
     this.emit(runtime, {
       type: "tool.approval_requested",
@@ -467,6 +493,8 @@ export class CodexAppServerManager {
       mode: options.mode ?? "plan",
       startedEmitted: false,
       turnInProgress: false,
+      approvalGrants: new Set(),
+      env: options.env,
       listeners: new Set(),
       pendingApprovals: new Map(),
       parseEvent: this.codexProvider?.createParser?.() ?? (() => null),
@@ -506,6 +534,8 @@ export class CodexAppServerManager {
       mode: options.mode ?? "plan",
       startedEmitted: false,
       turnInProgress: false,
+      approvalGrants: new Set(),
+      env: options.env,
       listeners: new Set(),
       pendingApprovals: new Map(),
       parseEvent: this.codexProvider?.createParser?.() ?? (() => null),
