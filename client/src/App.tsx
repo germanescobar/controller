@@ -160,7 +160,6 @@ function AppBody() {
   const sessionSidebarTriggerRef = useRef<HTMLButtonElement>(null);
   const [mobileSessionHeading, setMobileSessionHeading] = useState<{ sessionId: string; title: string; context: string } | null>(null);
   const [prPanelRequest, setPrPanelRequest] = useState<{ worktreeId: string; id: number } | null>(null);
-  const [sidebarRefreshKey, setSidebarRefreshKey] = useState(0);
   const tasksStore = useTasks();
   const tasksRef = useRef<TaskView[]>(tasksStore.tasks);
   tasksRef.current = tasksStore.tasks;
@@ -330,102 +329,16 @@ function AppBody() {
 
   useEffect(loadProjects, [loadProjects]);
 
-  // Project lifecycle event stream (issue #210). Subscribes when an
-  // active project is set, refetches the relevant slice of state when
-  // an event lands. The events themselves are "the data on disk
-  // changed" — debounce a burst (e.g. session-add + first user_message
-  // + a title pin) into a single refetch so the sidebar doesn't
-  // thrash. The sidebar consumes `pendingProjectRefreshes` and does a
-  // *targeted* refetch (one worktree's sessions, or one project's
-  // worktrees) instead of re-walking every worktree on every event —
-  // with many worktrees the old N+1 walk saturated the server with
-  // parallel `GET /sessions?worktreeId=…` requests.
-  //
-  // We accumulate every scope touched during the debounce window into
-  // a single payload rather than publishing only the final event.
-  // The old full-reload behaviour made coalescing safe because every
-  // worktree got walked anyway, but a targeted handler that only sees
-  // the last event would silently drop earlier targets in the burst
-  // (e.g. session_added in worktree A and session_added in worktree B
-  // 20 ms apart would refresh only B). Tracking every scope costs
-  // O(K) per burst (K = distinct targets in the window, typically 1)
-  // and preserves the targeted-refresh benefit.
-  type SessionScope = { projectId: string; worktreeId: string };
-  type RefreshScopes = {
-    counter: number;
-    sessions: SessionScope[];
-    worktrees: string[];
-    hasProjectEvent: boolean;
-  };
-  const [pendingProjectRefreshes, setPendingProjectRefreshes] =
-    useState<RefreshScopes | null>(null);
-  const eventsCounterRef = useRef(0);
-  const pendingSessionsRef = useRef<Map<string, SessionScope>>(new Map());
-  const pendingWorktreesRef = useRef<Set<string>>(new Set());
-  const pendingProjectsRef = useRef<boolean>(false);
+  // Coalesce lifecycle events for the project list and relationship panel.
   const eventsDebounceRef = useRef<number | null>(null);
-  const sessionScopeKey = (s: SessionScope) =>
-    `${s.projectId}\u0000${s.worktreeId}`;
+  const pendingProjectsRef = useRef(false);
   const scheduleEventsRefetch = useCallback((event: ProjectEvent) => {
-    // Record this event's scope into the pending sets *before*
-    // scheduling the debounced flush, so a burst that arrives within
-    // the 50 ms window accumulates every target rather than just the
-    // last one.
-    switch (event.type) {
-      case "session_added":
-      case "session_removed":
-      case "session_updated":
-        pendingSessionsRef.current.set(
-          sessionScopeKey({ projectId: event.projectId, worktreeId: event.worktreeId }),
-          { projectId: event.projectId, worktreeId: event.worktreeId },
-        );
-        break;
-      case "worktree_added":
-      case "worktree_removed":
-      case "worktree_updated":
-        pendingWorktreesRef.current.add(event.projectId);
-        break;
-      case "project_added":
-      case "project_updated":
-      case "project_removed":
-        pendingProjectsRef.current = true;
-        break;
-    }
-    if (eventsDebounceRef.current !== null) {
-      window.clearTimeout(eventsDebounceRef.current);
-    }
+    if (["project_added", "project_updated", "project_removed"].includes(event.type)) pendingProjectsRef.current = true;
+    if (eventsDebounceRef.current !== null) window.clearTimeout(eventsDebounceRef.current);
     eventsDebounceRef.current = window.setTimeout(() => {
       eventsDebounceRef.current = null;
-      // Project-lifecycle events change the sidebar's project list;
-      // the rest live under an active project so the sidebar's
-      // targeted refetch picks them up. Refreshing the projects list
-      // triggers `loadAll` via its `projects` dep.
-      if (pendingProjectsRef.current) {
-        loadProjects();
-      }
-      const sessions = Array.from(pendingSessionsRef.current.values());
-      const worktrees = Array.from(pendingWorktreesRef.current);
-      const hasProjectEvent = pendingProjectsRef.current;
-      pendingSessionsRef.current = new Map();
-      pendingWorktreesRef.current = new Set();
+      if (pendingProjectsRef.current) loadProjects();
       pendingProjectsRef.current = false;
-      if (sessions.length === 0 && worktrees.length === 0 && !hasProjectEvent) {
-        return;
-      }
-      eventsCounterRef.current += 1;
-      setPendingProjectRefreshes({
-        counter: eventsCounterRef.current,
-        sessions,
-        worktrees,
-        hasProjectEvent,
-      });
-      // Issue #384: refresh the cached session-relationships
-      // (parent + children) so a child session that just spawned
-      // or finished in another tab is reflected in the floating
-      // focus panel on the next render. The events stream is the
-      // single source of truth for session lifecycle changes
-      // (issue #210), so this is the canonical place to bump the
-      // store from.
       bumpRelationshipsRefresh();
     }, 50);
   }, [loadProjects]);
@@ -520,13 +433,6 @@ function AppBody() {
     }
   };
 
-  const handleNewThread = (projectId: string, worktreeId?: string) => {
-    if (setView({ page: "session", projectId, worktreeId })) {
-      setActiveProjectId(projectId);
-      closeSidebar();
-    }
-  };
-
   const handleProjectCreated = () => {
     loadProjects();
     setView({ page: "empty" });
@@ -537,24 +443,6 @@ function AppBody() {
     loadProjects();
     setView({ page: "session", projectId: project.id });
     closeSidebar();
-  };
-
-  /**
-   * Open the dedicated archive view for a project. Used by the
-   * sidebar's "Show archived" link under the project's worktree
-   * list. The view is project-scoped — there is no cross-project
-   * archive page — so the caller passes the project id and we
-   * keep the navigation self-contained. We also flip
-   * `activeProjectId` so the existing project-events SSE stream
-   * keeps the sidebar in sync with the archive view: a restore
-   * that happens in the archive view should re-add the row to the
-   * sidebar without waiting for a manual refetch.
-   */
-  const handleShowArchived = (projectId: string) => {
-    if (setView({ page: "archived-worktrees", projectId })) {
-      setActiveProjectId(projectId);
-      closeSidebar();
-    }
   };
 
   const activeView = view;
@@ -628,7 +516,6 @@ function AppBody() {
 
     try {
       await archiveSession(projectId, sessionId, worktreeId);
-      setSidebarRefreshKey((key) => key + 1);
       void tasksStore.refresh();
       loadProjects();
       const stillViewingSession = viewRef.current.page === "session" &&
@@ -711,7 +598,6 @@ function AppBody() {
     try {
       const created = await createTaskSession(task.id);
       handleSelectSession(created.projectId, created.sessionId, created.worktreeId);
-      setSidebarRefreshKey((key) => key + 1);
       void tasksStore.refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to start a session on the task");
@@ -732,7 +618,6 @@ function AppBody() {
     if (!task) return;
     try {
       await deleteWorktree(task.projectId, task.worktreeId);
-      setSidebarRefreshKey((key) => key + 1);
       toast.success(`Removed worktree ${task.worktreeName}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to remove the worktree");
@@ -865,18 +750,13 @@ function AppBody() {
         <Sidebar
           projects={projects}
           activeProjectId={activeProjectId}
-          activeWorktreeId={activeView.page === "session" ? activeView.worktreeId : undefined}
           activeSessionId={activeView.page === "session" ? activeView.sessionId : undefined}
-          onSelectSession={handleSelectSession}
-          onNewThread={handleNewThread}
-          onOpenPullRequest={handleOpenPullRequest}
           onNewProject={() => {
             if (setView({ page: "new-project" })) closeSidebar();
           }}
           onEditProject={(projectId) => {
             if (setView({ page: "edit-project", projectId })) closeSidebar();
           }}
-          onShowArchived={handleShowArchived}
           onProjectsChanged={loadProjects}
           onSettings={() => {
             if (setView({ page: "settings", section: "agents" })) closeSidebar();
@@ -895,8 +775,6 @@ function AppBody() {
             handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)
           }
           onOpenCoordinator={(projectId) => void handleOpenCoordinator(projectId)}
-          refreshKey={sidebarRefreshKey}
-          pendingProjectRefreshes={pendingProjectRefreshes}
         />
       </div>
 
@@ -1028,7 +906,6 @@ function AppBody() {
             onReopenTask={(task) => void handleReopenTask(task)}
             onNewTaskSession={(task) => void handleNewTaskSession(task)}
             onOpenConversation={handleOpenConversation}
-            onTitleChange={() => setSidebarRefreshKey((key) => key + 1)}
             onArchive={handleArchiveCurrentSession}
             onDiffSummary={setMobileDiffSummary}
             onSourceEditorDirtyChange={(dirty) => {
