@@ -242,10 +242,10 @@ export function FocusConversationControls({
       data-testid={`focus-conversation-controls-${variant}`}
       className={cn(
         "gap-2 overflow-hidden border-blue-500/20 bg-background/95 backdrop-blur",
-        variant === "desktop" && navigation && "w-72 max-w-[calc(100%-2rem)]",
         variant === "sidebar"
           ? "relative flex flex-col items-stretch rounded-lg border px-3 py-2 md:hidden"
           : "absolute right-4 top-4 z-20 hidden flex-col items-stretch rounded-lg border px-3 py-2 shadow-lg md:flex",
+        variant === "desktop" && navigation && "w-72 max-w-[calc(100%-2rem)] gap-1 border-sidebar-border bg-sidebar px-2 py-1.5",
       )}
     >
       {countdown ? (

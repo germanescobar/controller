@@ -7858,7 +7858,7 @@ export function SessionView({
                   onToggleAutoAdvance={onToggleAutoAdvance}
                   countdown={conversationFocusCountdown}
                   parent={relationships?.parentSession ?? null}
-                  children={relationships?.children ?? []}
+                  children={isCoordinator ? [] : relationships?.children ?? []}
                   currentProjectId={projectId}
                   onOpenConversation={(target) => { onMobileSidebarClose?.(); onOpenConversation?.(target); }}
                   delayRunAt={sessionRuntime.delayRunAt}
@@ -8102,7 +8102,7 @@ export function SessionView({
               onToggleAutoAdvance={onToggleAutoAdvance}
               countdown={conversationFocusCountdown}
               parent={relationships?.parentSession ?? null}
-              children={relationships?.children ?? []}
+              children={isCoordinator ? [] : relationships?.children ?? []}
               currentProjectId={projectId}
               onOpenConversation={onOpenConversation}
               delayRunAt={sessionRuntime.delayRunAt}

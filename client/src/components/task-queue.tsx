@@ -16,6 +16,8 @@ import { buildTaskQueue, type TaskView } from "../../../shared/tasks.ts";
 interface TaskQueueProps {
   tasks: TaskView[];
   projectId?: string;
+  compact?: boolean;
+  showBoard?: boolean;
   activeSessionId?: string;
   boardOpen: boolean;
   onOpenBoard: () => void;
@@ -27,6 +29,8 @@ interface TaskQueueProps {
 export function TaskQueue({
   tasks,
   projectId,
+  compact = false,
+  showBoard = true,
   activeSessionId,
   boardOpen,
   onOpenBoard,
@@ -38,8 +42,8 @@ export function TaskQueue({
   const empty =
     sections.needsAttention.length + sections.inReview.length + sections.running.length === 0;
   return (
-    <div className="flex flex-col pb-3" data-testid="task-queue">
-      <button
+    <div className={cn("flex flex-col pb-3", compact && "pb-0")} data-testid="task-queue">
+      {showBoard && <button
         type="button"
         onClick={onOpenBoard}
         className={cn(
@@ -51,18 +55,19 @@ export function TaskQueue({
       >
         <LayoutGrid className="h-4 w-4 text-muted-foreground" />
         <span>Task Board</span>
-      </button>
+      </button>}
       {empty ? (
         <span className="px-3 py-2 text-xs text-muted-foreground">No active tasks</span>
       ) : null}
-      <QueueSection title="Needs attention" tasks={sections.needsAttention} {...{ activeSessionId, onOpenTask, onMarkDone, onOpenPullRequest }} />
-      <QueueSection title="In Review" tasks={sections.inReview} {...{ activeSessionId, onOpenTask, onMarkDone, onOpenPullRequest }} />
-      <QueueSection title="Running" tasks={sections.running} {...{ activeSessionId, onOpenTask, onMarkDone, onOpenPullRequest }} />
+      <QueueSection title="Needs attention" tasks={sections.needsAttention} {...{ compact, activeSessionId, onOpenTask, onMarkDone, onOpenPullRequest }} />
+      <QueueSection title="In Review" tasks={sections.inReview} {...{ compact, activeSessionId, onOpenTask, onMarkDone, onOpenPullRequest }} />
+      <QueueSection title="Running" tasks={sections.running} {...{ compact, activeSessionId, onOpenTask, onMarkDone, onOpenPullRequest }} />
     </div>
   );
 }
 
 function QueueSection({
+  compact,
   title,
   tasks,
   activeSessionId,
@@ -70,6 +75,7 @@ function QueueSection({
   onMarkDone,
   onOpenPullRequest,
 }: {
+  compact: boolean;
   title: string;
   tasks: TaskView[];
   activeSessionId?: string;
@@ -80,13 +86,14 @@ function QueueSection({
   if (tasks.length === 0) return null;
   return (
     <div className="flex flex-col gap-0.5" data-testid={`task-queue-section-${title}`}>
-      <span className="px-3 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+      <span className={cn("px-3 pb-1 pt-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground", compact && "px-2 pt-1.5")}>
         {title} <span className="text-muted-foreground/70">{tasks.length}</span>
       </span>
       {tasks.map((task) => (
         <TaskQueueRow
           key={task.id}
           task={task}
+          compact={compact}
           active={Boolean(activeSessionId && task.sessionIds.includes(activeSessionId))}
           onOpen={() => onOpenTask(task)}
           onMarkDone={() => onMarkDone(task)}
@@ -98,12 +105,14 @@ function QueueSection({
 }
 
 function TaskQueueRow({
+  compact,
   task,
   active,
   onOpen,
   onMarkDone,
   onOpenPullRequest,
 }: {
+  compact: boolean;
   task: TaskView;
   active: boolean;
   onOpen: () => void;
@@ -117,6 +126,7 @@ function TaskQueueRow({
         onClick={onOpen}
         className={cn(
           "flex min-w-0 flex-1 items-start justify-between gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors",
+          compact && "px-2 py-1.5",
           active
             ? "bg-sidebar-accent text-sidebar-foreground"
             : "text-sidebar-foreground/80 hover:bg-sidebar-accent",
@@ -128,7 +138,7 @@ function TaskQueueRow({
             className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-left">{task.title}</span>
+            <span className="block truncate text-left" title={task.title}>{task.title}</span>
             <span className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
               <span className="min-w-0 flex-1 truncate text-left">
                 {task.projectName} / {task.worktreeName}

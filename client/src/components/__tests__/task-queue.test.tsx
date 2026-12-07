@@ -75,3 +75,10 @@ test("project queue excludes other projects and Done tasks", () => {
   assert.match(html, /Task mine/);
   assert.doesNotMatch(html, /Task other|Task done/);
 });
+
+test("compact project queue keeps task rows and grouping without the Task Board action", () => {
+  const html = renderToStaticMarkup(<TaskQueue compact showBoard={false} tasks={[task("mine", "needs_attention"), task("other", "running", { projectId: "other" })]} projectId="p" boardOpen={false} onOpenBoard={() => {}} onOpenTask={() => {}} onMarkDone={() => {}} onOpenPullRequest={() => {}} />);
+  assert.match(html, /Task mine/);
+  assert.match(html, /Needs attention/);
+  assert.doesNotMatch(html, /Task Board|Task other/);
+});

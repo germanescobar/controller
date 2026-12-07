@@ -872,7 +872,7 @@ function AppBody() {
             sessionId={activeView.sessionId}
             worktreeId={activeView.worktreeId}
             onCoordinatorChanged={() => void loadProjects()}
-            projectTaskQueue={<TaskQueue tasks={tasksStore.tasks} projectId={activeView.projectId} boardOpen={false} onOpenBoard={handleOpenBoard} onOpenTask={openTask} onMarkDone={(task) => void completeTask(task)} onOpenPullRequest={(task) => handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)} />}
+            projectTaskQueue={<TaskQueue compact showBoard={false} tasks={tasksStore.tasks} projectId={activeView.projectId} boardOpen={false} onOpenBoard={handleOpenBoard} onOpenTask={openTask} onMarkDone={(task) => void completeTask(task)} onOpenPullRequest={(task) => handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)} />}
             project={projects.find((p) => p.id === activeView.projectId)}
             mobileSidebarOpen={sessionSidebarOpen}
             mobileSidebarTriggerRef={sessionSidebarTriggerRef}
