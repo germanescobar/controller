@@ -13,3 +13,12 @@ test("chat Markdown preserves artifact and remote images while sanitizing unsafe
   assert.doesNotMatch(html, /src="(?:file:|javascript:)/);
   assert.match(html, /unsafe \(image unavailable\)/);
 });
+
+test("browser completion directive examples remain readable in prose and code", () => {
+  const directive = '::browser-complete{title="Verified page"}';
+  const html = renderToStaticMarkup(<ReactMarkdown>{
+    `Example: ${directive}\n\n\`${directive}\`\n\n\`\`\`text\n${directive}\n\`\`\``
+  }</ReactMarkdown>);
+  assert.equal(html.split("::browser-complete").length - 1, 3);
+  assert.match(html, /<pre><code class="language-text">/);
+});
