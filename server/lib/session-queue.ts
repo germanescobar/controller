@@ -19,6 +19,8 @@ import {
 
 export interface QueuedMessage {
   id: string;
+  /** Backoff for a retryable pre-start provider conflict. */
+  retryAfter?: string;
   /** Origin of the queued turn. Missing on entries written before this field existed. */
   origin?: "user" | "wake" | "goal" | "send" | "monitor";
   /** Message handed to the agent (skill block already prepended server-side). */
@@ -195,27 +197,45 @@ export function isQueuedMessageReady(message: QueuedMessage, now = Date.now()): 
  *
  * Deferred wakes retain their queue position until due, but cannot block
  * later ready messages. Selection and removal share the per-session lock.
+ * With retainCodex, the caller must hold the cross-process run lease and
+ * acknowledge with removeFromQueue on run.started. Pre-start conflicts can
+ * then leave the original record durable and in position for a later retry.
  */
 export async function dequeueFirst(
-  sessionId: string
+  sessionId: string,
+  options: { retainCodex?: boolean } = {}
 ): Promise<QueuedMessage | null> {
   return withLock(sessionId, async () => {
     if (await readQueuePause(sessionId)) return null;
     const queue = await readQueue(sessionId);
-    const now = Date.now();
-    // Human messages and deliberate cross-session sends take precedence over
-    // automation already waiting in the queue. Keep FIFO within each group.
-    const messagingIndex = queue.findIndex((message) =>
-      (message.origin == null || message.origin === "user" || message.origin === "send") &&
-      isQueuedMessageReady(message, now)
-    );
-    const index = messagingIndex !== -1
-      ? messagingIndex
-      : queue.findIndex((message) => isQueuedMessageReady(message, now));
-    if (index === -1) return null;
-    const [first] = queue.splice(index, 1);
-    await writeQueue(sessionId, queue);
+    const first = firstReadyQueuedMessage(queue);
+    if (!first) return null;
+    if (!options.retainCodex || first.provider !== "codex") {
+      queue.splice(queue.indexOf(first), 1);
+      await writeQueue(sessionId, queue);
+    }
     return first;
+  });
+}
+
+/* Human messages and deliberate sends retain precedence over automation,
+ * with FIFO within each group. Backoff holds the selected item's position
+ * within that order while the previous provider owner is exiting. */
+export function firstReadyQueuedMessage(queue: QueuedMessage[], now = Date.now()): QueuedMessage | null {
+  const messaging = queue.find(message =>
+    (message.origin == null || message.origin === "user" || message.origin === "send") &&
+    isQueuedMessageReady(message, now));
+  const first = messaging ?? queue.find(message => isQueuedMessageReady(message, now));
+  return first && (!first.retryAfter || Date.parse(first.retryAfter) <= now) ? first : null;
+}
+
+export function deferQueuedMessage(sessionId: string, messageId: string, retryAfter: string): Promise<void> {
+  return withLock(sessionId, async () => {
+    const queue = await readQueue(sessionId);
+    const message = queue.find(message => message.id === messageId);
+    if (!message) throw new Error(`Queued message ${messageId} disappeared before retry`);
+    message.retryAfter = retryAfter;
+    await writeQueue(sessionId, queue);
   });
 }
 

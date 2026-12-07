@@ -307,7 +307,7 @@ test("session grants survive turn cleanup and a different Controller manager wit
     assert.equal(children[0].killed, true);
     events.length = 0;
 
-    const resumed = await second.startPlanTurn({ ...turnOptions, env: { ...turnOptions.env, CONTROLLER_SESSION_ID: initial.sessionId }, resumeSessionId: initial.sessionId }, e => events.push(e));
+    const resumed = await second.startPlanTurn({ ...turnOptions, env: { ...turnOptions.env, CONTROLLER_SESSION_ID: initial.sessionId, CONTROLLER_TASK_ID: "task-created-after-first-turn", CONTROLLER_SERVER_URL: "http://localhost:3355" }, resumeSessionId: initial.sessionId }, e => events.push(e));
     request(children[1], 200, "command", command);
     request(children[1], 201, "fileChange", file);
     assert.equal(events.filter(e => e.type === "tool.approval_requested").length, 0);
@@ -368,5 +368,22 @@ test("a failed durable grant write leaves the approval pending for retry", async
       threadId: turn.sessionId, turn: { id: "turn-1", status: "completed" },
     } }) + "\n");
     await turn.done;
+  } finally { manager.shutdown(); }
+});
+
+test("an exhausted writer retry is distinguishable and never starts or echoes a turn", async () => {
+  const { CodexWriterConflictError } = await import("../codex-app-server.js");
+  const child = new FakeChild((request, child) => {
+    if (request.method === "thread/resume" && request.id !== undefined) {
+      child.fail(request.id, "thread thread-1 already has an active writer");
+    } else healthy(request, child);
+  });
+  const manager = new CodexAppServerManager({ spawnAppServer: async () => child, writerRetryMs: 0 });
+  const events: AgentStreamEvent[] = [];
+  try {
+    await assert.rejects(manager.startPlanTurn({ ...turnOptions, resumeSessionId: "thread-1" }, e => events.push(e)), CodexWriterConflictError);
+    assert.equal(child.requests.filter(r => r.method === "thread/resume").length, 1);
+    assert.equal(child.requests.filter(r => r.method === "turn/start").length, 0);
+    assert.deepEqual(events, []);
   } finally { manager.shutdown(); }
 });

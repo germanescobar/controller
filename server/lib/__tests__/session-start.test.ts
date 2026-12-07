@@ -1133,6 +1133,7 @@ interface FakeCodexOptions {
    */
   turnStartParamsFile?: string;
   threadStartParamsFile?: string;
+  completionGateFile?: string;
 }
 
 /**
@@ -1165,6 +1166,7 @@ async function installFakeCodex(
 const fs = require("node:fs");
 
 const argvFile = ${JSON.stringify(options.argvFile)};
+const completionGateFile = ${JSON.stringify(options.completionGateFile ?? "")};
 const sessionId = ${JSON.stringify(options.sessionId)};
 const turnStartParamsFile = ${JSON.stringify(turnStartParamsFile)};
 const threadStartParamsFile = ${JSON.stringify(threadStartParamsFile)};
@@ -1281,14 +1283,21 @@ if (isAppServer) {
           reply(req.id, { turn: { id: turnId } });
           // Emit the lifecycle event the parser turns into \`run.completed\`.
           const threadId = req.params && req.params.threadId;
-          send({
+          const complete = () => {
+            if (completionGateFile && !fs.existsSync(completionGateFile)) {
+              setTimeout(complete, 10);
+              return;
+            }
+            send({
             jsonrpc: "2.0",
             method: "turn/completed",
             params: {
               threadId,
               turn: { id: turnId, status: "completed" },
             },
-          });
+            });
+          };
+          complete();
         } else {
           reply(req.id, {});
         }
@@ -1526,4 +1535,61 @@ test("brand-new Codex session with image and file attachments uses app-server ap
       }
     );
   }
+});
+
+test("queued Codex pre-start conflicts retain the original wake and transcript until retry succeeds", async () => {
+  const sessionId = "codex-queued-conflict";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await installFakeCodex(binDir, { argvFile: path.join(homeDir, "argv"), sessionId, completionGateFile: path.join(homeDir, "complete") });
+  }, async ({ projectId, worktreeId, projectPath, homeDir }) => {
+    const { saveSession, getEvents } = await import("../sessions.js");
+    const { enqueue, listQueue, deferQueuedMessage } = await import("../session-queue.js");
+    const { advanceSessionQueueFromConsumer } = await import("../../routes/sessions.js");
+    const { codexAppServerManager, CodexWriterConflictError } = await import("../codex-app-server.js");
+    await saveSession(projectPath, {
+      id: sessionId, workingDirectory: projectPath, worktreeId, provider: "codex",
+      model: "", mode: "default", status: "active", messages: [],
+      createdAt: new Date().toISOString(), lastActiveAt: new Date().toISOString(),
+    });
+    const wake = await enqueue(sessionId, {
+      text: "wake once", visibleText: "wake once", provider: "codex", model: "",
+      mode: "default", attachmentIds: [], origin: "wake", runAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    const later = await enqueue(sessionId, { ...wake, text: "later wake", visibleText: "later wake" });
+    const start = codexAppServerManager.startPlanTurn;
+    codexAppServerManager.startPlanTurn = async () => { throw new CodexWriterConflictError(`thread ${sessionId} already has an active writer`); };
+    try {
+      await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+      const retained = await listQueue(sessionId);
+      assert.deepEqual(retained.map(m => m.id), [wake.id, later.id]);
+      assert.equal(retained[0].createdAt, wake.createdAt);
+      assert.ok(retained[0].retryAfter);
+      assert.deepEqual(await getEvents(projectPath, sessionId), []);
+      // Another tick during backoff cannot consume this wake or bypass it.
+      await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+      assert.deepEqual((await listQueue(sessionId)).map(m => m.id), [wake.id, later.id]);
+    } finally {
+      codexAppServerManager.startPlanTurn = start;
+    }
+    await deferQueuedMessage(sessionId, wake.id, new Date(Date.now() - 1).toISOString());
+    const running = advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    try {
+      for (let i = 0; i < 100 && (await listQueue(sessionId)).length !== 1; i++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      // Acknowledge before completion can release the cross-process lease.
+      assert.deepEqual((await listQueue(sessionId)).map(m => m.id), [later.id]);
+    } finally {
+      await fs.writeFile(path.join(homeDir, "complete"), "done");
+    }
+    await running;
+    // A successful run schedules the next item asynchronously.
+    for (let i = 0; i < 100 && (await listQueue(sessionId)).length; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(await listQueue(sessionId), []);
+    const events = await getEvents(projectPath, sessionId);
+    assert.deepEqual(events.filter(e => e.type === "user_message").map(e => e.data.text), ["wake once", "later wake"]);
+    assert.equal(events.filter(e => e.type === "error").length, 0);
+  });
 });

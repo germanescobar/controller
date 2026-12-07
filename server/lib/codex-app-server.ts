@@ -97,6 +97,7 @@ const DEFAULT_CALL_TIMEOUTS: CallTimeouts = {
 export interface CodexAppServerManagerOptions {
   spawnAppServer?: SpawnAppServer;
   timeouts?: CallTimeouts;
+  writerRetryMs?: number;
   approvalGrants?: CodexApprovalGrants;
 }
 
@@ -202,6 +203,8 @@ function firstParsedEvent(result: AgentStreamParseResult): AgentStreamEvent | nu
   return Array.isArray(result) ? result[0] ?? null : result;
 }
 
+export class CodexWriterConflictError extends Error {}
+
 export class CodexAppServerManager {
   private child: AppServerChild | null = null;
   private parser = new JsonRpcStreamParser();
@@ -212,11 +215,13 @@ export class CodexAppServerManager {
   private readonly codexProvider = getAgentProvider("codex");
   private readonly spawnAppServer: SpawnAppServer;
   private readonly timeouts: CallTimeouts;
+  private readonly writerRetryMs: number;
   private readonly approvalGrants: CodexApprovalGrants;
 
   constructor(options: CodexAppServerManagerOptions = {}) {
     this.spawnAppServer = options.spawnAppServer ?? spawnCodexAppServer;
     this.timeouts = options.timeouts ?? DEFAULT_CALL_TIMEOUTS;
+    this.writerRetryMs = options.writerRetryMs ?? 30_000;
     this.approvalGrants = options.approvalGrants ?? codexApprovalGrants;
   }
 
@@ -548,14 +553,14 @@ export class CodexAppServerManager {
    * is released. Only retry the explicit pre-start ownership rejection;
    * timeouts and turn/start failures have ambiguous delivery and must surface. */
   private async resumeThread(params: Record<string, unknown>): Promise<unknown> {
-    const deadline = Date.now() + 30_000;
+    const deadline = Date.now() + this.writerRetryMs;
     for (;;) {
       try {
         return await this.call("thread/resume", params);
       } catch (error) {
         if (!(error instanceof Error) ||
-            !/^thread .+ already has an active writer$/.test(error.message) ||
-            Date.now() >= deadline) throw error;
+            !/^thread .+ already has an active writer$/.test(error.message)) throw error;
+        if (Date.now() >= deadline) throw new CodexWriterConflictError(error.message, { cause: error });
         await new Promise<void>((resolve) => setTimeout(resolve, 100));
       }
     }

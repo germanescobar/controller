@@ -42,9 +42,12 @@ export function approvalFingerprint(
   const context = Object.fromEntries(Object.entries(params).filter(([key]) =>
     !["threadId", "turnId", "itemId", "approvalId", "startedAtMs"].includes(key)
   ));
-  // The first turn has no Controller id in its environment yet. Thread
-  // identity already scopes the store; this injected routing id is not a grant.
-  const { CONTROLLER_SESSION_ID: _sessionId, ...commandEnv } = env;
+  // Session/task ids appear after the first turn, and the serving process's
+  // URL can change on handoff. These route to the same thread in this store;
+  // preserve all execution environment values (including PATH) in the scope.
+  const commandEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+    !["CONTROLLER_SESSION_ID", "CONTROLLER_TASK_ID", "CONTROLLER_SERVER_URL"].includes(key)
+  ));
   return createHash("sha256").update(JSON.stringify(canonicalize({ kind, cwd, env: commandEnv, context }))).digest("hex");
 }
 
