@@ -5546,3 +5546,17 @@ test("new explicit Plan requests fail for both provider flag aliases", () => {
     }
   }
 });
+
+test("Plan parsing preserves default, inherited, and explicit Anita providers", async () => {
+  const cli = await loadCli();
+  for (const providerFlags of [[], ["--provider", "anita"], ["--agent", "anita"]]) {
+    const start = cli.parseSessions(["start", "hello", "--worktree", "wt-1", ...providerFlags, "--mode", "plan"]);
+    assert.equal(start.body.mode, "plan");
+    const inherited = cli.parseSessions(["start", "hello", "--worktree", "wt-1", "--parent", "parent-1", ...providerFlags, "--mode", "plan"]);
+    assert.equal(inherited.body.mode, "plan");
+    const wake = cli.parseSessions(["wake", "session-1", "hello", ...providerFlags, "--mode", "plan"]);
+    assert.equal(wake.body.mode, "plan");
+    const schedule = cli.parseSchedules(["add", "--worktree", "wt-1", "--prompt", "hello", "--at", "2027-01-01T00:00:00Z", ...providerFlags, "--mode", "plan"]);
+    assert.equal(schedule.body.mode, "plan");
+  }
+});

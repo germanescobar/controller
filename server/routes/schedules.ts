@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { canonicalProviderId, DEFAULT_PROVIDER_ID } from "../lib/provider-id.js";
 import { getProject } from "../lib/projects.js";
 import {
   resolveWorktree,
@@ -47,7 +48,8 @@ schedulesRouter.post("/:projectId/schedules", async (req, res) => {
       return;
     }
     const body = (req.body ?? {}) as Partial<ScheduleInput>;
-    if (body.mode === "plan" && (!body.provider || body.provider === "codex" || body.provider === "claude")) {
+    const provider = canonicalProviderId(body.provider || DEFAULT_PROVIDER_ID);
+    if (body.mode === "plan" && (provider === "codex" || provider === "claude")) {
       res.status(400).json({ error: "Plan mode is no longer supported for Codex or Claude; use default mode." });
       return;
     }

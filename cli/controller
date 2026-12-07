@@ -1432,7 +1432,8 @@ export function parseSessions(argv) {
       }
       const model = flagValue(flagArgs, "--model");
       const mode = flagValue(flagArgs, "--mode");
-      if (mode === "plan" && provider !== "anita") fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
+      // Omitted providers are resolved by the server (default or inherited).
+      if (mode === "plan" && (provider === "codex" || provider === "claude")) fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
       const skill = flagValue(flagArgs, "--skill");
       const titleFlag = flagValue(flagArgs, "--title");
       if (titleFlag !== undefined && !titleFlag.trim()) {
@@ -1578,7 +1579,8 @@ export function parseSessions(argv) {
       }
       const model = flagValue(flagArgs, "--model");
       const mode = flagValue(flagArgs, "--mode");
-      if (mode === "plan" && provider !== "anita") fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
+      // Omitted providers are resolved by the server (default or inherited).
+      if (mode === "plan" && (provider === "codex" || provider === "claude")) fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
       const skill = flagValue(flagArgs, "--skill");
       // `--delay` is the documented default; `--run-at` exists for the UI
       // (date picker) and for tests. The server resolves either into an
@@ -2636,7 +2638,8 @@ export function parseSchedules(argv) {
       }
       const model = flagValue(args, "--model");
       const mode = flagValue(args, "--mode");
-      if (mode === "plan" && provider !== "anita") fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
+      // Omitted providers are resolved by the server (default or inherited).
+      if (mode === "plan" && (provider === "codex" || provider === "claude")) fail("Plan mode is no longer supported for Codex or Claude; omit --mode or use --mode default.");
       const enabled = flagValue(args, "--enabled");
       const source = flagValue(args, "--source");
 
