@@ -8092,7 +8092,7 @@ export function SessionView({
           {sessionId && onFocusSkip && onFocusDone && onToggleAutoAdvance ? (
             <FocusConversationControls
               variant="desktop"
-              navigation={isCoordinator ? <div className="max-h-80 overflow-auto">{projectTaskQueue}</div> : undefined}
+              navigation={isCoordinator ? <div className="min-w-0 max-h-80 overflow-y-auto overflow-x-hidden">{projectTaskQueue}</div> : undefined}
               bindings={shortcutBindings}
               taskStatus={task?.status ?? null}
               autoAdvance={autoAdvance}
