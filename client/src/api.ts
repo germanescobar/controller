@@ -2696,3 +2696,15 @@ export async function switchCoordinator(projectId: string, previousId: string, p
   await throwIfNotOk(res, "Failed to switch coordinator");
   return await res.json() as CoordinatorRef;
 }
+
+export async function fetchTaskComments(taskId: string): Promise<import("../../shared/tasks.ts").TaskComment[]> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/comments`);
+  await throwIfNotOk(res, "Failed to load comments");
+  return res.json();
+}
+export async function postTaskComment(taskId: string, body: string): Promise<void> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/comments`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }),
+  });
+  await throwIfNotOk(res, "Failed to post comment");
+}

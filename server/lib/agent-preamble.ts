@@ -468,7 +468,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
   return [
     `This conversation belongs to the task "${role.task.title}" (id ${role.task.id}).`,
     `Read the full task description with ${cli} tasks show self.`,
-    `Keep the description current as the work evolves: ${cli} tasks update self --description <d|@file>. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
+    `Keep the description as the task brief; edit it only for intentional scope changes: ${cli} tasks update self --description <d|@file>. Post concise progress, verification, blockers, completion evidence and artifact links with ${cli} tasks comment self <message>. Read comments with ${cli} tasks show self. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
     `Report implementation and verification in your final response and leave the task open for user review. Only the user marks tasks Done.`,
     `If you discover separate work that needs its own branch, spawn a child task with ${cli} tasks create instead of doing it here.`,
   ].join("\n");

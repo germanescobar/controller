@@ -149,6 +149,7 @@ test("human explicit-ID completion remains supported", async () => {
 test("tasks show self falls back to the session → task lookup", async () => {
   const cli = await loadCli();
   const result = await run(async (url) => {
+    if (url.endsWith("/api/tasks/task-1/comments")) return json(200, []);
     if (url.endsWith("/api/tasks/by-session/s1")) return json(200, TASK);
     if (url.endsWith("/api/tasks/task-1")) return json(200, TASK);
     throw new Error(`unexpected fetch ${url}`);
