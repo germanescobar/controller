@@ -28,34 +28,25 @@ See [Focus navigation](/docs/controller-mode).
 
 ## Projects
 
-The **Projects** list holds every local directory you've added. Each project
-expands and collapses, and a **New** button adds another. Per-project controls
-let you edit or delete the project. Use **Add a project**
-to register a new directory — see [Your first project](/docs/first-project).
+The **Projects** list holds every local directory you've added. Clicking a
+project opens its Coordinator directly. A **New** button adds another;
+per-project controls let you edit or delete the project. See
+[Your first project](/docs/first-project).
 
-## Coordinator
+## Coordinator and tasks
 
-The first entry of an expanded project is its **coordinator**, the
-conversation where you plan and delegate work for that project. It shows a
-spinner while it runs and a dot when it needs you.
+The Coordinator is where you plan and delegate work for the project. Its
+floating panel shows that project's active task queue. Task rows open their
+usual conversations; the global sidebar queue and Task Board still span all
+projects.
 
-## Worktrees
+After a coordinator starts, selecting another agent or model opens a
+confirmation dialog. Confirming prepares a bounded handoff and replaces the
+project's coordinator with a fresh session. Cancel leaves the original
+selection intact. See [Tasks and coordinators](/docs/task-board).
 
-Expand a project to see its **worktrees** — the isolated git checkouts it
-manages. Each project starts with its main worktree. Ask the agent to create
-another worktree when you need an isolated branch. See [Worktrees](/docs/worktrees).
-
-For follow-ups that continue an existing session, see
+Open active task conversations through the task queue or Task Board. See [Worktrees](/docs/worktrees) and
 [Scheduled tasks](/docs/scheduled-tasks).
-
-## Sessions
-
-Expand a worktree to see its **sessions** — one entry per conversation with an
-agent, each with a provider icon and a status indicator (a spinner shows while
-the agent is working). **New conversation** is available on the main worktree;
-feature-worktree conversations start from their task.
-Click any session to open its full history. Removed worktrees retain their
-conversations for reading. Long lists load in batches with a **Show more** control.
 
 ## Settings
 

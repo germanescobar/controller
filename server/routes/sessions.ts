@@ -1550,7 +1550,7 @@ async function startSessionStream(
     const existingSession = await getSession(worktree.path, controllerSessionId);
     if (existingSession?.unstarted) {
       branchedFirstTurn = true;
-      branchedTranscript = renderSourceTranscriptForAgent(
+      branchedTranscript = existingSession.coordinatorHandoff || renderSourceTranscriptForAgent(
         messagesFromEvents(await getEvents(worktree.path, controllerSessionId))
       );
       resumeSessionId = undefined;

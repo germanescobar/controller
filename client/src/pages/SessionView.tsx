@@ -1,3 +1,5 @@
+import { useCoordinatorSwitch } from "../lib/coordinator-switch.ts";
+import { switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
 import { diffLines } from "diff";
@@ -174,6 +176,8 @@ interface SessionViewProps {
   sessionId?: string;
   worktreeId?: string;
   project?: Project;
+  projectTaskQueue?: React.ReactNode;
+  onCoordinatorChanged?: () => void;
   mobileSidebarOpen?: boolean;
   mobileSidebarTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   onMobileSidebarClose?: () => void;
@@ -3749,6 +3753,8 @@ export function SessionView({
   sessionId,
   worktreeId,
   project,
+  projectTaskQueue,
+  onCoordinatorChanged,
   mobileSidebarOpen = false,
   mobileSidebarTriggerRef,
   onMobileSidebarClose,
@@ -3935,6 +3941,18 @@ export function SessionView({
   const PAGE_SIZE = 100;
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [models, setModels] = useState<Model[]>([]);
+  const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
+  const coordinatorViewMounted = useRef(true);
+  useEffect(() => { coordinatorViewMounted.current = true; return () => { coordinatorViewMounted.current = false; }; }, []);
+  const coordinatorSwitch = useCoordinatorSwitch(async (selection) => {
+    if (!sessionId) throw new Error("No coordinator selected");
+    const replacement = await switchCoordinator(projectId, sessionId, selection.provider, selection.model);
+    onCoordinatorChanged?.();
+    if (coordinatorViewMounted.current && transcriptTargetRef.current.sessionId === sessionId) onOpenConversation?.(replacement);
+  });
+  const requestCoordinatorSwitch = (provider: string, model: string) => {
+    coordinatorSwitch.request({ provider: selectedProvider, model: selectedModel }, { provider, model });
+  };
   const [selectedModel, setSelectedModel] = useState<string>(
     initialComposerDraft.model ?? ""
   );
@@ -7701,7 +7719,9 @@ export function SessionView({
   // click can't double-fire. The current source is whichever
   // session owns the live stream, falling back to the route session
   // id when the stream is dormant (scrolled-back timeline).
-  const onBranch = handleBranchCurrent;
+  const onBranch = isCoordinator
+    ? undefined
+    : handleBranchCurrent;
   const branching =
     (branchingSessionId !== null &&
       branchingSessionId === (activeStreamSessionId ?? sessionId)) ||
@@ -7791,6 +7811,17 @@ export function SessionView({
 
   return (
     <>
+      <Dialog open={coordinatorSwitch.selection !== null} onOpenChange={(open) => { if (!open) coordinatorSwitch.cancel(); }}>
+        <DialogContent showCloseButton={!coordinatorSwitch.busy}>
+          <DialogTitle>Switch coordinator?</DialogTitle>
+          <DialogDescription>Controller will create a new coordinator session with the selected agent and model, prepare a short handoff of the current objective, relevant decisions and blockers, and make it this project's Coordinator. It can read current tasks and project memory on demand. Pending work stays on the previous conversation; its link is included in the handoff.</DialogDescription>
+          {coordinatorSwitch.error && <p role="alert" className="text-sm text-destructive">{coordinatorSwitch.error}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={coordinatorSwitch.busy} onClick={coordinatorSwitch.cancel}>Cancel</Button>
+            <Button disabled={coordinatorSwitch.busy} onClick={() => void coordinatorSwitch.confirm()}>{coordinatorSwitch.busy ? "Preparing handoff…" : "Create coordinator"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {sessionId && (
         <Dialog open={mobileSidebarOpen} onOpenChange={(open) => { if (!open) onMobileSidebarClose?.(); }}>
           <DialogContent
@@ -7827,7 +7858,7 @@ export function SessionView({
                   onToggleAutoAdvance={onToggleAutoAdvance}
                   countdown={conversationFocusCountdown}
                   parent={relationships?.parentSession ?? null}
-                  children={relationships?.children ?? []}
+                  children={isCoordinator ? [] : relationships?.children ?? []}
                   currentProjectId={projectId}
                   onOpenConversation={(target) => { onMobileSidebarClose?.(); onOpenConversation?.(target); }}
                   delayRunAt={sessionRuntime.delayRunAt}
@@ -7840,6 +7871,7 @@ export function SessionView({
                   onClearGoal={clearGoal}
                   navigation={
                     <nav aria-label="Session views" className="flex flex-col gap-1 border-t border-blue-500/20 pt-2">
+                      {isCoordinator && projectTaskQueue}
                       {mobileSidebarTabs.map((tab) => (
                         <button
                           key={tab.id}
@@ -8060,6 +8092,7 @@ export function SessionView({
           {sessionId && onFocusSkip && onFocusDone && onToggleAutoAdvance ? (
             <FocusConversationControls
               variant="desktop"
+              navigation={isCoordinator ? <div className="min-w-0 max-h-80 overflow-y-auto overflow-x-hidden">{projectTaskQueue}</div> : undefined}
               bindings={shortcutBindings}
               taskStatus={task?.status ?? null}
               autoAdvance={autoAdvance}
@@ -8069,7 +8102,7 @@ export function SessionView({
               onToggleAutoAdvance={onToggleAutoAdvance}
               countdown={conversationFocusCountdown}
               parent={relationships?.parentSession ?? null}
-              children={relationships?.children ?? []}
+              children={isCoordinator ? [] : relationships?.children ?? []}
               currentProjectId={projectId}
               onOpenConversation={onOpenConversation}
               delayRunAt={sessionRuntime.delayRunAt}
@@ -8340,7 +8373,7 @@ export function SessionView({
                           copiedId={copiedId === render.key ? render.key : null}
                           onCopy={() => copyStreamText(render.key, item.text)}
                           onBranch={
-                            render.key === lastStreamBranchableKey
+                            onBranch && render.key === lastStreamBranchableKey
                               ? () => onBranch()
                               : undefined
                           }
@@ -9030,12 +9063,12 @@ export function SessionView({
                           // locks back to the session's chosen
                           // provider.
                           onClick={() =>
-                            (!sessionId || unstarted) &&
+                            (!sessionId || unstarted || isCoordinator) &&
                             setShowProviderPicker(!showProviderPicker)
                           }
-                          disabled={!!sessionId && !unstarted}
+                          disabled={!!sessionId && !unstarted && !isCoordinator}
                           className={`flex min-w-0 max-w-full items-center gap-1 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors ${
-                            sessionId && !unstarted
+                            sessionId && !unstarted && !isCoordinator
                               ? "opacity-50 cursor-not-allowed"
                               : "hover:bg-accent hover:text-foreground"
                           }`}
@@ -9043,7 +9076,7 @@ export function SessionView({
                           <span className="truncate">
                             {agentProviders.find((p) => p.id === selectedProvider)?.name ?? selectedProvider}
                           </span>
-                          {(!sessionId || unstarted) && (
+                          {(!sessionId || unstarted || isCoordinator) && (
                             <ChevronDown className="h-3 w-3" />
                           )}
                         </button>
@@ -9056,6 +9089,11 @@ export function SessionView({
                                 onClick={() => {
                                   // Explicit provider choice: drop any staged
                                   // draft model so this provider's default loads.
+                                  if (isCoordinator && !unstarted) {
+                                    requestCoordinatorSwitch(p.id, p.id === selectedProvider ? selectedModel : "");
+                                    setShowProviderPicker(false);
+                                    return;
+                                  }
                                   pendingDraftModelRef.current = null;
                                   setSelectedProvider(p.id);
                                   setShowProviderPicker(false);
@@ -9212,6 +9250,11 @@ export function SessionView({
                                           onClick={() => {
                                             // Explicit model choice supersedes
                                             // any staged draft model.
+                                            if (isCoordinator && !unstarted) {
+                                              requestCoordinatorSwitch(selectedProvider, model.id);
+                                              setShowModelPicker(false);
+                                              return;
+                                            }
                                             pendingDraftModelRef.current = null;
                                             setSelectedModel(model.id);
                                             setShowModelPicker(false);

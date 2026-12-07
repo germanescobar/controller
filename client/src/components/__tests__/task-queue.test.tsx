@@ -69,3 +69,16 @@ test("the row of the open session's task is highlighted", () => {
   const rowB = html.slice(html.indexOf("Task b") - 900, html.indexOf("Task b"));
   assert.match(rowB, /bg-sidebar-accent text-sidebar-foreground/);
 });
+
+test("project queue excludes other projects and Done tasks", () => {
+  const html = renderToStaticMarkup(<TaskQueue tasks={[task("mine", "running"), task("other", "needs_attention", { projectId: "other" }), task("done", "done")]} projectId="p" boardOpen={false} onOpenBoard={() => {}} onOpenTask={() => {}} onMarkDone={() => {}} onOpenPullRequest={() => {}} />);
+  assert.match(html, /Task mine/);
+  assert.doesNotMatch(html, /Task other|Task done/);
+});
+
+test("compact project queue keeps task rows and grouping without the Task Board action", () => {
+  const html = renderToStaticMarkup(<TaskQueue compact showBoard={false} tasks={[task("mine", "needs_attention"), task("other", "running", { projectId: "other" })]} projectId="p" boardOpen={false} onOpenBoard={() => {}} onOpenTask={() => {}} onMarkDone={() => {}} onOpenPullRequest={() => {}} />);
+  assert.match(html, /Task mine/);
+  assert.match(html, /Needs attention/);
+  assert.doesNotMatch(html, /Task Board|Task other/);
+});

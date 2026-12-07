@@ -9,7 +9,7 @@ Controller organizes delegated work as **tasks**. Each project has one
 ## Coordinators
 
 Every project has exactly one coordinator. It runs on the project's main
-worktree and appears as the first entry under the project in the sidebar.
+worktree and opens when you click the project in the sidebar.
 Controller creates it the first time you open it, as a fresh conversation, and
 you pick the agent on your first message.
 
@@ -135,3 +135,25 @@ reload. Idle shells and commands without listening sockets do not show it.
 Task completion belongs to the user. Agent CLI calls (identified by CONTROLLER_TASK_ID or CONTROLLER_SESSION_ID) cannot mark tasks Done, even with explicit IDs or from additional sessions. `tasks done self` is unsupported. The UI and explicit-ID human CLI retain completion; review derivation and reopen behavior are unchanged.
 
 The Done column shows the five most recently completed tasks, newest first. Use **Show more** to reveal 20 older tasks at a time. The expanded list stays expanded during live updates.
+
+## Switching coordinators
+
+Click a project in the sidebar to open its Coordinator directly. Projects no
+longer expand into conversation lists. The coordinator's floating panel shows
+that project's active tasks, grouped like the global task queue. Select a task
+to open its usual conversation; task conversations retain their details panel.
+
+Before its first turn, a coordinator can choose its initial agent and model.
+Changing either after it starts asks for confirmation. Controller automatically prepares a short handoff of
+the current objective, relevant decisions, blockers and immediate work links.
+When an OpenRouter key is configured, it uses the same lightweight model as
+goal evaluation. Without a key, or when summarization fails, it uses a bounded
+fallback that identifies the latest request and marks decisions and blockers
+as unverified. The handoff links to the source conversation and notes that
+pending work remains there. Other preparation failures leave the original
+coordinator selected and show a retryable dialog error. Tool output is excluded and
+both source context and handoff size are bounded. The replacement can read
+current tasks and project memory when needed. Cancel keeps the original selection.
+Confirm creates a fresh provider thread; errors leave the current coordinator
+selected. Switching does not archive the prior session or cancel queued work.
+Coordinators do not offer conversation branching.
