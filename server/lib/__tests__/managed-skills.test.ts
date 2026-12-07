@@ -313,12 +313,9 @@ test("browser, integrations, and skills bodies advertise concrete commands", asy
       sessions,
       cliCommandRegex(cliPath, "sessions wake <sessionId|self> <message>")
     );
-    assert.match(
-      sessions,
-      cliCommandRegex(cliPath, "sessions goal set <sessionId|self> --condition <text>")
-    );
-    assert.match(sessions, cliCommandRegex(cliPath, "sessions goal clear <sessionId|self>"));
-    assert.match(sessions, cliCommandRegex(cliPath, "sessions goal show <sessionId|self>"));
+    assert.doesNotMatch(sessions, /sessions goal/);
+    assert.doesNotMatch(sessions, /sessions goal/);
+    assert.doesNotMatch(sessions, /sessions goal/);
     assert.match(
       sessions,
       cliCommandRegex(cliPath, "sessions monitor start <sessionId|self> --description <text>")

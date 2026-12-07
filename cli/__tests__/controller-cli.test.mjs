@@ -2279,237 +2279,14 @@ test("parseSessions wake passes an explicit session id through unchanged (issue 
 
 // --- sessions goal (issue #339) ---
 
-test("parseGoal set builds a goal payload with --condition and --max-turns", async () => {
-  const cli = await loadCli();
-  const parsed = cli.parseGoal([
-    "set",
-    "sess-abc",
-    "--condition",
-    "all CI checks pass",
-    "--max-turns",
-    "5",
-  ]);
-  assert.equal(parsed.action, "set");
-  assert.equal(parsed.sessionId, "sess-abc");
-  assert.equal(Object.hasOwn(parsed, "project"), false);
-  assert.equal(parsed.body.action, "set");
-  assert.equal(parsed.body.condition, "all CI checks pass");
-  assert.equal(parsed.body.maxTurns, 5);
-});
 
-test("parseGoal set rejects a missing --condition", async () => {
-  const cli = await loadCli();
-  const originalExit = process.exit;
-  const originalStderr = process.stderr.write.bind(process.stderr);
-  let exitCode = null;
-  let stderrText = "";
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error("__exit__");
-  };
-  process.stderr.write = (chunk) => {
-    stderrText += String(chunk);
-    return true;
-  };
-  try {
-    await assert.rejects(
-      async () => cli.parseGoal(["set", "sess-abc", "--max-turns", "5"]),
-      /__exit__/
-    );
-  } finally {
-    process.exit = originalExit;
-    process.stderr.write = originalStderr;
-  }
-  assert.equal(exitCode, 1);
-  assert.match(stderrText, /requires --condition/);
-});
 
-test("parseGoal set rejects a non-positive --max-turns", async () => {
-  const cli = await loadCli();
-  const originalExit = process.exit;
-  const originalStderr = process.stderr.write.bind(process.stderr);
-  let exitCode = null;
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error("__exit__");
-  };
-  process.stderr.write = () => true;
-  try {
-    await assert.rejects(
-      async () =>
-        cli.parseGoal([
-          "set",
-          "sess-abc",
-          "--condition",
-          "x",
-          "--max-turns",
-          "0",
-        ]),
-      /__exit__/
-    );
-  } finally {
-    process.exit = originalExit;
-    process.stderr.write = originalStderr;
-  }
-  assert.equal(exitCode, 1);
-});
 
-test("parseGoal clear builds an action=clear payload", async () => {
-  const cli = await loadCli();
-  const parsed = cli.parseGoal(["clear", "sess-abc"]);
-  assert.equal(parsed.action, "clear");
-  assert.equal(parsed.sessionId, "sess-abc");
-  assert.equal(Object.hasOwn(parsed, "project"), false);
-  assert.equal(parsed.body.action, "clear");
-});
 
-test("parseGoal show reads via GET on the per-session goal endpoint", async () => {
-  const cli = await loadCli();
-  const parsed = cli.parseGoal(["show", "sess-abc"]);
-  assert.equal(parsed.action, "show");
-  assert.equal(parsed.sessionId, "sess-abc");
-  assert.equal(Object.hasOwn(parsed, "project"), false);
-});
 
-test("parseGoal rejects a project prefix on set, clear, and show", async () => {
-  const cli = await loadCli();
-  const originalExit = process.exit;
-  const originalStderr = process.stderr.write;
-  let stderrText = "";
-  process.exit = () => { throw new Error("__exit__"); };
-  process.stderr.write = (chunk) => {
-    stderrText += String(chunk);
-    return true;
-  };
-  try {
-    for (const [command, args] of [
-      ["set", ["MyProject", "sess-abc", "--condition", "ci"]],
-      ["clear", ["MyProject", "sess-abc"]],
-      ["show", ["MyProject", "sess-abc"]],
-    ]) {
-      stderrText = "";
-      assert.throws(() => cli.parseGoal([command, ...args]), /__exit__/);
-      assert.match(stderrText, new RegExp(`sessions goal ${command}: unexpected positional argument "sess-abc"`));
-    }
-  } finally {
-    process.exit = originalExit;
-    process.stderr.write = originalStderr;
-  }
-});
 
-test("runGoal set PUTs the goal payload and prints the condition", async () => {
-  const cli = await loadCli();
-  const originalFetch = globalThis.fetch;
-  const originalStdout = process.stdout.write.bind(process.stdout);
-  const calls = [];
-  const stdoutChunks = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
-    return {
-      status: 201,
-      json: async () => ({
-        goal: {
-          sessionId: "sess-abc",
-          condition: "all CI checks pass",
-          maxTurns: 5,
-          turnsEvaluated: 0,
-          setAt: "2026-06-26T08:00:00.000Z",
-        },
-      }),
-    };
-  };
-  process.stdout.write = (chunk) => {
-    stdoutChunks.push(String(chunk));
-    return true;
-  };
-  try {
-    await cli.runGoal(
-      ["set", "sess-abc", "--condition", "all CI checks pass", "--max-turns", "5"],
-      "http://controller.test"
-    );
-  } finally {
-    globalThis.fetch = originalFetch;
-    process.stdout.write = originalStdout;
-  }
-  const setCall = calls.find((c) =>
-    c.url.endsWith("/api/sessions/sess-abc/goal")
-  );
-  assert.ok(setCall, "expected a request to the goal endpoint");
-  assert.equal(setCall.init.method, "PUT");
-  const body = JSON.parse(setCall.init.body);
-  assert.equal(body.action, "set");
-  assert.equal(body.condition, "all CI checks pass");
-  assert.equal(body.maxTurns, 5);
-  const out = stdoutChunks.join("");
-  assert.match(out, /Goal set/);
-  assert.match(out, /all CI checks pass/);
-});
 
-test("runGoal clear PUTs an action=clear payload", async () => {
-  const cli = await loadCli();
-  const originalFetch = globalThis.fetch;
-  const originalStdout = process.stdout.write.bind(process.stdout);
-  const calls = [];
-  const stdoutChunks = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), init });
-    return { status: 200, json: async () => ({ goal: null }) };
-  };
-  process.stdout.write = (chunk) => {
-    stdoutChunks.push(String(chunk));
-    return true;
-  };
-  try {
-    await cli.runGoal(["clear", "sess-abc"], "http://controller.test");
-  } finally {
-    globalThis.fetch = originalFetch;
-    process.stdout.write = originalStdout;
-  }
-  const call = calls.find((c) =>
-    c.url.endsWith("/api/sessions/sess-abc/goal")
-  );
-  assert.ok(call, "expected a request to the goal endpoint");
-  assert.equal(call.init.method, "PUT");
-  const body = JSON.parse(call.init.body);
-  assert.equal(body.action, "clear");
-  const out = stdoutChunks.join("");
-  assert.match(out, /Goal cleared/);
-});
 
-test("runGoal show GETs the goal endpoint and prints the fields", async () => {
-  const cli = await loadCli();
-  const originalFetch = globalThis.fetch;
-  const originalStdout = process.stdout.write.bind(process.stdout);
-  const stdoutChunks = [];
-  globalThis.fetch = async () => ({
-    status: 200,
-    json: async () => ({
-      goal: {
-        sessionId: "sess-abc",
-        condition: "all checks pass",
-        maxTurns: 5,
-        turnsEvaluated: 2,
-        lastReason: "still going",
-        setAt: "2026-06-26T08:00:00.000Z",
-      },
-    }),
-  });
-  process.stdout.write = (chunk) => {
-    stdoutChunks.push(String(chunk));
-    return true;
-  };
-  try {
-    await cli.runGoal(["show", "sess-abc"], "http://controller.test");
-  } finally {
-    globalThis.fetch = originalFetch;
-    process.stdout.write = originalStdout;
-  }
-  const out = stdoutChunks.join("");
-  assert.match(out, /condition="all checks pass"/);
-  assert.match(out, /maxTurns=5/);
-  assert.match(out, /turnsEvaluated=2/);
-  assert.match(out, /lastReason="still going"/);
-});
 
 test("sessions queue resolves self and lists or removes entries by ID", async () => {
   const cli = await loadCli();
@@ -2546,94 +2323,9 @@ test("sessions queue resolves self and lists or removes entries by ID", async ()
   }
 });
 
-test("parseGoal set resolves 'self' via $CONTROLLER_SESSION_ID (issue #339, #375)", async () => {
-  // The agent preamble teaches `goal set <self> --condition "..."`
-  // (issue #339); the parser used to forward the literal "self" to
-  // the server (issue #375). After the fix the value flows through
-  // `resolveParentFlag`.
-  const cli = await loadCli();
-  const savedEnv = process.env.CONTROLLER_SESSION_ID;
-  process.env.CONTROLLER_SESSION_ID = "sess-self-goal";
-  try {
-    const parsed = cli.parseGoal([
-      "set",
-      "self",
-      "--condition",
-      "all checks pass",
-      "--max-turns",
-      "5",
-    ]);
-    assert.equal(parsed.action, "set");
-    assert.equal(parsed.sessionId, "sess-self-goal");
-    assert.equal(parsed.body.condition, "all checks pass");
-    assert.equal(parsed.body.maxTurns, 5);
-  } finally {
-    if (savedEnv === undefined) delete process.env.CONTROLLER_SESSION_ID;
-    else process.env.CONTROLLER_SESSION_ID = savedEnv;
-  }
-});
 
-test("parseGoal set surfaces a clear error when 'self' has no env var (issue #375)", async () => {
-  const cli = await loadCli();
-  const savedEnv = process.env.CONTROLLER_SESSION_ID;
-  delete process.env.CONTROLLER_SESSION_ID;
-  const originalExit = process.exit;
-  const originalStderr = process.stderr.write.bind(process.stderr);
-  let exitCode = null;
-  let stderrText = "";
-  process.exit = (code) => {
-    exitCode = code;
-    throw new Error("__exit__");
-  };
-  process.stderr.write = (chunk) => {
-    stderrText += String(chunk);
-    return true;
-  };
-  try {
-    await assert.rejects(
-      async () =>
-        cli.parseGoal(["set", "self", "--condition", "x"]),
-      /__exit__/
-    );
-  } finally {
-    process.exit = originalExit;
-    process.stderr.write = originalStderr;
-    if (savedEnv !== undefined) process.env.CONTROLLER_SESSION_ID = savedEnv;
-  }
-  assert.equal(exitCode, 1);
-  assert.match(stderrText, /sessions goal set/);
-  assert.match(stderrText, /CONTROLLER_SESSION_ID/);
-  assert.match(stderrText, /controller sessions list/);
-});
 
-test("parseGoal clear resolves 'self' via $CONTROLLER_SESSION_ID (issue #375)", async () => {
-  const cli = await loadCli();
-  const savedEnv = process.env.CONTROLLER_SESSION_ID;
-  process.env.CONTROLLER_SESSION_ID = "sess-self-clear";
-  try {
-    const parsed = cli.parseGoal(["clear", "self"]);
-    assert.equal(parsed.action, "clear");
-    assert.equal(parsed.sessionId, "sess-self-clear");
-    assert.equal(parsed.body.action, "clear");
-  } finally {
-    if (savedEnv === undefined) delete process.env.CONTROLLER_SESSION_ID;
-    else process.env.CONTROLLER_SESSION_ID = savedEnv;
-  }
-});
 
-test("parseGoal show resolves 'self' via $CONTROLLER_SESSION_ID (issue #375)", async () => {
-  const cli = await loadCli();
-  const savedEnv = process.env.CONTROLLER_SESSION_ID;
-  process.env.CONTROLLER_SESSION_ID = "sess-self-show";
-  try {
-    const parsed = cli.parseGoal(["show", "self"]);
-    assert.equal(parsed.action, "show");
-    assert.equal(parsed.sessionId, "sess-self-show");
-  } finally {
-    if (savedEnv === undefined) delete process.env.CONTROLLER_SESSION_ID;
-    else process.env.CONTROLLER_SESSION_ID = savedEnv;
-  }
-});
 
 // --- sessions monitor (issue #339) ---
 
@@ -5160,65 +4852,7 @@ test("parseSessions monitor delegates to parseMonitor (issue #351 + #339 wiring)
   assert.equal(inner.body.onLine, "^\\[CI\\]");
 });
 
-test("parseSessions goal delegates to parseGoal (issue #339 + #377 wiring)", async () => {
-  // Codex review of PR #377 (P1): before this wiring,
-  // `controller sessions goal <subcommand>` fell through
-  // `parseSessions`' `default:` case and exited with
-  // `Unknown sessions command: goal`, so every goal form the agent
-  // preamble and the unified `controller-sessions` skill teach
-  // (including `goal set <self>`, `goal show <self>`) was
-  // unreachable from the executable. This test pins the delegation:
-  // the outer parser produces `action: "goal"` with `goalArgv` that
-  // `parseGoal` then re-parses into the same shape the dedicated
-  // `runGoal` dispatcher expects.
-  const cli = await loadCli();
-  const outer = cli.parseSessions([
-    "goal",
-    "set",
-    "sess-abc",
-    "--condition",
-    "all CI checks pass",
-    "--max-turns",
-    "5",
-  ]);
-  assert.equal(outer.action, "goal");
-  assert.deepEqual(outer.goalArgv, [
-    "set",
-    "sess-abc",
-    "--condition",
-    "all CI checks pass",
-    "--max-turns",
-    "5",
-  ]);
-  const inner = cli.parseGoal(outer.goalArgv);
-  assert.equal(inner.action, "set");
-  assert.equal(inner.sessionId, "sess-abc");
-  assert.equal(inner.body.condition, "all CI checks pass");
-  assert.equal(inner.body.maxTurns, 5);
-});
 
-test("parseSessions goal forwards 'self' through the delegation (issue #377)", async () => {
-  // The two parsers compose: the outer `parseSessions` only knows
-  // the surface exists; `parseGoal` resolves `self` via
-  // `$CONTROLLER_SESSION_ID`. Verify the chain works end-to-end so
-  // `controller sessions goal show self` (the natural usage the
-  // preamble teaches) does not need a real session id at the call
-  // site — the env var does the lookup, and the delegation does
-  // not strip it.
-  const cli = await loadCli();
-  const savedEnv = process.env.CONTROLLER_SESSION_ID;
-  process.env.CONTROLLER_SESSION_ID = "sess-self-goal-delegated";
-  try {
-    const outer = cli.parseSessions(["goal", "show", "self"]);
-    assert.equal(outer.action, "goal");
-    const inner = cli.parseGoal(outer.goalArgv);
-    assert.equal(inner.action, "show");
-    assert.equal(inner.sessionId, "sess-self-goal-delegated");
-  } finally {
-    if (savedEnv === undefined) delete process.env.CONTROLLER_SESSION_ID;
-    else process.env.CONTROLLER_SESSION_ID = savedEnv;
-  }
-});
 
 test("runMonitor start echoes the onLine pattern when the server returns it (issue #351)", async () => {
   const cli = await loadCli();
@@ -5288,61 +4922,6 @@ test("runMonitor start echoes the onLine pattern when the server returns it (iss
   assert.match(stdoutText, /\\\\\[CI\\\\\]/);
 });
 
-test("runSessions goal dispatches to the per-session goal route (issue #339 + #377 wiring)", async () => {
-  // Codex review of PR #377 (P1): before this wiring,
-  // `controller sessions goal show self` (and every other goal form)
-  // exited at the `default:` branch in `runSessions` with
-  // `Unknown sessions action: goal`. This test pins the end-to-end
-  // dispatch: `runSessions(["goal", "show", "sess-abc"], ...)` must
-  // reach the goal endpoint, not the wake / monitor / branch ones.
-  const cli = await loadCli();
-  const originalFetch = globalThis.fetch;
-  const originalStdout = process.stdout.write.bind(process.stdout);
-  const calls = [];
-  const stdoutChunks = [];
-  globalThis.fetch = async (url) => {
-    calls.push({ url: String(url) });
-    // `runSessions goal show` resolves the project from cwd (the
-    // other `runSessions` actions all do), then GETs the per-session
-    // goal route. Stub both shapes.
-    if (String(url).includes("/api/projects?cwd=")) {
-      return {
-        status: 200,
-        json: async () => ({ project: { id: "proj-from-cwd", name: "FromCwd" } }),
-      };
-    }
-    return {
-      status: 200,
-      json: async () => ({
-        goal: {
-          sessionId: "sess-abc",
-          condition: "all checks pass",
-          maxTurns: 5,
-          turnsEvaluated: 2,
-          lastReason: "still going",
-          setAt: "2026-06-26T08:00:00.000Z",
-        },
-      }),
-    };
-  };
-  process.stdout.write = (chunk) => {
-    stdoutChunks.push(String(chunk));
-    return true;
-  };
-  try {
-    await cli.runSessions(["goal", "show", "sess-abc"], "http://controller.test");
-  } finally {
-    globalThis.fetch = originalFetch;
-    process.stdout.write = originalStdout;
-  }
-  const goalCall = calls.find((c) =>
-    c.url.endsWith("/api/sessions/sess-abc/goal")
-  );
-  assert.ok(goalCall, "expected a GET to the per-session goal endpoint");
-  const out = stdoutChunks.join("");
-  assert.match(out, /condition="all checks pass"/);
-  assert.match(out, /maxTurns=5/);
-});
 
 test("runMonitor start surfaces a 400 for an invalid --on-line pattern (issue #351)", async () => {
   const cli = await loadCli();
@@ -5944,4 +5523,10 @@ test("sessions list uses event size before lexical ID for tied timestamps", asyn
     globalThis.fetch = originalFetch;
     process.stdout.write = originalWrite;
   }
+});
+
+test("retired goal commands have no CLI implementation", async () => {
+  const cli = await loadCli();
+  assert.equal(cli.parseGoal, undefined);
+  assert.equal(cli.runGoal, undefined);
 });

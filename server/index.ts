@@ -8,7 +8,6 @@ import {
   sessionsRouter,
   wakeBySessionIdRouter,
   queueBySessionIdRouter,
-  goalBySessionIdRouter,
   monitorBySessionIdRouter,
   sendBySessionIdRouter,
   childrenBySessionIdRouter,
@@ -105,7 +104,6 @@ app.use("/api/projects", eventsRouter);
 app.use("/api/projects", schedulesRouter);
 app.use("/api/sessions", wakeBySessionIdRouter);
 app.use("/api/sessions", queueBySessionIdRouter);
-app.use("/api/sessions", goalBySessionIdRouter);
 app.use("/api/sessions", monitorBySessionIdRouter);
 app.use("/api/sessions", sendBySessionIdRouter);
 app.use("/api/sessions", childrenBySessionIdRouter);

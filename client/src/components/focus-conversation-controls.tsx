@@ -20,7 +20,6 @@ import type { TaskStatus } from "../../../shared/tasks.ts";
 import type {
   Monitor,
   QueuedMessage,
-  SessionGoal,
   SessionChildSummary,
   SessionSummary,
 } from "../api.ts";
@@ -95,11 +94,9 @@ interface FocusConversationControlsProps {
    * one entry per monitor. Details and stop controls open in a dialog.
    */
   monitors?: Monitor[];
-  followUps?: QueuedMessage[];
-  goal?: SessionGoal | null;
-  onCancelFollowUp?: (id: string) => void;
+  wakes?: QueuedMessage[];
+  onCancelWake?: (id: string) => void;
   onStopMonitor?: (id: string) => void;
-  onClearGoal?: () => void;
 }
 
 const MAX_RELATIONSHIP_TITLE_LENGTH = 40;
@@ -143,11 +140,9 @@ export function FocusConversationControls({
   delayRunAt = null,
   delayMessagePreview = null,
   monitors = [],
-  followUps = [],
-  goal = null,
-  onCancelFollowUp,
+  wakes = [],
+  onCancelWake,
   onStopMonitor,
-  onClearGoal,
 }: FocusConversationControlsProps) {
   const nextChord = formatChord(
     bindings?.focusAdvanceNext ?? "ctrl-n",
@@ -167,9 +162,8 @@ export function FocusConversationControls({
   );
   const [now, setNow] = useState(() => Date.now());
   const [detail, setDetail] = useState<
-    | { kind: "followUp"; item: QueuedMessage }
+    | { kind: "wake"; item: QueuedMessage }
     | { kind: "monitor"; item: Monitor }
-    | { kind: "goal" }
     | null
   >(null);
 
@@ -223,7 +217,7 @@ export function FocusConversationControls({
 
   const showMonitorRow =
     Array.isArray(monitors) && monitors.length > 0;
-  const scheduledWakes = followUps.filter((item) => Boolean(item.runAt) && (!item.origin || item.origin === "wake"));
+  const scheduledWakes = wakes.filter((item) => Boolean(item.runAt) && (!item.origin || item.origin === "wake"));
   const showRuntime = hasDelay || showMonitorRow || scheduledWakes.length > 0;
 
   const handleOpenTarget = (
@@ -446,10 +440,10 @@ export function FocusConversationControls({
             </div>
           ) : null}
           {scheduledWakes.length > 0 ? (
-            <div className="flex min-w-0 flex-col gap-0.5" data-testid="focus-conversation-follow-ups">
+            <div className="flex min-w-0 flex-col gap-0.5" data-testid="focus-conversation-wakes">
               <span className="text-[10px] font-medium uppercase">Wakes ({scheduledWakes.length})</span>
               {scheduledWakes.map((item) => (
-                <button key={item.id} type="button" onClick={() => setDetail({ kind: "followUp", item })}
+                <button key={item.id} type="button" onClick={() => setDetail({ kind: "wake", item })}
                   className="min-w-0 truncate text-left text-xs hover:underline" title={item.visibleText || item.text}>
                   <Hourglass className="mr-1 inline h-3 w-3" />{truncateWakePreview(item.visibleText || item.text)} <time dateTime={item.runAt ?? undefined}>{item.runAt ? new Date(item.runAt).toLocaleString() : ""}</time>
                 </button>
@@ -508,7 +502,7 @@ export function FocusConversationControls({
               {detail?.kind === "monitor" ? detail.item.description : "Scheduled agent turn"}
             </DialogDescription>
           </DialogHeader>
-          {detail?.kind === "followUp" ? (
+          {detail?.kind === "wake" ? (
             <div className="space-y-2 text-sm">
               <p className="whitespace-pre-wrap break-words">{detail.item.visibleText || detail.item.text}</p>
               <p>Source: {detail.item.origin ?? "legacy follow-up"}</p>
@@ -525,8 +519,8 @@ export function FocusConversationControls({
             </div>
           ) : null}
           <DialogFooter>
-            {detail?.kind === "followUp" && onCancelFollowUp ? (
-              <Button variant="destructive" onClick={() => { onCancelFollowUp(detail.item.id); setDetail(null); }}>Cancel wake</Button>
+            {detail?.kind === "wake" && onCancelWake ? (
+              <Button variant="destructive" onClick={() => { onCancelWake(detail.item.id); setDetail(null); }}>Cancel wake</Button>
             ) : null}
             {detail?.kind === "monitor" && onStopMonitor ? (
               <Button variant="destructive" onClick={() => { onStopMonitor(detail.item.id); setDetail(null); }}>Stop monitor</Button>

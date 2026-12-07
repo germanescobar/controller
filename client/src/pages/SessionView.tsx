@@ -89,7 +89,6 @@ import {
   enqueueSessionMessage,
   removeSessionQueuedMessage,
   stopSessionMonitor,
-  clearSessionGoal,
   type QueuedMessage,
   type QueuedMessageInput,
   type AgentSkill,
@@ -7687,10 +7686,6 @@ export function SessionView({
   const stopMonitor = (id: string) => {
     void stopSessionMonitor(id).catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Failed to stop monitor"));
   };
-  const clearGoal = () => {
-    if (!sessionId) return;
-    void clearSessionGoal(projectId, sessionId, worktreeId).catch((error: unknown) => toast.error(error instanceof Error ? error.message : "Failed to clear goal"));
-  };
 
   // Branch-this-conversation affordance (issue #364, UI). We pass the
   // callback down through both the persisted timeline (EventBlock)
@@ -7833,11 +7828,9 @@ export function SessionView({
                   delayRunAt={sessionRuntime.delayRunAt}
                   delayMessagePreview={sessionRuntime.delayMessagePreview}
                   monitors={sessionRuntime.monitors}
-                  followUps={sessionRuntime.followUps}
-
-                  onCancelFollowUp={(id) => void handleRemoveQueued(id)}
+                  wakes={sessionRuntime.wakes}
+                  onCancelWake={(id) => void handleRemoveQueued(id)}
                   onStopMonitor={stopMonitor}
-                  onClearGoal={clearGoal}
                   navigation={
                     <nav aria-label="Session views" className="flex flex-col gap-1 border-t border-blue-500/20 pt-2">
                       {mobileSidebarTabs.map((tab) => (
@@ -8075,11 +8068,9 @@ export function SessionView({
               delayRunAt={sessionRuntime.delayRunAt}
               delayMessagePreview={sessionRuntime.delayMessagePreview}
               monitors={sessionRuntime.monitors}
-              followUps={sessionRuntime.followUps}
-
-              onCancelFollowUp={(id) => void handleRemoveQueued(id)}
+              wakes={sessionRuntime.wakes}
+              onCancelWake={(id) => void handleRemoveQueued(id)}
               onStopMonitor={stopMonitor}
-              onClearGoal={clearGoal}
             />
           ) : null}
 

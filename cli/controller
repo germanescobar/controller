@@ -195,36 +195,18 @@ const USAGE = `Usage:
   (forms: \`30s\`, \`5m\`, \`1h\`, \`2d\`) holds the message until the wall clock
   has passed; the wakes consumer fires it on the next scheduler tick. Ready
   messages sent to the session can run while a delayed wake is pending.
-  \`--run-at <iso>\` is the absolute-time counterpart. With no delay, the
-  message is replayed as soon as the live turn finishes. The session keeps its
+  \`--run-at <iso>\` is the absolute-time counterpart. A future deadline via
+  either --delay or --run-at is required. The session keeps its
   existing transcript — the wake is the same shape as a queued message. The
   server resolves the owning project from the session file, so the agent's
   natural usage is just \`wake <self>\`.
-
-  controller sessions goal set <sessionId|self> --condition <text> [--max-turns <n>] [--expires-at <iso>]
-  controller sessions goal clear <sessionId|self>
-  controller sessions goal show <sessionId|self>
-
-  Goal commands take a session id without a project prefix; the server
-  finds the owning project from the session. \`self\` uses the current
-  Controller session id.
-
-  \`sessions goal\` attaches a condition-driven completion target to the
-  session (issue #339). After every turn, the server's GoalEvaluator
-  consumer asks a small fast model whether the condition is met; if so,
-  the goal clears and the session goes idle; if not and the queue is
-  empty, the evaluator enqueues a follow-up so the loop continues
-  without the agent having to remember to re-fire. \`--max-turns\` caps
-  the evaluator; \`--expires-at <iso>\` is an absolute hard deadline.
-  Set once per loop; re-setting preserves the evaluator's turn count.
 
   controller sessions queue list <sessionId|self> [--json]
   controller sessions queue remove <sessionId|self> <messageId>
 
   \`sessions queue list\` shows pending message IDs, origins, run times, and
   message text. \`--json\` prints the full queue as a JSON array. \`remove\`
-  cancels one entry that is still queued, regardless of its origin. Clearing
-  a goal or stopping a monitor stops future follow-ups from that source;
+  cancels one entry that is still queued, regardless of its origin. Stopping a monitor stops future follow-ups from that source;
   remove any entries they already queued separately.
 
   controller sessions monitor start <sessionId> --description <text> --command <shell> \\
@@ -1712,28 +1694,6 @@ export function parseSessions(argv) {
         monitorArgv: rest,
       };
     }
-    case "goal": {
-      // `sessions goal <set|clear|show> <sessionId> ...` (issue #339).
-      // Delegated to `runGoal` for the same reason `monitor` is —
-      // the goal sub-shape (`set | clear | show`) takes its own
-      // positional args, and `parseSessions` only needs to know the
-      // surface exists. The route is mounted under
-      // `/api/sessions/:sessionId/goal` so the agent doesn't need a
-      // project id — the same per-session walker the wake + monitor
-      // surfaces use.
-      //
-      // Codex review of PR #377 (P1): without this delegation the
-      // executable exits with `Unknown sessions command: goal` for
-      // every form (including `sessions goal show self`) that the
-      // agent preamble and the unified `controller-sessions` skill
-      // teach agents to use. The delegation is the mirror image of
-      // the `monitor` case above.
-      return {
-        project: "",
-        action: "goal",
-        goalArgv: rest,
-      };
-    }
     case "queue": {
       return { project: "", action: "queue", queueArgv: rest };
     }
@@ -1771,102 +1731,6 @@ export function parseSessions(argv) {
     }
     default:
       fail(`Unknown sessions command: ${command}\n${USAGE}`);
-  }
-}
-
-// --- sessions goal surface (issue #339) ---
-
-/*
- * `sessions goal <set|clear|show> <sessionId|self> ...` takes no project
- * prefix. The per-session routes resolve the owning project from the
- * session file (issue #339). The three subcommands map to three HTTP
- * verbs on the per-session goal endpoint:
- *   - set   → PUT  { action: "set",   condition, maxTurns?, expiresAt? }
- *   - clear → PUT  { action: "clear" }
- *   - show  → GET
- *
- * `rest[0]` is always the session id. Reject extra positionals so a
- * project prefix cannot silently become the session id.
- */
-export function parseGoal(argv) {
-  const [command, ...rest] = argv;
-  if (!command) fail("sessions goal requires a subcommand: set, clear, show");
-  switch (command) {
-    case "set": {
-      // Issue #375: route the session id through `resolveParentFlag` so
-      // `goal set <self>` resolves via `$CONTROLLER_SESSION_ID` instead
-      // of being forwarded verbatim as the literal string "self" (which
-      // surfaces server-side as `Session not found.`).
-      if (!rest[0] || rest[0].startsWith("--")) {
-        fail("sessions goal set requires a sessionId");
-      }
-      const sessionId = resolveParentFlag(rest[0], "sessions goal set");
-      const goalArgs = rest.slice(1);
-      assertKnownFlags(
-        goalArgs,
-        ["--condition", "--max-turns", "--expires-at"],
-        "sessions goal set"
-      );
-      const extra = positionalArgs(
-        goalArgs,
-        ["--condition", "--max-turns", "--expires-at"]
-      )[0];
-      if (extra) {
-        fail(`sessions goal set: unexpected positional argument "${extra}"`);
-      }
-      const condition = flagValue(goalArgs, "--condition");
-      if (!condition || !condition.trim()) {
-        fail("sessions goal set requires --condition <text>");
-      }
-      const maxTurnsRaw = flagValue(goalArgs, "--max-turns");
-      let maxTurns;
-      if (maxTurnsRaw != null) {
-        const parsed = Number(maxTurnsRaw);
-        if (!Number.isInteger(parsed) || parsed <= 0) {
-          fail("sessions goal set: --max-turns must be a positive integer");
-        }
-        maxTurns = parsed;
-      }
-      const expiresAt = flagValue(goalArgs, "--expires-at");
-      return {
-        action: "set",
-        sessionId,
-        body: {
-          action: "set",
-          condition,
-          ...(maxTurns != null ? { maxTurns } : {}),
-          ...(expiresAt ? { expiresAt } : {}),
-        },
-      };
-    }
-    case "clear": {
-      // Issue #375: same `self` resolution as `set`.
-      if (!rest[0] || rest[0].startsWith("--")) {
-        fail("sessions goal clear requires a sessionId");
-      }
-      const sessionId = resolveParentFlag(rest[0], "sessions goal clear");
-      if (rest[1]) {
-        fail(`sessions goal clear: unexpected positional argument "${rest[1]}"`);
-      }
-      return {
-        action: "clear",
-        sessionId,
-        body: { action: "clear" },
-      };
-    }
-    case "show": {
-      // Issue #375: same `self` resolution as `set`.
-      if (!rest[0] || rest[0].startsWith("--")) {
-        fail("sessions goal show requires a sessionId");
-      }
-      const sessionId = resolveParentFlag(rest[0], "sessions goal show");
-      if (rest[1]) {
-        fail(`sessions goal show: unexpected positional argument "${rest[1]}"`);
-      }
-      return { action: "show", sessionId };
-    }
-    default:
-      fail(`Unknown sessions goal command: ${command}\n${USAGE}`);
   }
 }
 
@@ -1980,23 +1844,6 @@ export async function runSessions(argv, serverUrl) {
     // exists. The `projectId` is unused — the per-session monitor
     // route resolves its own session.
     await runMonitor(parsed.monitorArgv, serverUrl);
-    return;
-  }
-  if (parsed.action === "goal") {
-    // Delegate to the dedicated `runGoal` dispatcher (issue #339).
-    // Same shape as the `monitor` delegation above: the goal
-    // sub-shape (`set | clear | show`) takes its own positional
-    // args, and `parseSessions` only knows the surface exists. The
-    // per-session goal route resolves its own session, so the
-    // `projectId` is unused.
-    //
-    // Codex review of PR #377 (P1): without this delegation the
-    // executable exits with `Unknown sessions action: goal` for
-    // every goal form — including `sessions goal show self`, which
-    // the agent preamble and the unified skill both teach agents
-    // to invoke as the natural usage. This is the run-path mirror
-    // of the `case "goal":` added to `parseSessions` above.
-    await runGoal(parsed.goalArgv, serverUrl);
     return;
   }
   if (parsed.action === "collisions") {
@@ -2327,52 +2174,7 @@ function formatChildRow(child) {
   return `${id}  [${provider}]  ${title}  status=${status}`;
 }
 
-export async function runGoal(argv, serverUrl) {
-  const parsed = parseGoal(argv);
-  if (parsed.action === "show") {
-    const route = `/api/sessions/${parsed.sessionId}/goal`;
-    const { response, result } = await getJson(serverUrl, route);
-    if (response.status >= 400) {
-      fail(serverError(result, `Failed to load goal (HTTP ${response.status})`));
-    }
-    const goal = result?.goal;
-    if (!goal) {
-      process.stdout.write("No goal attached.\n");
-      return;
-    }
-    process.stdout.write(
-      [
-        `session=${goal.sessionId}`,
-        `condition="${goal.condition}"`,
-        goal.maxTurns != null ? `maxTurns=${goal.maxTurns}` : null,
-        goal.expiresAt ? `expiresAt=${goal.expiresAt}` : null,
-        `turnsEvaluated=${goal.turnsEvaluated}`,
-        goal.lastReason ? `lastReason="${goal.lastReason}"` : null,
-      ]
-        .filter(Boolean)
-        .join("\n  ") + "\n"
-    );
-    return;
-  }
-  // set / clear share the same PUT endpoint; the body's `action` field
-  // distinguishes them on the server side.
-  const route = `/api/sessions/${parsed.sessionId}/goal`;
-  const { response, result } = await putJson(serverUrl, route, parsed.body);
-  if (response.status >= 400) {
-    fail(
-      serverError(result, `Failed to ${parsed.action} goal (HTTP ${response.status})`)
-    );
-  }
-  if (parsed.action === "clear") {
-    process.stdout.write("Goal cleared.\n");
-    return;
-  }
-  const goal = result?.goal;
-  process.stdout.write(
-    `Goal set (id=${goal?.sessionId ?? parsed.sessionId})\n` +
-      `  condition="${goal?.condition ?? ""}"\n`
-  );
-}
+
 
 // --- sessions monitor surface (issue #339) ---
 

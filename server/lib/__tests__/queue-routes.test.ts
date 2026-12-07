@@ -243,3 +243,17 @@ test("POST /queue with an empty mentions array omits the field", async () => {
     assert.equal(body.message?.mentions, undefined);
   });
 });
+
+test("retired goal API endpoints return 404", async () => {
+  await withRoutes(async ({ baseUrl, projectId, sessionId }) => {
+    for (const route of [
+      `/api/projects/${projectId}/sessions/${sessionId}/goal`,
+      `/api/sessions/${sessionId}/goal`,
+    ]) {
+      for (const method of ["GET", "PUT"]) {
+        const response = await fetch(`${baseUrl}${route}`, { method });
+        assert.equal(response.status, 404);
+      }
+    }
+  });
+});

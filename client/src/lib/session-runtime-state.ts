@@ -6,7 +6,7 @@ import {
   type QueuedMessage,
 } from "../api.ts";
 
-/* Poll pending follow-ups, active goal, and monitors for the floating panel. */
+/* Poll scheduled wakes and monitors for the floating panel. */
 
 export interface SessionRuntimeState {
   /** ISO timestamp from the first delayed follow-up, or `null`. */
@@ -15,14 +15,14 @@ export interface SessionRuntimeState {
   delayMessagePreview: string | null;
   /** Currently running monitors for the session. */
   monitors: Monitor[];
-  followUps: QueuedMessage[];
+  wakes: QueuedMessage[];
 }
 
 const EMPTY_STATE: SessionRuntimeState = {
   delayRunAt: null,
   delayMessagePreview: null,
   monitors: [],
-  followUps: [],
+  wakes: [],
 };
 
 /**
@@ -96,7 +96,8 @@ export function useSessionRuntimeState(
           listSessionMonitors(sessionId).catch(() => []),
         ]);
         if (cancelled) return;
-        const delayed = queue.find((message) => typeof message.runAt === "string" && message.runAt);
+        const wakes = queue.filter((message) => Boolean(message.runAt) && (!message.origin || message.origin === "wake"));
+        const delayed = wakes[0];
         // `runAt` is the wakes consumer's "hold until" timestamp; a
         // message without it can run as soon as the session is idle
         // and isn't really a wake, so we don't surface it in the
@@ -120,7 +121,7 @@ export function useSessionRuntimeState(
           delayRunAt,
           delayMessagePreview,
           monitors,
-          followUps: queue.filter((message) => Boolean(message.runAt) && (!message.origin || message.origin === "wake")),
+          wakes,
         });
       } finally {
         inFlight = false;
