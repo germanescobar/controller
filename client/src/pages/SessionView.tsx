@@ -1,3 +1,4 @@
+import { useCoordinatorSwitch } from "../lib/coordinator-switch.ts";
 import { switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
@@ -3939,29 +3940,13 @@ export function SessionView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
-  const [coordinatorSwitch, setCoordinatorSwitch] = useState<{ provider: string; model: string } | null>(null);
-  const [handoff, setHandoff] = useState("");
-  const [switchingCoordinator, setSwitchingCoordinator] = useState(false);
-  const switchInFlight = useRef(false);
+  const coordinatorSwitch = useCoordinatorSwitch(async (selection) => {
+    if (!sessionId) throw new Error("No coordinator selected");
+    const replacement = await switchCoordinator(projectId, sessionId, selection.provider, selection.model);
+    onOpenConversation?.(replacement);
+  });
   const requestCoordinatorSwitch = (provider: string, model: string) => {
-    if (provider === selectedProvider && model === selectedModel) return;
-    setHandoff("Current objective and decisions:\n\nOpen questions / blockers:\n\nWork needing immediate attention (links):\n");
-    setCoordinatorSwitch({ provider, model });
-  };
-  const confirmCoordinatorSwitch = async () => {
-    if (!sessionId || !coordinatorSwitch || switchInFlight.current) return;
-    switchInFlight.current = true;
-    setSwitchingCoordinator(true);
-    try {
-      const replacement = await switchCoordinator(projectId, sessionId, coordinatorSwitch.provider, coordinatorSwitch.model, handoff);
-      onOpenConversation?.(replacement);
-      setCoordinatorSwitch(null);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to switch coordinator");
-    } finally {
-      switchInFlight.current = false;
-      setSwitchingCoordinator(false);
-    }
+    coordinatorSwitch.request({ provider: selectedProvider, model: selectedModel }, { provider, model });
   };
   const [selectedModel, setSelectedModel] = useState<string>(
     initialComposerDraft.model ?? ""
@@ -7793,7 +7778,7 @@ export function SessionView({
 
   const mobileSidebarTabs: { id: MobilePanel; label: string; icon: React.ReactNode }[] = [
     { id: "agent" as const, label: "Agent", icon: <MessageSquare className="h-4 w-4" /> },
-    ...((task || isCoordinator) ? [{ id: "task" as const, label: "Task", icon: <ListChecks className="h-4 w-4" /> }] : []),
+    ...(task ? [{ id: "task" as const, label: "Task", icon: <ListChecks className="h-4 w-4" /> }] : []),
     { id: "terminal" as const, label: "Terminal", icon: <TerminalSquare className="h-4 w-4" /> },
     ...(gitDiffFiles.length > 0 || branchDiffFiles.length > 0
       ? [{ id: "changes" as const, label: "Changes", icon: <Diff className="h-4 w-4" /> }]
@@ -7821,19 +7806,17 @@ export function SessionView({
 
   return (
     <>
-              {coordinatorSwitch && (
-                <div role="dialog" aria-modal="true" aria-label="Switch coordinator" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-                  <div className="w-full max-w-lg space-y-4 rounded-lg border bg-background p-6">
-                    <h2 className="font-semibold">Switch coordinator?</h2>
-                    <p className="text-sm text-muted-foreground">Controller will create a new coordinator session with the selected agent and model and make it this project's Coordinator. Add a short handoff below. The new coordinator can read tasks and project memory on demand.</p>
-                    <textarea aria-label="Coordinator handoff" maxLength={4000} value={handoff} onChange={(event) => setHandoff(event.target.value)} className="h-48 w-full rounded border bg-background p-2 text-sm" />
-                    <div className="flex justify-end gap-3">
-                      <button disabled={switchingCoordinator} onClick={() => setCoordinatorSwitch(null)}>Cancel</button>
-                      <button disabled={switchingCoordinator || !handoff.trim()} onClick={() => void confirmCoordinatorSwitch()}>{switchingCoordinator ? "Switching…" : "Create coordinator"}</button>
-                    </div>
-                  </div>
-                </div>
-              )}
+      <Dialog open={coordinatorSwitch.selection !== null} onOpenChange={(open) => { if (!open) coordinatorSwitch.cancel(); }}>
+        <DialogContent showCloseButton={!coordinatorSwitch.busy}>
+          <DialogTitle>Switch coordinator?</DialogTitle>
+          <DialogDescription>Controller will create a new coordinator session with the selected agent and model, prepare a short handoff of the current objective, relevant decisions and blockers, and make it this project's Coordinator. It can read current tasks and project memory on demand.</DialogDescription>
+          {coordinatorSwitch.error && <p role="alert" className="text-sm text-destructive">{coordinatorSwitch.error}</p>}
+          <DialogFooter>
+            <Button variant="outline" disabled={coordinatorSwitch.busy} onClick={coordinatorSwitch.cancel}>Cancel</Button>
+            <Button disabled={coordinatorSwitch.busy} onClick={() => void coordinatorSwitch.confirm()}>{coordinatorSwitch.busy ? "Preparing handoff…" : "Create coordinator"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {sessionId && (
         <Dialog open={mobileSidebarOpen} onOpenChange={(open) => { if (!open) onMobileSidebarClose?.(); }}>
           <DialogContent
@@ -7883,6 +7866,7 @@ export function SessionView({
                   onClearGoal={clearGoal}
                   navigation={
                     <nav aria-label="Session views" className="flex flex-col gap-1 border-t border-blue-500/20 pt-2">
+                      {isCoordinator && projectTaskQueue}
                       {mobileSidebarTabs.map((tab) => (
                         <button
                           key={tab.id}
@@ -9362,7 +9346,7 @@ export function SessionView({
           >
             {/* Tab bar — desktop only; mobile uses the header tabs */}
             <div className="hidden md:flex h-9 shrink-0 items-center border-b border-border bg-[#1c1c1e] px-2 gap-1">
-              {(task || isCoordinator) && (
+              {task && (
                 <button
                   onClick={() => requestRightTab("task", { keepMobile: true })}
                   className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
@@ -9594,9 +9578,6 @@ export function SessionView({
                     worktreeId={worktreeId}
                   />
                 </div>
-              )}
-              {rightTab === "task" && isCoordinator && (
-                <div className="absolute inset-0 overflow-auto bg-background">{projectTaskQueue}</div>
               )}
               {rightTab === "task" && task && (
                 <div className="absolute inset-0 overflow-hidden bg-background">

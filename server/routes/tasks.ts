@@ -231,11 +231,11 @@ tasksRouter.post("/projects/:projectId/coordinator", async (req, res) => {
 
 tasksRouter.post("/projects/:projectId/coordinator/switch", async (req, res) => {
   await respond(res, async () => {
-    const { previousId, provider, model, handoff } = req.body;
-    if (typeof previousId !== "string" || typeof provider !== "string" || !provider || typeof model !== "string" || typeof handoff !== "string" || !handoff.trim() || handoff.length > 4000) {
-      return { status: 400, body: { error: "A provider, model, previous coordinator and handoff (up to 4000 characters) are required" } };
+    const { previousId, provider, model } = req.body;
+    if (typeof previousId !== "string" || typeof provider !== "string" || !provider || typeof model !== "string") {
+      return { status: 400, body: { error: "A provider, model and previous coordinator are required" } };
     }
-    return { status: 201, body: await replaceCoordinator(req.params.projectId, previousId, provider, model, handoff) };
+    return { status: 201, body: await replaceCoordinator(req.params.projectId, previousId, provider, model) };
   });
 });
 

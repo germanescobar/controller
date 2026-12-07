@@ -411,6 +411,7 @@ export async function getSession(
 /** Metadata the task views need from a session file. */
 export interface SessionHeader {
   id: string;
+  model?: string;
   title?: string;
   provider?: string;
   worktreeId?: string;
@@ -445,6 +446,7 @@ export async function readSessionHeader(
       id: session.id,
       title: session.title,
       provider: session.provider,
+      model: session.model,
       worktreeId: session.worktreeId,
       parentId: session.parentId,
       createdAt: session.createdAt,

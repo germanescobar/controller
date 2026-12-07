@@ -144,10 +144,13 @@ that project's active tasks, grouped like the global task queue. Select a task
 to open its usual conversation; task conversations retain their details panel.
 
 Before its first turn, a coordinator can choose its initial agent and model.
-Changing either after it starts asks for confirmation and a short handoff:
-current objective and relevant decisions, open questions or blockers, and links
-to work needing attention. Keep this bounded; the replacement can read current
-tasks and project memory when needed. Cancel keeps the original selection.
+Changing either after it starts asks for confirmation. Controller automatically prepares a short handoff of
+the current objective, relevant decisions, blockers and immediate work links.
+It uses the configured OpenRouter key and the same lightweight model as goal
+evaluation. If handoff preparation fails, the original coordinator remains
+selected and the dialog shows a retryable error. Tool output is excluded and
+both source context and handoff size are bounded. The replacement can read
+current tasks and project memory when needed. Cancel keeps the original selection.
 Confirm creates a fresh provider thread; errors leave the current coordinator
 selected. Switching does not archive the prior session or cancel queued work.
 Coordinators do not offer conversation branching.

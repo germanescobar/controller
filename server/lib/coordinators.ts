@@ -1,3 +1,5 @@
+import { generateCoordinatorHandoff } from "./coordinator-handoff.js";
+import { getAgentProvider } from "./agents.js";
 import { getProject, setProjectCoordinator } from "./projects.js";
 import { ensureMainWorktree } from "./worktrees.js";
 import { createUnstartedSession, readSessionHeader, getSession, saveSession } from "./sessions.js";
@@ -45,7 +47,7 @@ export async function ensureCoordinator(projectId: string): Promise<CoordinatorR
       }
     }
     const sessionId = await createUnstartedSession(main, COORDINATOR_TITLE);
-    await setProjectCoordinator(projectId, sessionId);
+    if (!await setProjectCoordinator(projectId, sessionId)) throw new ProjectNotFoundError(projectId);
     emitSessionAdded(projectId, main.id, sessionId);
     return { projectId, worktreeId: main.id, sessionId, created: true };
   });
@@ -58,17 +60,22 @@ export async function isCoordinatorSession(projectId: string, sessionId: string)
 }
 
 /* Serialize replacement with lazy creation; stale confirmations cannot replace a newer coordinator. */
-export async function replaceCoordinator(projectId: string, previousId: string, provider: string, model: string, handoff: string): Promise<CoordinatorRef> {
+export async function replaceCoordinator(projectId: string, previousId: string, provider: string, model: string, prepareHandoff = generateCoordinatorHandoff): Promise<CoordinatorRef> {
   return withLock(`coordinator:${projectId}`, async () => {
     const project = await getProject(projectId);
     if (!project) throw new ProjectNotFoundError(projectId);
     if (project.coordinatorSessionId !== previousId) throw new Error("Coordinator changed. Reopen the Coordinator before switching again.");
     const main = await ensureMainWorktree(project);
+    const previous = await readSessionHeader(main.path, previousId);
+    if (!previous || previous.status === "archived") throw new Error("Current coordinator is unavailable");
+    if (!getAgentProvider(provider)) throw new Error("Unknown coordinator agent");
+    if (previous.provider === provider && previous.model === model) return { projectId, worktreeId: main.id, sessionId: previousId, created: false };
+    const handoff = await prepareHandoff(main.path, previousId);
     const sessionId = await createUnstartedSession(main, COORDINATOR_TITLE);
     const session = await getSession(main.path, sessionId);
     if (!session) throw new Error("Could not prepare replacement coordinator");
     await saveSession(main.path, { ...session, provider, model, coordinatorHandoff: handoff });
-    await setProjectCoordinator(projectId, sessionId);
+    if (!await setProjectCoordinator(projectId, sessionId)) throw new ProjectNotFoundError(projectId);
     emitSessionAdded(projectId, main.id, sessionId);
     return { projectId, worktreeId: main.id, sessionId, created: true };
   });
