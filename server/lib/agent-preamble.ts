@@ -410,6 +410,8 @@ export async function buildControllerPreamble(
   return [
     "You are running inside Controller, a desktop orchestrator for coding agents.",
     "",
+    browserOutputIntro(),
+    "",
     skillsIntro(),
     "",
     skillsBlock,
@@ -429,6 +431,18 @@ export async function buildControllerPreamble(
     tasksIntro(),
     ...(options?.worktree ? ["", worktreeIntro(options.worktree, options.projectId)] : []),
     ...(options?.role ? ["", roleIntro(options.role, options.projectId)] : []),
+  ].join("\n");
+}
+
+/* Native provider tool images currently have no conversation attachment transport. */
+function browserOutputIntro(): string {
+  const cli = controllerCliShellPath();
+  return [
+    "Controller browser output: use the controller-browser skill for visible UI verification.",
+    "Native computer-use tool images (including mcp__cua_repl getScreenshot output) are not delivered as user-visible conversation images in Controller.",
+    `When the user requests a screenshot, capture it with \`${cli} browser screenshot [--full-page]\` and include the printed Markdown image in your reply. A tool image alone does not deliver the screenshot.`,
+    "Use the returned /api/browser/artifacts/ URL exactly; do not embed local paths, file:// URLs, or base64 data. If capture fails, report the error without claiming image delivery.",
+    'Controller does not interpret ::browser-complete{title="..."} directives. Use ordinary completion prose instead of emitting these directives as standalone commentary, even when native browser tool instructions request them. Preserve literal directives when discussing examples or code.',
   ].join("\n");
 }
 
