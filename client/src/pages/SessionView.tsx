@@ -156,6 +156,7 @@ import {
   type ComposerDraft,
 } from "../lib/composer-draft.ts";
 import {
+  hideReplayedCodexSteers,
   shouldEnqueueCodexSteer,
   type NativeSteerState,
 } from "../lib/codex-steer-state.ts";
@@ -256,7 +257,7 @@ interface SessionViewProps {
 
 type StreamItem = (
   | { type: "assistant"; text: string }
-  | { type: "user_message"; text: string; attachments?: SessionAttachment[] }
+  | { type: "user_message"; text: string; attachments?: SessionAttachment[]; eventId?: string }
   | { type: "reasoning"; text: string }
   | { type: "tool_call"; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; name?: string; content: string; isError: boolean }
@@ -5137,7 +5138,10 @@ export function SessionView({
             ) === null
           ) {
             setPendingAttachments([]);
-            setStreamItems([]);
+            setStreamItems((prev) => hideReplayedCodexSteers(
+              prev.filter((item) => item.type === "user_message" && item.eventId),
+              evts,
+            ));
           }
         }
       } catch {
@@ -6442,7 +6446,7 @@ export function SessionView({
                 // run.cancelled events, so these are the only record of the
                 // cancel/failure reason.
                 if (evts.length > 0) {
-                  setStreamItems((prev) =>
+                  setStreamItems((prev) => hideReplayedCodexSteers(
                     prev.filter(
                       (item) =>
                         // Keep only the terminal-status banners
@@ -6455,9 +6459,12 @@ export function SessionView({
                         // because stream items render even after
                         // `streaming` flips false.
                         item.type === "error" ||
-                        item.type === "run_cancelled"
-                    )
-                  );
+                        item.type === "run_cancelled" ||
+                        // The steer write can finish after this snapshot.
+                        (item.type === "user_message" && item.eventId)
+                    ),
+                    evts,
+                  ));
                 }
               })
               .catch(() => {});
@@ -6903,6 +6910,12 @@ export function SessionView({
           worktreeId,
           promotedId ?? undefined
         );
+        const currentView = currentViewRef.current;
+        if (
+          currentView.projectId !== projectId ||
+          currentView.worktreeId !== worktreeId ||
+          (currentView.sessionId ?? pendingAttachedSessionIdRef.current) !== targetSessionId
+        ) return;
         if (promotedId && result.disposition === "steered") {
           setQueue((prev) => prev.filter((item) => item.id !== promotedId));
         } else if (result.disposition === "queued") {
@@ -6919,7 +6932,7 @@ export function SessionView({
         clearComposerDraft(composerDraftKey);
         setStreamItems((prev) => [
           ...prev,
-          { type: "user_message", text: steerText, at: Date.now() },
+          { type: "user_message", text: steerText, eventId: result.eventId, at: Date.now() },
         ]);
       } catch (err) {
         setStreamItems((prev) => [
@@ -7555,7 +7568,11 @@ export function SessionView({
       ? activeStreamSessionId === sessionId ||
         (!sessionId && pendingAttachedSessionIdRef.current === activeStreamSessionId)
       : !sessionId);
-  const visibleStreamItems = streamBelongsToCurrentView ? streamItems : EMPTY_STREAM_ITEMS;
+  // The acknowledgement and a transcript refresh can arrive in either order.
+  const visibleStreamItems = useMemo(
+    () => streamBelongsToCurrentView ? hideReplayedCodexSteers(streamItems, events) : EMPTY_STREAM_ITEMS,
+    [events, streamBelongsToCurrentView, streamItems],
+  );
   const latestStructuredInputRequestFromStream =
     [...visibleStreamItems]
       .reverse()

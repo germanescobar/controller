@@ -61,6 +61,16 @@ test("sharedDedupeUserMessageEvents preserves distinct messages", () => {
   assert.equal(result.length, 2);
 });
 
+test("transcript echo dedupe preserves separately submitted Codex steers with identical text", () => {
+  const events = [
+    userMessage("same", { id: "prompt" }),
+    userMessage("same", { id: "first", data: { text: "same", source: "codex_steer" } }),
+    userMessage("same", { id: "second", data: { text: "same", source: "codex_steer" } }),
+    userMessage("same", { id: "follow-up" }),
+  ];
+  assert.deepEqual(sharedDedupeUserMessageEvents(events), events);
+});
+
 test("sharedDedupeUserMessageEvents is a no-op on non-user_message events", () => {
   const assistant: SharedAgentEvent = {
     id: "a",

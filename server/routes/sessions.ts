@@ -3426,14 +3426,15 @@ sessionsRouter.post(
         }
         return;
       }
+      const eventId = randomUUID();
       await appendEvent(worktree.path, req.params.sessionId, {
-        id: randomUUID(),
+        id: eventId,
         sessionId: req.params.sessionId,
         timestamp: new Date().toISOString(),
         type: "user_message",
-        data: { text: message },
+        data: { text: message, source: "codex_steer" },
       });
-      res.json({ ok: true, ...result });
+      res.json({ ok: true, ...result, eventId });
     } catch (error) {
       res.status(400).json({
         error: error instanceof Error ? error.message : String(error),
