@@ -15,7 +15,8 @@
  * 1. **Identical text.** The orchestrator and the agent sometimes each
  *    write a `user_message` for the same turn (the orchestrator to
  *    persist attachments, the agent to log what it received). Identical
- *    text means the same turn.
+ *    text is a legacy echo heuristic. A confirmed Codex steer can repeat
+ *    the preceding message verbatim and has its own event ID.
  *
  * 2. **Skill marker vs. agent echo.** When a skill is active the
  *    orchestrator writes a `user_message` whose text is
@@ -70,7 +71,9 @@ export function sharedDedupeUserMessageEvents<T extends SharedAgentEvent>(
     if (
       previous &&
       previous.type === "user_message" &&
-      event.type === "user_message"
+      event.type === "user_message" &&
+      previous.data.source !== "codex_steer" &&
+      event.data.source !== "codex_steer"
     ) {
       const previousText = sharedGetUserMessageText(previous);
       const currentText = sharedGetUserMessageText(event);

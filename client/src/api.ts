@@ -676,13 +676,17 @@ export async function stopSession(
   await throwIfNotOk(res, "Failed to stop session");
 }
 
+type SteerSessionResult =
+  | { disposition: "steered"; eventId: string }
+  | { disposition: "queued"; message?: QueuedMessage };
+
 export async function steerSession(
   projectId: string,
   sessionId: string,
   message: string,
   worktreeId?: string,
   queuedMessageId?: string
-): Promise<{ disposition: "steered" | "queued"; message?: QueuedMessage }> {
+): Promise<SteerSessionResult> {
   const res = await fetch(
     `${BASE}/projects/${projectId}/sessions/${sessionId}/steer${withWorktree(worktreeId)}`,
     {
@@ -692,10 +696,7 @@ export async function steerSession(
     }
   );
   await throwIfNotOk(res, "Failed to steer session");
-  return await res.json() as {
-    disposition: "steered" | "queued";
-    message?: QueuedMessage;
-  };
+  return await res.json() as SteerSessionResult;
 }
 
 /** A message enqueued to run after the active turn completes (see issue #113). */
