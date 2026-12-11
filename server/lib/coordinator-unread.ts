@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { lock } from "proper-lockfile";
 import { emitProjectEvent } from "./events.js";
-import { readJsonRegistry, withLock, writeJsonRegistry } from "./json-registry.js";
+import { readJsonRegistry, writeJsonRegistry } from "./json-registry.js";
 import { projectStoreDir } from "./paths.js";
 import type { Project } from "./projects.js";
 import { getSessionRuntime } from "./session-runtime.js";
@@ -45,18 +46,28 @@ export async function coordinatorActivity(project: Project) {
   };
 }
 
-/** Advance only to a message the client actually rendered, even when requests race. */
+/** Advance only to a message the client actually rendered, even across server processes. */
 export async function markCoordinatorSeen(project: Project, sessionId: string, eventId: string): Promise<void> {
   if (project.coordinatorSessionId !== sessionId) return;
   const file = seenFile(project);
-  const changed = await withLock(file, async () => {
+  const directory = path.dirname(file);
+  await fs.mkdir(directory, { recursive: true });
+  const lockTarget = path.join(await fs.realpath(directory), path.basename(file));
+  const release = await lock(lockTarget, {
+    realpath: false,
+    stale: 30_000,
+    update: 5_000,
+    retries: { retries: 50, minTimeout: 20, maxTimeout: 100 },
+  });
+  try {
     const { value: seen } = await readJsonRegistry<Record<string, string>>(file, { defaultValue: {} });
-    if (seen[sessionId] === eventId) return false;
+    if (seen[sessionId] === eventId) return;
     const events = await getEvents(project.path, sessionId);
     const next = events.findIndex((event) => event.id === eventId && isMessage(event));
-    if (next <= events.findIndex((event) => event.id === seen[sessionId])) return false;
+    if (next <= events.findIndex((event) => event.id === seen[sessionId])) return;
     await writeJsonRegistry(file, { ...seen, [sessionId]: eventId });
-    return true;
-  });
-  if (changed) emitProjectEvent({ type: "coordinator_activity", projectId: project.id });
+  } finally {
+    await release();
+  }
+  emitProjectEvent({ type: "coordinator_activity", projectId: project.id });
 }
