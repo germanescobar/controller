@@ -307,7 +307,7 @@ const RESOLVE_BODY = `
  * Resolve an actionable target and return its guest viewport coordinates.
  * Electron sends the actual mouse gesture so popup handlers receive trusted input.
  */
-export function buildClickScript(b: ScriptBindings): string {
+export function buildClickScript(b: ScriptBindings, receipt?: string): string {
   return `(function(selector, refs){
     ${RESOLVE_BODY}
     var r = resolve(selector, refs, true);
@@ -317,9 +317,35 @@ export function buildClickScript(b: ScriptBindings): string {
     var reason = actionable(r.element, true);
     if (reason) return { ok: false, engine: r.engine, error: reason };
     var rect = r.element.getBoundingClientRect();
+    ${receipt ? buildInputReceiptScript(receipt, "click", "r.element") : ""}
     return { ok: true, engine: r.engine,
       x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
   })(${JSON.stringify(b.selector)}, ${JSON.stringify(b.refs)})`;
+}
+
+/* Capture before application handlers can remove the target or navigate. The
+ * console bridge survives navigation, unlike a later executeJavaScript read.
+ * The receipt proves trusted event delivery, not application completion. */
+export function buildInputReceiptScript(token: string, event: "click" | "keydown", target = "null", key = ""): string {
+  return `
+    (function(target) {
+      var timer;
+      var report = console.debug.bind(console);
+      function cleanup() {
+        window.removeEventListener(${JSON.stringify(event)}, receive, true);
+        clearTimeout(timer);
+      }
+      function receive(event) {
+        if (!event.isTrusted) return;
+        ${event === "keydown" ? `if (event.key !== ${JSON.stringify(key)}) return;` : ""}
+        var delivered = !target || event.composedPath().indexOf(target) !== -1;
+        cleanup();
+        report(${JSON.stringify(token)} + (delivered ? ':delivered' : ':wrong-target'));
+      }
+      window.addEventListener(${JSON.stringify(event)}, receive, true);
+      timer = setTimeout(cleanup, 2000);
+    })(${target});
+  `;
 }
 
 /**

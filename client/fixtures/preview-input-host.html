@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>Native input regression</title>
+<h1>Native input regression</h1><pre id="results">Running</pre>
+<webview style="position:fixed;left:-100000px;top:0;width:800px;height:600px;pointer-events:none" allowpopups src="/fixtures/preview-input.html"></webview>
+<script type="module">
+import {handleClick,handleKeys} from '/src/lib/usePreviewBrowserHost.ts';
+const view=document.querySelector('webview'), results=[];
+const log=(name,value)=>{results.push({name,value});document.querySelector('#results').textContent=JSON.stringify(results,null,2);console.log('CHECK '+JSON.stringify({name,value}));};
+const read=()=>view.executeJavaScript('document.querySelector("#markers").textContent');
+view.addEventListener('dom-ready',async()=>{
+try {
+log('pre',await read());
+log('parked-remove',await handleClick(view,'#remove',{},100));
+log('post-remove',await read());
+log('keyboard',await handleKeys(view,{key:'Enter'}));
+log('post-key',await read());
+view.setZoomFactor(1.5);
+log('zoom-remove',await handleClick(view,'#remove',{},100));
+log('post-zoom',await read());
+// Inject a native coordinate fault without changing the delivery observer.
+const native=view.sendInputEvent.bind(view);
+view.sendInputEvent=event=>native('x' in event?{...event,x:1,y:1}:event);
+log('wrong-target',await handleClick(view,'#remove',{},100));
+log('post-wrong-target',await read());
+view.sendInputEvent=()=>{};
+log('dropped-key',await handleKeys(view,{key:'Tab'}));
+log('post-dropped-key',await read());
+view.sendInputEvent=native;
+log('restored',view.style.left);
+await view.executeJavaScript(`document.querySelector('#composer').value='inert';document.querySelector('#composer').dispatchEvent(new Event('input',{bubbles:true}))`);
+log('send',await handleClick(view,'#send',{},100));
+log('post-send',await read());
+log('popup',await handleClick(view,'#popup',{},100));
+log('navigation',await handleClick(view,'#navigate',{},100));
+const deadline=Date.now()+2000;
+while(!view.getURL().includes('after=1') && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,20));
+log('navigation-url',view.getURL());
+const value=name=>results.find(result=>result.name===name)?.value;
+for(const name of ['parked-remove','keyboard','zoom-remove','send','popup','navigation']) {
+  if(value(name)?.ok!==true) throw Error(name+' failed');
+}
+if(value('wrong-target')?.ok!==false || value('dropped-key')?.ok!==false) throw Error('Fault reported success');
+if(value('post-remove')!=='POST send=0 remove=1 keys=0 trusted=true') throw Error('Remove was not delivered once');
+if(value('post-key')!=='POST send=0 remove=1 keys=1 trusted=true') throw Error('Key was not delivered once');
+if(value('post-zoom')!==value('post-wrong-target') || value('post-zoom')!==value('post-dropped-key')) throw Error('Fault changed app state');
+if(value('post-send')!=='POST send=1 remove=2 keys=1 trusted=true') throw Error('Send was not delivered once');
+if(value('restored')!=='-100000px' || !view.getURL().includes('after=1')) throw Error('Restoration or navigation failed');
+log('complete',true);
+} catch(e){log('error',String(e));}
+},{once:true});
+</script>
