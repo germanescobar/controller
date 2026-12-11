@@ -102,7 +102,8 @@ export class OAuthDynamicError extends Error {
       | "user_cancelled"
       | "invalid_state"
       | "callback_timeout"
-      | "as_error"
+      | "as_error",
+    public readonly requiresAuthorization = false
   ) {
     super(message);
     this.name = "OAuthDynamicError";
@@ -216,7 +217,8 @@ async function refreshAndPersist(
       `[oauth-dynamic] token refresh failed for connection ${connectionId} scheme ${scheme.id} ` +
         `(${latest.metadata.token_endpoint}): ${detail}`
     );
-    // Mark the scheme expired so the UI offers Reconnect.
+    if (!(err instanceof OAuthDynamicError && err.requiresAuthorization)) throw err;
+    // A rejected refresh token requires explicit authorization.
     await markAcquired(connectionId, scheme, { status: "expired" });
     return null;
   }
@@ -242,10 +244,17 @@ export async function acquireStatus(
   const stored = await loadSecret(connectionId, schemeId);
   if (!stored) return { status: "none" };
   if (needsRefresh(stored)) {
-    return {
-      status: "expired",
-      expiresAt: new Date(stored.expiresAt).toISOString(),
-    };
+    try {
+      const token = await getValidToken(connection, scheme);
+      if (!token) return { status: "expired" };
+      const refreshed = await loadSecret(connectionId, schemeId);
+      return { status: "connected", expiresAt: refreshed ? new Date(refreshed.expiresAt).toISOString() : undefined };
+    } catch (error) {
+      if (error instanceof OAuthDynamicError && error.requiresAuthorization) {
+        return { status: "expired" };
+      }
+      throw error;
+    }
   }
   return {
     status: "connected",
@@ -965,7 +974,7 @@ async function readRefreshResponse(res: Response): Promise<Record<string, unknow
   if (!res.ok) {
     const code = oauthErrorCode(await res.json().catch(() => null));
     const suffix = code ? `: ${code}` : "";
-    throw new OAuthDynamicError(`Token refresh failed (HTTP ${res.status})${suffix}.`, "refresh_failed");
+    throw new OAuthDynamicError(`Token refresh failed (HTTP ${res.status})${suffix}.`, "refresh_failed", code === "invalid_grant");
   }
   return (await parseTokenResponse(res)) as Record<string, unknown>;
 }
