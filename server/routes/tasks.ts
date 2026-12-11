@@ -1,6 +1,7 @@
 import { Router, type Response } from "express";
 import {
   appendTaskComment,
+  resolveTaskCommentLaunch,
   readTaskComments,
   attachSession,
   findTaskBySessionId,
@@ -294,10 +295,18 @@ tasksRouter.get("/tasks/:taskId/comments", async (req, res) => {
 });
 tasksRouter.post("/tasks/:taskId/comments", async (req, res) => {
   await respond(res, async () => {
-    const { body, sessionId } = req.body ?? {};
-    if (typeof body !== "string" || (sessionId !== undefined && typeof sessionId !== "string")) {
-      throw new TaskValidationError("A comment body and optional sessionId are required");
+    const { body, sessionId, launchToken, authorKind } = req.body ?? {};
+    if (typeof body !== "string" ||
+        (sessionId !== undefined && (typeof sessionId !== "string" || !sessionId.trim())) ||
+        (launchToken !== undefined && (typeof launchToken !== "string" || !launchToken.trim())) ||
+        (authorKind !== undefined && authorKind !== "user") ||
+        [sessionId, launchToken, authorKind].filter((value) => value !== undefined).length > 1) {
+      throw new TaskValidationError("A comment body and at most one author identifier are required");
     }
-    return { status: 201, body: await appendTaskComment(req.params.taskId, body, sessionId) };
+    const taskId = req.params.taskId;
+    const resolvedSessionId = launchToken ? await resolveTaskCommentLaunch(taskId, launchToken) : sessionId;
+    const author = resolvedSessionId ? { sessionId: resolvedSessionId } :
+      authorKind === "user" ? { authorKind: "user" as const } : {};
+    return { status: 201, body: await appendTaskComment(taskId, body, author) };
   });
 });

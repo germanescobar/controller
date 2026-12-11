@@ -46,7 +46,7 @@ export function approvalFingerprint(
   // URL can change on handoff. These route to the same thread in this store;
   // preserve all execution environment values (including PATH) in the scope.
   const commandEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
-    !["CONTROLLER_SESSION_ID", "CONTROLLER_TASK_ID", "CONTROLLER_SERVER_URL"].includes(key)
+    !["CONTROLLER_SESSION_ID", "CONTROLLER_TASK_ID", "CONTROLLER_SERVER_URL", "CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN"].includes(key)
   ));
   return createHash("sha256").update(JSON.stringify(canonicalize({ kind, cwd, env: commandEnv, context }))).digest("hex");
 }

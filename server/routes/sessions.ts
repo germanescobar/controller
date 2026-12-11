@@ -112,7 +112,7 @@ import {
 } from "../lib/session-queue.js";
 import { acceptCodexSteer } from "../lib/codex-steer.js";
 import { locateSessionById } from "../lib/session-locator.js";
-import { findTaskBySessionId } from "../lib/tasks.js";
+import { findTaskBySessionId, registerTaskCommentLaunch } from "../lib/tasks.js";
 import {
   recordTaskSessionTurn,
   validateRequestedTask,
@@ -1898,36 +1898,44 @@ async function startSessionStream(
 
   const apiKeyEnv = await getApiKeyEnvVars();
 
-  const child = provider.spawn({
-    message: agentMessage,
-    cwd: worktree.path,
-    // Inject `CONTROLLER_SESSION_ID` for resumed sessions so the agent
-    // can use `--parent self` when spawning child sessions. Brand-new
-    // sessions get their id from the agent's first `run.started` event
-    // (issue #353), so the env var is omitted there — the CLI surfaces
-    // a clear error if the agent tries `--parent self` before knowing
-    // its own id.
-    env: {
-      ...apiKeyEnv,
-      // `CONTROLLER_SESSION_ID` is the *Controller* id — that's what
-      // `--parent self` / `wake self` resolve against, not the
-      // provider's thread id (they diverge on branched sessions).
-      ...controllerAgentEnv({
-        sessionId: controllerSessionId,
-        taskId: sessionTask?.id,
-        portOffset: worktree.portOffset ?? 0,
-      }),
-    },
-    command: resolvedCommand,
-    attachments,
-    resumeSessionId,
-    model,
-    reasoningEffort,
-    serviceTier,
-    mode,
-    autoApprove,
-    systemPrompt: usesSystemPrompt ? controllerPreamble : undefined,
-  });
+  const commentLaunch = controllerSessionId ? undefined : registerTaskCommentLaunch(requestedTaskId);
+  let child: ReturnType<typeof provider.spawn>;
+  try {
+    child = provider.spawn({
+      message: agentMessage,
+      cwd: worktree.path,
+      // Inject `CONTROLLER_SESSION_ID` for resumed sessions so the agent
+      // can use `--parent self` when spawning child sessions. Brand-new
+      // sessions get their id from the agent's first `run.started` event
+      // (issue #353), so the env var is omitted there — the CLI surfaces
+      // a clear error if the agent tries `--parent self` before knowing
+      // its own id.
+      env: {
+        ...apiKeyEnv,
+        // `CONTROLLER_SESSION_ID` is the *Controller* id — that's what
+        // `--parent self` / `wake self` resolve against, not the
+        // provider's thread id (they diverge on branched sessions).
+        ...controllerAgentEnv({
+          sessionId: controllerSessionId,
+          taskId: sessionTask?.id,
+          portOffset: worktree.portOffset ?? 0,
+        }),
+        ...(commentLaunch ? { CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN: commentLaunch.token } : {}),
+      },
+      command: resolvedCommand,
+      attachments,
+      resumeSessionId,
+      model,
+      reasoningEffort,
+      serviceTier,
+      mode,
+      autoApprove,
+      systemPrompt: usesSystemPrompt ? controllerPreamble : undefined,
+    });
+  } catch (error) {
+    commentLaunch?.close();
+    throw error;
+  }
   if (controllerSessionId) {
     markSessionActive(controllerSessionId, {
       provider: providerId,
@@ -2123,6 +2131,7 @@ async function startSessionStream(
       title,
       firstMessage: historyText,
     });
+    commentLaunch?.bind(sessionId);
     // Notify other clients (sidebar in another window) about the new
     // session so they can add it to the tree without polling. Only
     // emitted for brand-new sessions — resumed sessions don't need a
@@ -2401,7 +2410,9 @@ async function startSessionStream(
                 }
                 sendAgentEvent(event);
               })
-              .catch(() => {});
+              .catch(() => {
+                if (event.type === "run.started") commentLaunch?.closeIfUnbound();
+              });
             if (providerId === "claude" && event.type === "user.input_requested") {
               pausedForClaudeUserInput = true;
               signalAgentProcess(child, "SIGTERM");
@@ -2554,10 +2565,12 @@ async function startSessionStream(
       })
       .catch((error: unknown) => {
         console.error(`[session] run finalization failed (session=${streamSessionId}):`, error);
-      });
+      })
+      .finally(() => commentLaunch?.close());
   });
 
   child.on("error", (err) => {
+    commentLaunch?.close();
     clearStreamTimers();
     if (streamSessionId) {
       void releaseRunLeaseAndDrain(streamSessionId)
@@ -3068,6 +3081,7 @@ async function streamCodexPlanSession(
       title,
       firstMessage: historyText,
     });
+    commentLaunch?.bind(sessionId);
     if (!existing) {
       emitSessionAdded(projectId, worktreeId, sessionId);
     }
@@ -3093,6 +3107,8 @@ async function streamCodexPlanSession(
     existing.lastActiveAt = new Date().toISOString();
     await saveSession(worktreePath, existing);
   }
+
+  const commentLaunch = controllerSessionId ? undefined : registerTaskCommentLaunch(requestedTaskId);
 
   const handleEvent = (event: AgentStreamEvent) => {
     eventProcessing = eventProcessing
@@ -3133,6 +3149,7 @@ async function streamCodexPlanSession(
         }
       })
       .catch((error: unknown) => {
+        if (event.type === "run.started") commentLaunch?.closeIfUnbound();
         console.error(`[session] failed to persist Codex event (session=${streamSessionId}):`, error);
       });
   };
@@ -3160,6 +3177,7 @@ async function streamCodexPlanSession(
             taskId,
             portOffset: worktree.portOffset ?? 0,
           }),
+          ...(commentLaunch ? { CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN: commentLaunch.token } : {}),
         },
         resumeSessionId,
         model,
@@ -3186,6 +3204,8 @@ async function streamCodexPlanSession(
       await persistRunFailure(text);
       await finishStream(1);
     }
+  } finally {
+    commentLaunch?.close();
   }
 
   /* Record a failed turn in the event log. A failure before `run.started`

@@ -28,7 +28,7 @@ async function run(fetchStub, fn, env = {}) {
     exit: process.exit,
     stdout: process.stdout.write.bind(process.stdout),
     stderr: process.stderr.write.bind(process.stderr),
-    env: { CONTROLLER_TASK_ID: process.env.CONTROLLER_TASK_ID, CONTROLLER_SESSION_ID: process.env.CONTROLLER_SESSION_ID },
+    env: { CONTROLLER_TASK_ID: process.env.CONTROLLER_TASK_ID, CONTROLLER_SESSION_ID: process.env.CONTROLLER_SESSION_ID, CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN: process.env.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN },
   };
   const calls = [];
   let stdout = "";
@@ -46,6 +46,7 @@ async function run(fetchStub, fn, env = {}) {
   process.stderr.write = (chunk) => { stderr += String(chunk); return true; };
   delete process.env.CONTROLLER_TASK_ID;
   delete process.env.CONTROLLER_SESSION_ID;
+  delete process.env.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN;
   Object.assign(process.env, env);
   try {
     await fn();
@@ -274,4 +275,31 @@ test("tasks comment self resolves its task and posts session attribution", async
   }, () => cli.runTasks(["comment", "self", "Verified tests"], "http://controller.test"), { CONTROLLER_SESSION_ID: "s1" });
   assert.equal(result.exitCode, null, result.stderr);
   assert.match(result.stdout, /comment-1/);
+});
+
+test("tasks comment prefers the active launch token to an inherited session ID", async () => {
+  const cli = await loadCli();
+  const result = await run(async () => json(201, { id: "comment-1" }),
+    () => cli.runTasks(["comment", "self", "First turn"], "http://controller.test"),
+    { CONTROLLER_TASK_ID: "task-1", CONTROLLER_SESSION_ID: "old-session", CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN: "launch" });
+  assert.equal(result.exitCode, null, result.stderr);
+  assert.deepEqual(result.calls.map((call) => call.body), [{ body: "First turn", launchToken: "launch", cwd: process.cwd() }]);
+});
+
+test("tasks comment records human attribution outside an agent session", async () => {
+  const cli = await loadCli();
+  const result = await run(async () => json(201, { id: "comment-1" }),
+    () => cli.runTasks(["comment", "task-1", "Reviewed"], "http://controller.test"));
+  assert.equal(result.exitCode, null, result.stderr);
+  assert.deepEqual(result.calls.map((call) => call.body), [{ body: "Reviewed", authorKind: "user", cwd: process.cwd() }]);
+});
+
+test("tasks comment rejects an agent with only a task ID", async () => {
+  const cli = await loadCli();
+  const result = await run(async () => json(201, { id: "unexpected" }),
+    () => cli.runTasks(["comment", "self", "First turn"], "http://controller.test"),
+    { CONTROLLER_TASK_ID: "task-1" });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /Could not verify this agent session/);
+  assert.deepEqual(result.calls, []);
 });

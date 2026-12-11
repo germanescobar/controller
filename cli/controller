@@ -1100,7 +1100,13 @@ export async function runTasks(argv, serverUrl) {
   }
   const taskId = await resolveTaskId(serverUrl, parsed.taskRef);
   if (parsed.action === "comment") {
-    const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`, { body: parsed.message, sessionId: process.env.CONTROLLER_SESSION_ID });
+    const sessionId = process.env.CONTROLLER_SESSION_ID;
+    const launchToken = process.env.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN;
+    if (!sessionId && !launchToken && process.env.CONTROLLER_TASK_ID) {
+      fail("Could not verify this agent session. Post the comment from a Controller session with an active identity.");
+    }
+    const author = launchToken ? { launchToken } : sessionId ? { sessionId } : { authorKind: "user" };
+    const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`, { body: parsed.message, ...author });
     if (response.status >= 400) fail(serverError(result, "Failed to post comment"));
     process.stdout.write(JSON.stringify(result) + "\n");
     return;

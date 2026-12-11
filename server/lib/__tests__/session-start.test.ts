@@ -76,9 +76,12 @@ async function withSessionStartEnv<T>(
   // Stand up the real router so the new endpoint shares the same validation,
   // skill resolution, and persistence pipeline as the SSE handler.
   const { sessionsRouter } = await import("../../routes/sessions.js");
+  const { controllerHomeId } = await import("../paths.js");
   const app = express();
+  app.get("/api/instance", (_req, res) => { res.json({ homeId: controllerHomeId() }); });
   app.use(express.json({ limit: "50mb" }));
   app.use("/api/projects", sessionsRouter);
+  app.use("/api", (await import("../../routes/tasks.js")).tasksRouter);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
@@ -1634,20 +1637,25 @@ test("queued Codex pre-start conflicts retain the original wake and transcript u
   });
 });
 
-test("task startup and resumed turns deliver completion guidance to the provider", async () => {
+test("task startup and resumed turns deliver guidance and attribute agent CLI comments", async () => {
   const sessionId = "task-guidance-session";
+  const cli = path.resolve("cli/controller");
   await withSessionStartEnv(
     async ({ binDir, homeDir }) => {
       await fs.writeFile(path.join(binDir, "anita"), `#!/usr/bin/env bash
 set -e
 printf '%s\\n' "$*" > "${homeDir}/task-args.txt"
 printf '%s\\n' '{"type":"run.started","sessionId":"${sessionId}"}'
+CONTROLLER_SERVER_URL="$(cat "${homeDir}/comment-test-url.txt")" node ${JSON.stringify(cli)} tasks comment self "Comment from the active turn"
 printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}"}'
 exit 0
 `, { mode: 0o755 });
     },
     async ({ baseUrl, projectId, worktreeId, homeDir }) => {
-      const { createTask } = await import("../tasks.js");
+      const { createTask, readTaskComments } = await import("../tasks.js");
+      const serverUrl = new URL(baseUrl).origin;
+      await fs.writeFile(path.join(homeDir, "comment-test-url.txt"), serverUrl);
+      await fs.writeFile(path.join(homeDir, "controller-runtime.json"), JSON.stringify({ serverUrl }));
       const { buildTaskPrompt } = await import("../task-create.js");
       const task = await createTask({
         id: "guidance-task", projectId, worktreeId,
@@ -1672,6 +1680,15 @@ exit 0
           }),
         });
         assert.equal(response.status, 200, await response.text());
+        const count = resumed ? 2 : 1;
+        const deadline = Date.now() + 5000;
+        let comments = await readTaskComments(task.id);
+        while (comments.length < count && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          comments = await readTaskComments(task.id);
+        }
+        assert.equal(comments.length, count);
+        assert.equal(comments.at(-1)?.sessionId, sessionId);
         const argv = await fs.readFile(path.join(homeDir, "task-args.txt"), "utf-8");
         assert.match(argv, /--system-prompt/);
         assert.match(argv, /belongs to the task "Review a two-requirement change"/);
@@ -1679,6 +1696,47 @@ exit 0
         assert.match(argv, /Continue all available in-scope work/);
         assert.match(argv, /Only the user marks tasks Done/);
         assert.match(argv, /embed the printed Markdown image/);
+      }
+    },
+  );
+});
+
+test("a first Codex turn passes a launch token bound to its persisted task session", async () => {
+  const sessionId = "codex-task-comment";
+  await withSessionStartEnv(
+    async ({ binDir, homeDir }) => {
+      await installFakeCodex(binDir, {
+        argvFile: path.join(homeDir, "argv"),
+        sessionId,
+        threadStartParamsFile: path.join(homeDir, "thread-start"),
+        completionGateFile: path.join(homeDir, "complete"),
+      });
+    },
+    async ({ baseUrl, projectId, worktreeId, homeDir }) => {
+      const { createTask } = await import("../tasks.js");
+      const task = await createTask({
+        projectId, worktreeId, title: "Verify first-turn attribution", description: "Post a comment",
+        createdBy: { kind: "user" },
+      });
+      const response = await fetch(`${baseUrl}/sessions`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ worktreeId, provider: "codex", message: "Comment on the task", taskId: task.id }),
+      });
+      try {
+        assert.equal(response.status, 200, await response.text());
+        const thread = JSON.parse(await fs.readFile(path.join(homeDir, "thread-start"), "utf8"));
+        const env = thread.config["shell_environment_policy.set"];
+        assert.equal(env.CONTROLLER_SESSION_ID, undefined);
+        assert.ok(env.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN);
+        const url = new URL(`/api/tasks/${task.id}/comments`, baseUrl);
+        const post = await fetch(url, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ body: "First Codex turn", launchToken: env.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN }),
+        });
+        assert.equal(post.status, 201);
+        assert.equal((await post.json()).sessionId, sessionId);
+      } finally {
+        await fs.writeFile(path.join(homeDir, "complete"), "");
       }
     },
   );
