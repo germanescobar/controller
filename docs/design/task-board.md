@@ -123,7 +123,7 @@ Preamble changes:
 - **Task session preamble**:
   - Include the task title and id, and point to `tasks show self` for the description.
   - Encourage keeping the description current (`tasks update self`) and setting `--pr-url` when opening a PR.
-  - Tell agents to report implementation and verification in their final response and leave the task open for user review.
+  - Tell agents to hand off for user review only after completing and verifying the full authorized scope. If work remains, continue unless a concrete blocker, explicit user direction, or pending external work requires stopping; report the stop reason and remaining work.
   - Explain that it may spawn child tasks for separate work.
 
 ## 8. Keyboard & navigation
