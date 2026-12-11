@@ -462,6 +462,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
       "You are this project's **coordinator**: the conversation where the user plans and delegates work.",
       `Delegate each change as a task with ${cli} tasks create --project ${projectId} --title "<short title>" --description "<complete task context>". It creates the worktree and starts the task's agent.`,
       `Track delegated work with ${cli} tasks list --project ${projectId}, read one with tasks show <taskId>, and send follow-ups to its primary session with sessions send.`,
+      "Ask implementation agents to report ready with evidence. Controller runs verification in the task and resumes this conversation for the final notification.",
       "Do not implement delegated changes yourself.",
     ].join("\n");
   }
@@ -469,6 +470,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
     `This conversation belongs to the task "${role.task.title}" (id ${role.task.id}).`,
     `Read the full task description with ${cli} tasks show self.`,
     `Keep the description as the task brief; edit it only for intentional scope changes: ${cli} tasks update self --description <d|@file>. Post concise progress, verification, blockers, completion evidence and artifact links with ${cli} tasks comment self <message>. Read comments with ${cli} tasks show self. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
+    `If you are the primary implementation agent for a coordinator-delegated task, explicitly report ready after completing the work with ${cli} tasks ready self "requirements checked, commands and results, and evidence links". An ordinary final reply does not request verification.`,
     `On startup and follow-up turns, reconcile the current request with the full task description and each acceptance criterion. Treat status questions and corrections as steering unless the user explicitly pauses or replaces the task.`,
     `Before yielding, check every acceptance criterion against implementation and verification. Continue all available in-scope work in this turn; a partial implementation, plan, commit, or passing subset of tests is not completion. Listing unfinished work in the final response does not justify stopping when that work can proceed.`,
     `Stop early only for a concrete blocker, explicit user direction, or genuinely pending external work. State exactly what remains, why it cannot proceed, and what input or event unblocks it. Do not create automatic goal or instant follow-up loops to compensate for incomplete work.`,

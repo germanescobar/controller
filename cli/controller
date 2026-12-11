@@ -253,6 +253,8 @@ const USAGE = `Usage:
       [--agent|--provider codex|claude|anita] [--model <model>] \\
       [--name <worktree-name> | --worktree <worktreeId|self>] [--json]
   controller tasks comment <taskId|self> <message>
+  controller tasks ready <taskId|self> <evidence>
+  controller tasks verify <taskId|self> <review|pass|fail|approve|revise|blocked> <attempt> <findings>
   controller tasks show <taskId|self> [--json]
   controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
   controller tasks done <taskId>
@@ -1015,6 +1017,12 @@ export function parseTasks(argv) {
         },
       };
     }
+    case "ready":
+      if (args.length !== 2) fail("Usage: tasks ready <task|self> <evidence>");
+      return { action: "verification", taskRef: args[0], decision: "ready", message: args[1] };
+    case "verify":
+      if (args.length !== 4) fail("Usage: tasks verify <task|self> <action> <attempt> <findings>");
+      return { action: "verification", taskRef: args[0], decision: args[1], attempt: args[2], message: args[3] };
     case "comment": {
       if (args.length !== 2) fail("Usage: tasks comment <task|self> <message>");
       return { action: "comment", taskRef: args[0], message: args[1] };
@@ -1099,6 +1107,15 @@ export async function runTasks(argv, serverUrl) {
     return;
   }
   const taskId = await resolveTaskId(serverUrl, parsed.taskRef);
+  if (parsed.action === "verification") {
+    const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/verification`, {
+      action: parsed.decision, text: parsed.message, attempt: parsed.attempt,
+      sessionId: process.env.CONTROLLER_SESSION_ID, callerTaskId: process.env.CONTROLLER_TASK_ID,
+    });
+    if (response.status >= 400) fail(serverError(result, "Failed to record verification"));
+    process.stdout.write(JSON.stringify(result) + "\n");
+    return;
+  }
   if (parsed.action === "comment") {
     const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/comments`, { body: parsed.message, sessionId: process.env.CONTROLLER_SESSION_ID });
     if (response.status >= 400) fail(serverError(result, "Failed to post comment"));
@@ -1227,6 +1244,7 @@ export function formatTaskDetails(task) {
     `  project: ${task.projectName} (${task.projectId})`,
     `  worktree: ${task.worktreeName} (${task.worktreeId})${task.branch ? `  branch ${task.branch}` : ""}`,
   ];
+  if (task.verification) lines.push("Verification:", JSON.stringify(task.verification, null, 2));
   if (task.prUrl) lines.push(`  pr: ${task.prUrl}`);
   else if (task.pr) lines.push(`  pr: ${task.pr.url} (${task.pr.state.toLowerCase()})`);
   if (task.prSuggestion) lines.push(`  suggestion: PR ${task.prSuggestion} — mark Done?`);

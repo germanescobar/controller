@@ -151,7 +151,7 @@ function sessionFilePath(projectPath: string, sessionId: string): string {
 }
 
 /** Session JSONL events file; rejects ids that would escape the store. */
-function eventsFilePath(projectPath: string, sessionId: string): string {
+export function eventsFilePath(projectPath: string, sessionId: string): string {
   assertSafeId(sessionId, "session");
   return path.join(storagePaths(projectPath).events, `${sessionId}.jsonl`);
 }
@@ -799,9 +799,9 @@ export async function saveSession(
 export async function createUnstartedSession(
   worktree: { id: string; path: string },
   title: string,
-  options: Pick<SessionState, "provider" | "model" | "coordinatorHandoff"> = { model: "" }
+  options: Pick<SessionState, "provider" | "model" | "coordinatorHandoff"> = { model: "" },
+  sessionId: string = randomUUID()
 ): Promise<string> {
-  const sessionId = randomUUID();
   const now = new Date().toISOString();
   try {
     await saveSession(worktree.path, {

@@ -19,10 +19,11 @@ import {
 
 export interface QueuedMessage {
   id: string;
+  verification?: { taskId: string; attempt: string; notify: boolean };
   /** Backoff for a retryable pre-start provider conflict. */
   retryAfter?: string;
   /** Origin of the queued turn. Missing on entries written before this field existed. */
-  origin?: "user" | "wake" | "goal" | "send" | "monitor";
+  origin?: "user" | "wake" | "goal" | "send" | "monitor" | "task";
   /** Message handed to the agent (skill block already prepended server-side). */
   text: string;
   /** Transcript echo, e.g. `[/skill: name] <text>`. */
@@ -99,6 +100,15 @@ export async function enqueue(
   input: QueuedMessageInput
 ): Promise<QueuedMessage> {
   return withLock(sessionId, () => enqueueUnlocked(sessionId, input));
+}
+
+/** One durable entry per workflow transition. */
+export async function enqueueOnce(sessionId: string, id: string, input: QueuedMessageInput): Promise<void> {
+  await withLock(sessionId, async () => {
+    const queue = await readQueue(sessionId);
+    if (queue.some((message) => message.id === id)) return;
+    await writeQueue(sessionId, [...queue, { ...input, id, createdAt: new Date().toISOString() }]);
+  });
 }
 
 async function enqueueUnlocked(
@@ -210,7 +220,7 @@ export async function dequeueFirst(
     const queue = await readQueue(sessionId);
     const first = firstReadyQueuedMessage(queue);
     if (!first) return null;
-    if (!options.retainCodex || first.provider !== "codex") {
+    if (!options.retainCodex || (first.provider !== "codex" && !first.verification)) {
       queue.splice(queue.indexOf(first), 1);
       await writeQueue(sessionId, queue);
     }

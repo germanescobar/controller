@@ -32,7 +32,8 @@ function shouldDeliver(event: ProjectEvent, projectId: string): boolean {
   if (
     event.type === "project_added" ||
     event.type === "project_updated" ||
-    event.type === "project_removed"
+    event.type === "project_removed" ||
+    event.type === "coordinator_activity"
   ) {
     return true;
   }

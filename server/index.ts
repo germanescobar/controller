@@ -1,3 +1,4 @@
+import { dispatchTaskVerification } from "./lib/task-verification.js";
 import express from "express";
 import http from "node:http";
 import fs from "node:fs";
@@ -447,6 +448,7 @@ async function startSharedWork(): Promise<void> {
   const wakeDeps = await makeRouteAdvanceDeps();
   registerConsumer(makeWakesConsumer(wakeDeps, fireAndForget));
   registerConsumer(makeQueueRecoveryConsumer(wakeDeps, fireAndForget));
+  registerConsumer(() => fireAndForget(dispatchTaskVerification()));
 
   startScheduler();
 }

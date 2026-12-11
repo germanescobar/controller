@@ -29,6 +29,10 @@ export interface Project {
   createdAt: string;
   /* The project's coordinator session, once it has been created. */
   coordinatorSessionId?: string;
+  coordinatorProvider?: string;
+  coordinatorRunning?: boolean;
+  coordinatorLatestMessageId?: string;
+  coordinatorUnread?: boolean;
 }
 
 export interface Session {
@@ -149,6 +153,7 @@ export type ProjectEvent =
   | { type: "session_updated"; projectId: string; worktreeId: string; sessionId: string }
   | { type: "project_added"; project: Project }
   | { type: "project_updated"; project: Project }
+  | { type: "coordinator_activity"; projectId: string }
   | { type: "project_removed"; projectId: string }
   | { type: "task_updated"; projectId: string; taskId: string }
   | { type: "task_removed"; projectId: string; taskId: string };
@@ -341,6 +346,13 @@ export async function fetchProjects(): Promise<Project[]> {
     throw new Error("Failed to fetch projects");
   }
   return body;
+}
+
+export async function markCoordinatorSeen(projectId: string, sessionId: string, eventId: string): Promise<void> {
+  const res = await fetch(`${BASE}/projects/${projectId}/coordinator/seen`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId, eventId }),
+  });
+  await throwIfNotOk(res, "Failed to mark coordinator message read");
 }
 
 export async function createProject(

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { check, lock } from "proper-lockfile";
+import { emitProjectEvent } from "./events.js";
 import { assertSafeId, ensureOrchestratorHome, sessionQueuesDir } from "./paths.js";
 import {
   signalAgentProcess,
@@ -13,6 +14,7 @@ import {
 export interface SessionRuntimeMetadata {
   projectId: string;
   worktreeId: string;
+  isCoordinator?: boolean;
 }
 
 export interface SessionRuntimeState {
@@ -130,6 +132,7 @@ export function markSessionActive(
   sessionId: string,
   runtime: Omit<SessionRuntimeState, "active"> = {}
 ) {
+  const wasActive = getSessionRuntime(sessionId).active;
   runtimes.set(sessionId, {
     active: true,
     ...runtime,
@@ -137,6 +140,9 @@ export function markSessionActive(
     // user" pause can't carry over.
     awaitingUserInput: undefined,
   });
+  if (!wasActive && runtime.metadata?.isCoordinator) {
+    emitProjectEvent({ type: "coordinator_activity", projectId: runtime.metadata.projectId });
+  }
 }
 
 export function markSessionInactive(sessionId: string) {
@@ -153,6 +159,9 @@ export function markSessionInactive(sessionId: string) {
       child: undefined,
       pendingApprovals: undefined,
     });
+    if (runtime.active && runtime.metadata?.isCoordinator) {
+      emitProjectEvent({ type: "coordinator_activity", projectId: runtime.metadata.projectId });
+    }
     return;
   }
   runtimes.set(sessionId, { active: false });
