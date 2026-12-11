@@ -189,13 +189,12 @@ export async function deleteTask(taskId: string): Promise<void> {
   });
 }
 
-/* Read, mutate, and atomically persist one task under its lock. */
-async function mutateTask(taskId: string, mutate: (task: Task) => void): Promise<Task> {
+/* Read and mutate under the task lock. Return false to skip an unchanged write. */
+export async function mutateTask(taskId: string, mutate: (task: Task) => void | false | Promise<void | false>): Promise<Task> {
   return withLock(taskFile(taskId), async () => {
     const task = await readTask(taskId);
     if (!task) throw new TaskNotFoundError(taskId);
-    mutate(task);
-    await writeTask(task);
+    if (await mutate(task) !== false) await writeTask(task);
     return task;
   });
 }

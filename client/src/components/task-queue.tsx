@@ -181,11 +181,15 @@ function TaskQueueRow({
   );
 }
 
+export function RunningIndicator({ className }: { className?: string }) {
+  return <Loader2 className={cn("h-3 w-3 shrink-0 animate-spin text-muted-foreground", className)} aria-label="Running" />;
+}
+
 /* Spinner while running, alert while waiting on the user, dot when unseen. */
 export function TaskIndicator({ task, className }: { task: TaskView; className?: string }) {
   const hideOnHover = "md:group-hover/task:hidden";
   if (task.status === "running") {
-    return <Loader2 className={cn("mt-0.5 h-3 w-3 shrink-0 animate-spin text-muted-foreground", hideOnHover, className)} aria-label="Running" />;
+    return <RunningIndicator className={cn("mt-0.5", hideOnHover, className)} />;
   }
   if (task.status === "needs_attention") {
     return <AlertCircle className={cn("mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500", hideOnHover, className)} aria-label="Needs attention" />;

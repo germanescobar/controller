@@ -1,5 +1,5 @@
 import { useCoordinatorSwitch } from "../lib/coordinator-switch.ts";
-import { switchCoordinator } from "../api.ts";
+import { markCoordinatorSeen, switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
 import { diffLines } from "diff";
@@ -3938,6 +3938,30 @@ export function SessionView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
+  const coordinatorMessageId = isCoordinator ? project?.coordinatorLatestMessageId : undefined;
+  const coordinatorMessageRendered = !!coordinatorMessageId && events.some((event) => event.id === coordinatorMessageId);
+  useEffect(() => {
+    if (!sessionId || !coordinatorMessageId || streaming || coordinatorMessageRendered) return;
+    let cancelled = false;
+    fetchEventsPage(projectId, sessionId, { worktreeId, limit: PAGE_SIZE }).then((next) => {
+      if (!cancelled) commitEvents(sessionId, (current) => {
+        const ids = new Set(current.map((event) => event.id));
+        return [...current, ...next.filter((event) => !ids.has(event.id))];
+      });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [coordinatorMessageId, coordinatorMessageRendered, projectId, sessionId, streaming, worktreeId]);
+  useEffect(() => {
+    if (!sessionId || !coordinatorMessageId || !coordinatorMessageRendered || !project?.coordinatorUnread) return;
+    const markIfVisible = () => {
+      if (document.visibilityState === "visible") {
+        void markCoordinatorSeen(projectId, sessionId, coordinatorMessageId).catch(() => {});
+      }
+    };
+    markIfVisible();
+    document.addEventListener("visibilitychange", markIfVisible);
+    return () => document.removeEventListener("visibilitychange", markIfVisible);
+  }, [coordinatorMessageId, coordinatorMessageRendered, project?.coordinatorUnread, projectId, sessionId]);
   const coordinatorViewMounted = useRef(true);
   useEffect(() => { coordinatorViewMounted.current = true; return () => { coordinatorViewMounted.current = false; }; }, []);
   const coordinatorSwitch = useCoordinatorSwitch(async (selection) => {
@@ -7742,12 +7766,13 @@ export function SessionView({
     let pendingKey: string | null = null;
     for (const render of eventRenderItems) {
       if (render.kind === "working_group") continue;
-      if (render.event.type === "user_message") {
+      if (render.event.type === "user_message" || render.event.data?.proactive === true) {
         if (pendingKey) {
           keys.add(pendingKey);
           pendingKey = null;
         }
-      } else if (
+      }
+      if (
         render.event.type === "assistant_response" &&
         assistantResponseHasText(render.event)
       ) {

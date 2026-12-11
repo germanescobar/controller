@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { FolderOpen, FolderPlus, Settings, Trash2, Pencil, Loader2, HelpCircle } from "lucide-react";
+import { MessageSquare, FolderPlus, Settings, Trash2, Pencil, Loader2, HelpCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCS_URL } from "@/lib/links";
 import { deleteProject, type Project, type TaskView } from "../api.ts";
-import { TaskQueue } from "./task-queue";
+import { SessionProviderIcon } from "./provider-icon";
+import { RunningIndicator, TaskQueue } from "./task-queue";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import { ScrollArea } from "./ui/scroll-area";
@@ -101,8 +102,16 @@ export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProje
                         : "text-sidebar-foreground/80 hover:bg-sidebar-accent",
                     )}
                   >
-                    <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    {project.coordinatorProvider ? (
+                      <SessionProviderIcon provider={project.coordinatorProvider} className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <MessageSquare aria-hidden="true" className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    )}
                     <span className="truncate">{project.name}</span>
+                    {project.coordinatorRunning && <RunningIndicator />}
+                    {project.coordinatorUnread && (
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-blue-500" aria-label="Unread coordinator messages" />
+                    )}
                   </button>
                   <button
                     onClick={(e) => {
