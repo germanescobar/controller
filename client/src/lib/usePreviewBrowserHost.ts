@@ -165,7 +165,7 @@ export function usePreviewBrowserHost(options: PreviewBrowserHostOptions): void 
           case "scroll":
             return await handleScroll(getWebviewRef.current(), message.params);
           case "keys":
-            return handleKeys(getWebviewRef.current(), message.params);
+            return await handleKeys(getWebviewRef.current(), message.params);
           case "back":
             for (const key of Object.keys(refs)) delete refs[key];
             refsUrl = null;
@@ -447,6 +447,7 @@ export async function handleClick(
 async function withInputSurface(webview: PreviewWebview, action: () => Promise<BrowserCommandResult>): Promise<BrowserCommandResult> {
   const style = webview.style;
   const parked = style && Number.parseFloat(style.left) < -50_000;
+  const layoutRevision = webview.dataset?.previewLayoutRevision;
   const previous = parked ? { left: style.left, top: style.top, zIndex: style.zIndex, pointerEvents: style.pointerEvents } : null;
   try {
     if (parked) Object.assign(style, { left: "0px", top: "0px", zIndex: "20", pointerEvents: "auto" });
@@ -455,8 +456,10 @@ async function withInputSurface(webview: PreviewWebview, action: () => Promise<B
     // Wait for guest layout after exposing the native surface.
     await webview.executeJavaScript("new Promise(resolve => { const timer = setTimeout(() => resolve(true), 250); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true); })); })");
     return await action();
+  } catch (error) {
+    return { ok: false, error: `Preview input failed; delivery cannot be confirmed. Inspect the page before retrying. ${error instanceof Error ? error.message : String(error)}` };
   } finally {
-    if (previous) Object.assign(style, previous);
+    if (previous && webview.dataset?.previewLayoutRevision === layoutRevision) Object.assign(style, previous);
   }
 }
 

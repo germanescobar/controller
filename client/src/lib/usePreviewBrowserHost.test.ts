@@ -120,3 +120,22 @@ test("parked keyboard awaits native dispatch and confirms delivery", async () =>
   assert.deepEqual(events, ["keyDown", "keyUp"]);
   assert.equal(style.left, "-100000px");
 });
+
+test("input cleanup preserves a pane activated during guest preparation", async () => {
+  const style = { left: "-100000px", top: "0px", zIndex: "-1", pointerEvents: "none" };
+  const dataset = { previewLayoutRevision: "1" };
+  const webview = {
+    style, dataset, focus: () => {},
+    executeJavaScript: async () => {
+      dataset.previewLayoutRevision = "2";
+      Object.assign(style, { left: "280px", top: "70px", zIndex: "20", pointerEvents: "auto" });
+      throw new Error("Guest detached during preparation");
+    },
+    sendInputEvent: () => {},
+  } as unknown as PreviewWebview;
+  const result = await handleKeys(webview, { key: "Enter" });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /Guest detached/);
+  assert.equal(style.left, "280px");
+  assert.equal(style.top, "70px");
+});

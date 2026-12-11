@@ -5,6 +5,16 @@ app.whenReady().then(() => {
   const window = new BrowserWindow({ width: 1100, height: 850,
     webPreferences: { webviewTag: true, backgroundThrottling: false } });
   app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() === 'webview') {
+      contents.debugger.attach('1.3');
+      contents.debugger.sendCommand('Page.enable').then(() => contents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true }));
+      contents.debugger.on('message', (_event, method) => {
+        if (method === 'Page.fileChooserOpened') {
+          process.stdout.write('CHECK native-file-chooser-opened\n');
+          window.webContents.executeJavaScript('window.chooserOpened = true');
+        }
+      });
+    }
     if (contents.getType() === 'webview') contents.setWindowOpenHandler(() => {
       process.stdout.write('CHECK popup requested through native activation\n');
       return { action: 'deny' };

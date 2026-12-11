@@ -74,6 +74,17 @@
     "value": "POST send=1 remove=2 keys=1 trusted=true"
   },
   {
+    "name": "file-click",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #file (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "native-file-chooser",
+    "value": true
+  },
+  {
     "name": "popup",
     "value": {
       "ok": true,

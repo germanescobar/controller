@@ -17,7 +17,7 @@ an actionable error, including a warning to inspect state before retrying.
 
 ## Verification (2026-12-11)
 
-- 75 tests passed: browser-scripts, usePreviewBrowserHost, preview-browser-load,
+- 76 tests passed: browser-scripts, usePreviewBrowserHost, preview-browser-load,
   preview-screenshot, preview-browser-store. Includes file input/dropzone policy,
   popup store behavior, target obstruction/shadow hit testing, synthetic event
   rejection, parked style restoration, zoom conversion and no click retries.
@@ -49,7 +49,9 @@ assertions passed. Close the harness window when finished.
   `preview-input.html?after=1`, so navigation did not erase the receipt.
 
 The harness observes activation; the existing Controller guarded popup/store
-flow is covered by focused tests. A native OS file chooser was not opened.
+flow is covered by focused tests. The native file chooser request is verified via Electron CDP Page.fileChooserOpened
+after handleClick on input[type=file]; the harness intercepts the chooser instead
+of selecting any file. OS dialog rendering and file selection are not exercised.
 
 ### Installed Controller through controller-browser
 
@@ -63,3 +65,15 @@ for Coliseo's reported symptoms. No Coliseo draft was accessed or modified.
 
 [Installed negative-path screenshot](/api/browser/artifacts/ff427df3505cf1f6/01a2670e-8dd2-71d1-86fa-257c1885167c/9d10988b-0fd8-4d12-a365-f6bac9a4f5cc.png)
 (Controller artifacts expire; durable counters are recorded above.)
+
+## Verification follow-up
+
+Await async keyboard handling in the command dispatcher so its catch can produce
+an error result. Guest preparation exceptions also return an actionable input
+error directly. A regression test detaches the guest during preparation and
+checks the returned command failure and concurrent activation styles.
+
+The pool increments a layout revision whenever it owns placement. Temporary
+input cleanup restores parked styles only if the pool revision is unchanged,
+so activation during an awaited operation retains the latest active geometry.
+76 focused tests and production build pass after the follow-up.
