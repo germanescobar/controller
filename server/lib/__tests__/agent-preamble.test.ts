@@ -593,7 +593,8 @@ test("task session preamble names the task and explains self-service commands", 
     assert.match(preamble, /tasks show self/);
     assert.match(preamble, /tasks update self --description/);
     assert.match(preamble, /tasks update self --pr-url <url>/);
-    assert.match(preamble, /leave the task open for user review/);
+    assert.match(preamble, /Only after completing and verifying the full authorized scope, report implementation and verification in your final response and leave the task open for user review/);
+    assert.match(preamble, /report that stop reason and the remaining work instead of handing off for review/);
     assert.doesNotMatch(preamble, /tasks done/);
     for (const guidance of ["each acceptance criterion", "Continue all available in-scope work", "State exactly what remains", "embed the printed Markdown image", "screenshots are not required", "Do not create automatic goal or instant follow-up loops"]) {
       assert.ok(preamble.includes(guidance), guidance);
