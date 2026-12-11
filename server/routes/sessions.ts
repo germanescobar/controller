@@ -3441,7 +3441,8 @@ sessionsRouter.post(
       if (runtime.child) {
         await stopSessionRuntime(req.params.sessionId);
       } else if (providerId === "codex") {
-        await codexAppServerManager.stopSession(req.params.sessionId);
+        const codexThreadId = session?.providerThreadId ?? req.params.sessionId;
+        await codexAppServerManager.stopSession(codexThreadId);
       } else {
         await stopSessionRuntime(req.params.sessionId);
       }
@@ -3484,16 +3485,18 @@ sessionsRouter.post(
     }
 
     try {
+      const session = await getSession(worktree.path, req.params.sessionId);
+      const codexThreadId = session?.providerThreadId ?? req.params.sessionId;
       const result = await acceptCodexSteer({
         queuedMessageId,
-        steer: () => codexAppServerManager.steerSession(req.params.sessionId, message),
+        steer: () => codexAppServerManager.steerSession(codexThreadId, message),
         steerQueuedMessage: async (id) => {
           const resolution = await resolveQueuedMessage(
             req.params.sessionId,
             id,
             async () => {
               const outcome = await codexAppServerManager.steerSession(
-                req.params.sessionId,
+                codexThreadId,
                 message
               );
               return { result: outcome, remove: outcome === "steered" };
@@ -3505,7 +3508,6 @@ sessionsRouter.post(
           };
         },
         buildFollowUp: async () => {
-          const session = await getSession(worktree.path, req.params.sessionId);
           if (!session?.provider || !session.model) {
             throw new Error("Session metadata is unavailable for the follow-up");
           }
