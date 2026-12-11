@@ -1,0 +1,109 @@
+[
+  {
+    "name": "pre",
+    "value": "PRE send=0 remove=0 keys=0 trusted=false"
+  },
+  {
+    "name": "parked-remove",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #remove (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "post-remove",
+    "value": "POST send=0 remove=1 keys=0 trusted=true"
+  },
+  {
+    "name": "keyboard",
+    "value": {
+      "ok": true,
+      "summary": "Pressed Enter (trusted delivery confirmed)"
+    }
+  },
+  {
+    "name": "post-key",
+    "value": "POST send=0 remove=1 keys=1 trusted=true"
+  },
+  {
+    "name": "zoom-remove",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #remove (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "post-zoom",
+    "value": "POST send=0 remove=2 keys=1 trusted=true"
+  },
+  {
+    "name": "wrong-target",
+    "value": {
+      "ok": false,
+      "error": "Click delivery reached a different target. Input was sent once and may have taken effect. Inspect the page or wait for the expected state before retrying."
+    }
+  },
+  {
+    "name": "post-wrong-target",
+    "value": "POST send=0 remove=2 keys=1 trusted=true"
+  },
+  {
+    "name": "dropped-key",
+    "value": {
+      "ok": false,
+      "error": "Key delivery could not be confirmed. Input was sent once and may have taken effect. Inspect the page or wait for the expected state before retrying."
+    }
+  },
+  {
+    "name": "post-dropped-key",
+    "value": "POST send=0 remove=2 keys=1 trusted=true"
+  },
+  {
+    "name": "restored",
+    "value": "-100000px"
+  },
+  {
+    "name": "send",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #send (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "post-send",
+    "value": "POST send=1 remove=2 keys=1 trusted=true"
+  },
+  {
+    "name": "file-click",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #file (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "native-file-chooser",
+    "value": true
+  },
+  {
+    "name": "popup",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #popup (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "navigation",
+    "value": {
+      "ok": true,
+      "summary": "Clicked #navigate (css; trusted delivery confirmed). Use wait to verify the application result."
+    }
+  },
+  {
+    "name": "navigation-url",
+    "value": "http://localhost:4781/fixtures/preview-input.html?after=1"
+  },
+  {
+    "name": "complete",
+    "value": true
+  }
+]

@@ -199,6 +199,8 @@ export function PreviewBrowserProvider({ children }: { children: ReactNode }) {
     for (const [key, el] of webviewEls.current) {
       const paneKey = key.slice(0, key.lastIndexOf(":"));
       const viewport = viewports.current.get(paneKey);
+      // Supersede temporary input placement, including activation mid-command.
+      el.dataset.previewLayoutRevision = String(Number(el.dataset.previewLayoutRevision ?? 0) + 1);
       el.style.position = "fixed";
       el.style.display = "flex";
       if (key === `${activeKey}:${activeTabId}` && placeholder) {

@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>Preview input fixture</title>
+<style>body{font:18px system-ui;padding:30px}button,textarea{display:block;margin:16px;padding:12px} #covered{position:relative} #cover{position:absolute;inset:0;background:#ddd}</style>
+<input id="file" type="file">
+<h1>Inert preview input fixture</h1>
+<textarea id="composer" placeholder="Inert draft"></textarea><button id="send" disabled>Send</button>
+<button id="remove">Remove chip</button><button id="covered">Covered target<span id="cover">Overlay</span></button>
+<button id="popup" onclick="window.open('about:blank')">Popup</button><a id="navigate" href="preview-input.html?after=1">Navigate</a>
+<pre id="markers">PRE send=0 remove=0 keys=0 trusted=false</pre>
+<script>
+let sends=0,removes=0,keys=0;
+const composer=document.querySelector('#composer'),send=document.querySelector('#send');
+function mark(e){document.querySelector('#markers').textContent=`POST send=${sends} remove=${removes} keys=${keys} trusted=${e.isTrusted}`;}
+composer.oninput=()=>send.disabled=!composer.value;
+send.onclick=e=>{sends++;mark(e)};
+document.querySelector('#remove').onclick=e=>{removes++;mark(e)};
+window.addEventListener('keydown',e=>{keys++;mark(e)});
+</script>

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import {
   buildClickScript,
+  buildInputReceiptScript,
   buildSetFilesScript,
   buildSnapshotScript,
   buildTypeScript,
@@ -1153,5 +1154,28 @@ for (const selector of ["#host", "#container"]) {
     body.elementFromPoint = () => hostNode;
     const result = runScript<{ ok: boolean }>(buildClickScript({ selector, refs: {} }), body);
     assert.equal(result.ok, true);
+  });
+}
+
+for (const delivered of [true, false]) {
+  test(`native receipt ignores synthetic input and reports target delivery=${delivered}`, () => {
+    const target = {};
+    const messages: string[] = [];
+    let receive: (event: { isTrusted: boolean; composedPath: () => object[] }) => void = () => {};
+    let removed = false;
+    vm.runInNewContext(buildInputReceiptScript("receipt", "click", "target"), {
+      target,
+      console: { debug: (message: string) => messages.push(message) },
+      window: {
+        addEventListener: (_type: string, listener: typeof receive) => { receive = listener; },
+        removeEventListener: () => { removed = true; },
+      },
+      setTimeout: () => 1, clearTimeout: () => {},
+    });
+    receive({ isTrusted: false, composedPath: () => [target] });
+    assert.deepEqual(messages, []);
+    receive({ isTrusted: true, composedPath: () => delivered ? [target] : [] });
+    assert.deepEqual(messages, [`receipt:${delivered ? "delivered" : "wrong-target"}`]);
+    assert.equal(removed, true);
   });
 }

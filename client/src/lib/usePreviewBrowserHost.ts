@@ -25,6 +25,7 @@ import type {
 } from "../../../shared/preview-browser.ts";
 import {
   buildClickScript,
+  buildInputReceiptScript,
   buildSetFilesScript,
   buildSnapshotScript,
   buildTypeScript,
@@ -47,6 +48,7 @@ export interface PreviewWebview extends HTMLElement {
   ) => Promise<void> | void;
   loadURL?: (url: string) => Promise<void>;
   getWebContentsId?: () => number;
+  getZoomFactor?: () => number;
 }
 
 export interface PreviewBrowserHostOptions {
@@ -163,7 +165,7 @@ export function usePreviewBrowserHost(options: PreviewBrowserHostOptions): void 
           case "scroll":
             return await handleScroll(getWebviewRef.current(), message.params);
           case "keys":
-            return handleKeys(getWebviewRef.current(), message.params);
+            return await handleKeys(getWebviewRef.current(), message.params);
           case "back":
             for (const key of Object.keys(refs)) delete refs[key];
             refsUrl = null;
@@ -401,43 +403,91 @@ export async function handleClick(
 ): Promise<BrowserCommandResult> {
   if (!webview) return { ok: false, error: "No page is open. Use `open <url>` first." };
   if (!selector) return { ok: false, error: "Missing selector" };
-  const result = await retryAction(webview, () => buildClickScript({ selector, refs }), timeoutMs);
-  if (!result) return { ok: false, error: "Renderer returned no result" };
-  if (!result.ok) {
-    return {
-      ok: false,
-      error:
-        result.error === "unknown ref"
-          ? `Unknown ref: ${selector}. Run \`snapshot\` first to populate refs.`
-          : result.error === "stale ref"
-            ? `Stale ref (the page changed since the snapshot): ${selector}. Run \`snapshot\` again.`
-            : `${result.error ?? "Target unavailable"}: ${selector} (engine: ${result.engine ?? "?"})`,
-    };
-  }
-  if (!webview.sendInputEvent || typeof result.x !== "number" || typeof result.y !== "number" ||
-    !Number.isFinite(result.x) || !Number.isFinite(result.y)) {
-    return { ok: false, error: "Native mouse input is unavailable in this preview" };
-  }
-  const x = Math.round(result.x);
-  const y = Math.round(result.y);
+  return withInputSurface(webview, async () => {
+    const receipt = inputReceipt(webview);
+    try {
+      const result = await retryAction(webview, () => buildClickScript({ selector, refs }, receipt.token), timeoutMs);
+      if (!result) return { ok: false, error: "Renderer returned no result" };
+      if (!result.ok) {
+        return {
+          ok: false,
+          error:
+            result.error === "unknown ref"
+              ? `Unknown ref: ${selector}. Run \`snapshot\` first to populate refs.`
+              : result.error === "stale ref"
+                ? `Stale ref (the page changed since the snapshot): ${selector}. Run \`snapshot\` again.`
+                : `${result.error ?? "Target unavailable"}: ${selector} (engine: ${result.engine ?? "?"})`,
+        };
+      }
+      if (!webview.sendInputEvent || typeof result.x !== "number" || typeof result.y !== "number" ||
+        !Number.isFinite(result.x) || !Number.isFinite(result.y)) {
+        return { ok: false, error: "Native mouse input is unavailable in this preview" };
+      }
+      const zoom = webview.getZoomFactor?.() ?? 1;
+      if (!Number.isFinite(zoom) || zoom <= 0) return { ok: false, error: "Invalid preview zoom factor" };
+      const x = Math.round(result.x * zoom);
+      const y = Math.round(result.y * zoom);
+      try {
+        await webview.sendInputEvent({ type: "mouseMove", x, y });
+        await webview.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+        await webview.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+      } catch (error) {
+        return { ok: false, error: `${uncertainInput("Click", "unconfirmed").error} Native dispatch failed: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      const delivery = await receipt.wait();
+      if (delivery !== "delivered") return uncertainInput("Click", delivery);
+      return { ok: true, summary: `Clicked ${selector} (${result.engine}; trusted delivery confirmed). Use wait to verify the application result.` };
+    } finally {
+      receipt.dispose();
+    }
+  });
+}
+
+/* Keep the guest paintable through delivery and always restore the pane. */
+async function withInputSurface(webview: PreviewWebview, action: () => Promise<BrowserCommandResult>): Promise<BrowserCommandResult> {
   const style = webview.style;
   const parked = style && Number.parseFloat(style.left) < -50_000;
-  const previous = parked ? { left: style.left, top: style.top, zIndex: style.zIndex } : null;
+  const layoutRevision = webview.dataset?.previewLayoutRevision;
+  const previous = parked ? { left: style.left, top: style.top, zIndex: style.zIndex, pointerEvents: style.pointerEvents } : null;
   try {
-    if (parked) {
-      style.left = "0px";
-      style.top = "0px";
-      style.zIndex = "20";
-      await delay(100);
-    }
-    await webview.sendInputEvent({ type: "mouseMove", x, y });
-    await webview.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
-    await webview.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
-    if (parked) await delay(50);
+    if (parked) Object.assign(style, { left: "0px", top: "0px", zIndex: "20", pointerEvents: "auto" });
+    if (parked) await delay(100);
+    webview.focus();
+    // Wait for guest layout after exposing the native surface.
+    await webview.executeJavaScript("new Promise(resolve => { const timer = setTimeout(() => resolve(true), 250); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true); })); })");
+    return await action();
+  } catch (error) {
+    return { ok: false, error: `Preview input failed; delivery cannot be confirmed. Inspect the page before retrying. ${error instanceof Error ? error.message : String(error)}` };
   } finally {
-    if (previous) Object.assign(style, previous);
+    if (previous && webview.dataset?.previewLayoutRevision === layoutRevision) Object.assign(style, previous);
   }
-  return { ok: true, summary: `Clicked ${selector} (${result.engine})` };
+}
+
+type InputDelivery = "delivered" | "wrong-target" | "unconfirmed";
+
+function uncertainInput(action: string, delivery: InputDelivery): BrowserCommandResult {
+  return { ok: false, error: `${action} delivery ${delivery === "wrong-target" ? "reached a different target" : "could not be confirmed"}. Input was sent once and may have taken effect. Inspect the page or wait for the expected state before retrying.` };
+}
+
+/* Listen on the host so navigation cannot erase the delivery receipt. */
+function inputReceipt(webview: PreviewWebview) {
+  const token = `controller-input-${crypto.randomUUID()}`;
+  let observed: InputDelivery = "unconfirmed";
+  const receive = (event: Event) => {
+    const message = (event as Event & { message?: string }).message;
+    if (message === `${token}:delivered`) observed = "delivered";
+    if (message === `${token}:wrong-target`) observed = "wrong-target";
+  };
+  webview.addEventListener("console-message", receive);
+  return {
+    token,
+    wait: async (): Promise<InputDelivery> => {
+      const deadline = Date.now() + 1000;
+      while (observed === "unconfirmed" && Date.now() < deadline) await delay(20);
+      return observed;
+    },
+    dispose: () => webview.removeEventListener("console-message", receive),
+  };
 }
 
 async function handleType(
@@ -702,14 +752,30 @@ async function handleScroll(webview: PreviewWebview | null, params: Record<strin
   return { ok: true, summary: `Scrolled by ${x}, ${y}` };
 }
 
-function handleKeys(webview: PreviewWebview | null, params: Record<string, unknown>): BrowserCommandResult {
+export async function handleKeys(webview: PreviewWebview | null, params: Record<string, unknown>): Promise<BrowserCommandResult> {
   if (!webview) return { ok: false, error: "No page is open. Use `open <url>` first." };
   const key = params.key;
   if (typeof key !== "string" || !/^(Enter|Escape|Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Backspace)$/.test(key)) return { ok: false, error: "Unsupported key; use Enter, Escape, Tab, an arrow key, or Backspace" };
   if (!webview.sendInputEvent) return { ok: false, error: "Keyboard input is unavailable in this preview" };
-  webview.sendInputEvent({ type: "keyDown", keyCode: key });
-  webview.sendInputEvent({ type: "keyUp", keyCode: key });
-  return { ok: true, summary: `Pressed ${key}` };
+  const sendInput = webview.sendInputEvent.bind(webview);
+  return withInputSurface(webview, async () => {
+    const receipt = inputReceipt(webview);
+    try {
+      await webview.executeJavaScript(buildInputReceiptScript(receipt.token, "keydown", "null", key));
+      try {
+        await sendInput({ type: "keyDown", keyCode: key });
+        await sendInput({ type: "keyUp", keyCode: key });
+      } catch (error) {
+        return { ok: false, error: `${uncertainInput("Key", "unconfirmed").error} Native dispatch failed: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      const delivery = await receipt.wait();
+      return delivery === "delivered"
+        ? { ok: true, summary: `Pressed ${key} (trusted delivery confirmed)` }
+        : uncertainInput("Key", delivery);
+    } finally {
+      receipt.dispose();
+    }
+  });
 }
 
 async function handleBack(webview: PreviewWebview | null): Promise<BrowserCommandResult> {
