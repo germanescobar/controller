@@ -48,10 +48,11 @@ test("absent inherited env discovers a running app from its runtime", async () =
 test("stale inherited URL falls back to the running app runtime", async () => {
   await fixture(async ({ home, url, env }) => {
     await writeFile(path.join(home, "controller-runtime.json"), JSON.stringify({ serverUrl: url }));
-    const child = await devServerBaseEnv({ ...env, CONTROLLER_SERVER_URL: "http://127.0.0.1:1", CONTROLLER_SESSION_ID: "s1", CONTROLLER_DEV_LAUNCH_ID: "parent-launch" });
+    const child = await devServerBaseEnv({ ...env, CONTROLLER_SERVER_URL: "http://127.0.0.1:1", CONTROLLER_SESSION_ID: "s1", CONTROLLER_TASK_ID: "task-1", CONTROLLER_DEV_LAUNCH_ID: "parent-launch" });
     assert.equal(child.CONTROLLER_SHARED_STATE_SECONDARY, "1");
     assert.equal(child.CONTROLLER_SERVER_URL, undefined);
     assert.equal(child.CONTROLLER_SESSION_ID, undefined);
+    assert.equal(child.CONTROLLER_TASK_ID, undefined);
     assert.equal(child.CONTROLLER_DEV_LAUNCH_ID, undefined);
   });
 });

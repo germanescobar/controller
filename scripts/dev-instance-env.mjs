@@ -126,6 +126,8 @@ export async function devServerBaseEnv(
   const next = { ...env };
   delete next.CONTROLLER_SERVER_URL;
   delete next.CONTROLLER_SESSION_ID;
+  delete next.CONTROLLER_TASK_ID;
+  delete next.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN;
   delete next.CONTROLLER_SHARED_STATE_SECONDARY;
   delete next.CONTROLLER_SHARED_STATE_LEGACY_OWNER_URL;
   delete next.CONTROLLER_DEV_LAUNCH_ID;

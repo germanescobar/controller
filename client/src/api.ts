@@ -2705,7 +2705,7 @@ export async function fetchTaskComments(taskId: string): Promise<import("../../s
 }
 export async function postTaskComment(taskId: string, body: string): Promise<void> {
   const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/comments`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body, authorKind: "user" }),
   });
   await throwIfNotOk(res, "Failed to post comment");
 }

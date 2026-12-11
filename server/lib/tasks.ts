@@ -269,18 +269,57 @@ export async function readTaskComments(taskId: string): Promise<TaskComment[]> {
   })).value;
 }
 
-export async function appendTaskComment(taskId: string, body: string, sessionId?: string): Promise<TaskComment> {
+// An explicit task launch can run tools before its provider-assigned session
+// ID reaches persistence. Bind requests to this particular launch, even when
+// more than one session starts on the same task.
+const taskCommentLaunches = new Map<string, { taskId?: string; sessionId: Promise<string | undefined> }>();
+
+export function registerTaskCommentLaunch(taskId?: string) {
+  const token = randomUUID();
+  let resolve!: (sessionId: string | undefined) => void;
+  const promise = new Promise<string | undefined>((settle) => { resolve = settle; });
+  taskCommentLaunches.set(token, { taskId, sessionId: promise });
+  let bound = false;
+  const close = () => {
+    taskCommentLaunches.delete(token);
+    resolve(undefined);
+  };
+  return {
+    token,
+    bind: (sessionId: string) => {
+      bound = true;
+      resolve(sessionId);
+    },
+    closeIfUnbound: () => {
+      if (!bound) close();
+    },
+    close,
+  };
+}
+
+export async function resolveTaskCommentLaunch(taskId: string, token: string): Promise<string> {
+  const launch = taskCommentLaunches.get(token);
+  const sessionId = launch && (!launch.taskId || launch.taskId === taskId) ? await launch.sessionId : undefined;
+  if (!sessionId) throw new TaskValidationError("Could not verify the session for this comment");
+  return sessionId;
+}
+
+export async function appendTaskComment(
+  taskId: string,
+  body: string,
+  author: Pick<TaskComment, "authorKind" | "sessionId">
+): Promise<TaskComment> {
   if (!body.trim() || body.length > TASK_COMMENT_MAX_LENGTH) {
     throw new TaskValidationError(`comment must contain 1–${TASK_COMMENT_MAX_LENGTH} characters`);
   }
   return withLock(taskFile(taskId), async () => {
     const task = await readTask(taskId);
     if (!task) throw new TaskNotFoundError(taskId);
-    if (sessionId && !task.sessionIds.includes(sessionId)) {
+    if (author.sessionId && !task.sessionIds.includes(author.sessionId)) {
       throw new TaskValidationError("Comment session must belong to the task");
     }
     const comments = await readTaskComments(taskId);
-    const comment: TaskComment = { id: randomUUID(), body: body.trim(), createdAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) };
+    const comment: TaskComment = { id: randomUUID(), body: body.trim(), createdAt: new Date().toISOString(), ...author };
     await writeJsonRegistry(taskFile(taskId) + ".comments", [...comments, comment]);
     emitTaskUpdated(task.projectId, task.id);
     return comment;

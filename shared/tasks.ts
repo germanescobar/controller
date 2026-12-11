@@ -236,5 +236,6 @@ export interface TaskComment {
   id: string;
   body: string;
   createdAt: string;
+  authorKind?: "user";
   sessionId?: string;
 }
