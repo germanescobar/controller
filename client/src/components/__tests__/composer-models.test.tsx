@@ -60,7 +60,14 @@ test("composer catalogs follow the latest visit and keep its saved model", async
     expectCatalog(false, "");
     await respond(5, "codex-default", "draft-codex");
     expectCatalog(true, "draft-codex", "codex-default", "draft-codex");
-    assert.deepEqual(requests.map(({ provider }) => provider), ["anita", "codex", "anita", "anita", "anita", "codex"]);
+
+    // A model chosen for the effective fallback provider uses its loaded catalog.
+    await visit("fallback-draft", "codex");
+    await respond(6, "codex-default", "picked-codex");
+    expectCatalog(true, "codex-default", "codex-default", "picked-codex");
+    await visit("fallback-draft", "codex", "picked-codex");
+    expectCatalog(true, "picked-codex", "codex-default", "picked-codex");
+    assert.deepEqual(requests.map(({ provider }) => provider), ["anita", "codex", "anita", "anita", "anita", "codex", "codex"]);
   } finally {
     await act(async () => root.unmount());
     await window.happyDOM.close();

@@ -9044,7 +9044,7 @@ export function SessionView({
                                     setShowProviderPicker(false);
                                     return;
                                   }
-                                  if (p.id !== selectedProvider) {
+                                  if (p.id !== preferredProvider) {
                                     setPreferredModel("");
                                     setPreferredProvider(p.id);
                                   }
@@ -9180,6 +9180,7 @@ export function SessionView({
                                               setShowModelPicker(false);
                                               return;
                                             }
+                                            setPreferredProvider(selectedProvider);
                                             setPreferredModel(model.id);
                                             setShowModelPicker(false);
                                           }}
