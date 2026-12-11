@@ -1,3 +1,4 @@
+import { useComposerModels } from "../lib/composer-models.ts";
 import { useCoordinatorSwitch } from "../lib/coordinator-switch.ts";
 import { markCoordinatorSeen, switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
@@ -69,7 +70,6 @@ import {
   fetchBranchDiff,
   fetchGitDiff,
   fetchPullRequest,
-  fetchModels,
   fetchSourceDirectory,
   fetchSourceFile,
   fetchSourceIndex,
@@ -3785,7 +3785,7 @@ export function SessionView({
   const initialComposerDraft = useMemo(
     () => loadComposerDraft(composerDraftKey),
     // Only the first mount's key matters here; key changes are handled by the
-    // rehydration effect below.
+    // view reset below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -3936,7 +3936,6 @@ export function SessionView({
   // stitchable without re-tuning.
   const PAGE_SIZE = 100;
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [models, setModels] = useState<Model[]>([]);
   const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
   const coordinatorMessageId = isCoordinator ? project?.coordinatorLatestMessageId : undefined;
   const coordinatorMessageRendered = !!coordinatorMessageId && events.some((event) => event.id === coordinatorMessageId);
@@ -3973,8 +3972,8 @@ export function SessionView({
   const requestCoordinatorSwitch = (provider: string, model: string) => {
     coordinatorSwitch.request({ provider: selectedProvider, model: selectedModel }, { provider, model });
   };
-  const [selectedModel, setSelectedModel] = useState<string>(
-    initialComposerDraft.model ?? ""
+  const [preferredModel, setPreferredModel] = useState<string>(
+    sessionId ? "" : initialComposerDraft.model ?? ""
   );
   const [selectedReasoningEffort, setSelectedReasoningEffort] =
     useState<ReasoningEffort>(initialComposerDraft.reasoningEffort ?? "medium");
@@ -4015,7 +4014,7 @@ export function SessionView({
   const [agents, setAgents] = useState<import("../api.ts").AgentStatus[]>([]);
   const [providersLoaded, setProvidersLoaded] = useState(false);
   const [providerLoadError, setProviderLoadError] = useState<string | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState<string>(
+  const [preferredProvider, setPreferredProvider] = useState<string>(
     initialComposerDraft.provider ?? "anita"
   );
   const [providerResolved, setProviderResolved] = useState(!sessionId);
@@ -4111,35 +4110,21 @@ export function SessionView({
   const [activeSkills, setActiveSkills] = useState<AgentSkill[]>(
     initialComposerDraft.skills
   );
-  // Rehydrate when the draft key changes without a re-mount. The view is keyed
-  // by project+worktree in App.tsx, so a brand-new session getting its id
-  // (new-session view -> created session) swaps the key in place; re-read the
-  // (typically empty, post-send) draft for the new key.
-  const composerDraftKeyRef = useRef(composerDraftKey);
-  // Tracks the draft key whose new-session agent/run options have been restored.
-  // The mirror effect must not persist options before the reset effect restores
-  // them for the current key, or a key switch (e.g. leaving an existing session
-  // for the new-session composer) would write the previous session's
-  // provider/model into the new draft and clobber the user's saved choices. The
-  // mount key starts "restored" because the state initializers seeded it.
-  const optionsRestoredForKeyRef = useRef<string | null>(composerDraftKey);
-  // Drafted model to prefer over the agent default while restoring a new-session
-  // draft, until the user explicitly changes the provider or model. Without it
-  // the provider-ready effect's default-model reload would clobber the drafted
-  // model.
-  const pendingDraftModelRef = useRef<string | null>(
-    initialComposerDraft.model ?? null
-  );
-  if (composerDraftKeyRef.current !== composerDraftKey) {
-    composerDraftKeyRef.current = composerDraftKey;
-    const rehydrated = loadComposerDraft(composerDraftKey);
-    setMessage(rehydrated.text);
-    setActiveSkills(rehydrated.skills);
-    // The new key's options aren't restored until the reset effect runs after
-    // this render: block option persistence until then and stage the drafted
-    // model so the provider-ready effect prefers it over the agent default.
-    optionsRestoredForKeyRef.current = null;
-    pendingDraftModelRef.current = rehydrated.model ?? null;
+  // Reset composer options before rendering the new view. SessionView stays
+  // mounted across conversation switches within a worktree.
+  const [draftViewKey, setDraftViewKey] = useState(composerDraftKey);
+  if (draftViewKey !== composerDraftKey) {
+    const draft = loadComposerDraft(composerDraftKey);
+    setDraftViewKey(composerDraftKey);
+    setMessage(draft.text);
+    setActiveSkills(draft.skills);
+    setProviderResolved(!sessionId);
+    setPreferredProvider(draft.provider ?? "anita");
+    setPreferredModel(sessionId ? "" : draft.model ?? "");
+    setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
+    setSelectedServiceTier(draft.serviceTier ?? "flex");
+    setShowProviderPicker(false);
+    setShowModelPicker(false);
   }
   const [skillPopoverOpen, setSkillPopoverOpen] = useState(false);
   const [skillHighlightIndex, setSkillHighlightIndex] = useState(0);
@@ -4232,10 +4217,26 @@ export function SessionView({
     message || composerAttachments.length || activeSkills.length ||
     activeMentions.length || activeSelections.length
   );
-  const selectedProviderIsAvailable = agentProviders.some(
-    (provider) => provider.id === selectedProvider
+  const preferredProviderAvailable = agentProviders.some(
+    (provider) => provider.id === preferredProvider
   );
-  const providerReady = !!sessionId || (providersLoaded && selectedProviderIsAvailable);
+  const selectedProvider = !sessionId && providersLoaded && !preferredProviderAvailable
+    ? agentProviders[0]?.id ?? preferredProvider
+    : preferredProvider;
+  const providerReady = providerResolved && (!!sessionId || (providersLoaded && agentProviders.length > 0));
+  const savedModel = selectedProvider === preferredProvider ? preferredModel : "";
+  const defaultModel = sessionId ? "" : agents.find((agent) => agent.id === selectedProvider)?.defaultModel ?? "";
+  const catalog = useComposerModels(composerDraftKey, selectedProvider, providerReady, savedModel || defaultModel);
+  const { models } = catalog;
+  // If discovery itself fails, an existing session can still resume with its
+  // own persisted model. A new composer can retry before choosing a model.
+  const selectedModel = sessionId && catalog.failed ? savedModel : catalog.selectedModel;
+  const composerReady = catalog.ready && (!!sessionId || !catalog.failed);
+  const composerScopeRef = useRef<typeof catalog.scope | null>(null);
+  useLayoutEffect(() => {
+    composerScopeRef.current = catalog.scope;
+    return () => { composerScopeRef.current = null; };
+  }, [catalog.scope]);
   const providerSupportsReasoningEffort = supportsReasoningEffort(selectedProvider);
   const providerSupportsServiceTier = supportsServiceTier(selectedProvider);
   const providerUsesNativeSteering = usesNativeSteering(selectedProvider);
@@ -4302,7 +4303,7 @@ export function SessionView({
   const providerStatusMessage =
     !sessionId && providerLoadError
       ? providerLoadError
-      : !sessionId && providersLoaded && !selectedProviderIsAvailable
+      : !sessionId && providersLoaded && agentProviders.length === 0
       ? "Selected agent provider is unavailable. Retry provider discovery."
       : null;
   const reasoningEffortOptions =
@@ -4626,20 +4627,14 @@ export function SessionView({
       clearComposerDraft(composerDraftKey);
       return;
     }
-    // On the new-session view, wait until this key's options have been restored
-    // before persisting. The stored draft already holds the correct text/skills
-    // (just rehydrated) and options, so skipping here loses nothing and avoids
-    // overwriting them with options carried over from a previously viewed key.
-    if (!sessionId && optionsRestoredForKeyRef.current !== composerDraftKey) {
-      return;
-    }
     const draft: ComposerDraft = { text: message, skills: activeSkills };
     // The agent + run options are only user-chosen (and thus worth restoring)
     // on the new-session view. For existing sessions these come from the
     // persisted session, so we don't mirror them into the draft.
     if (!sessionId) {
-      draft.provider = selectedProvider;
-      draft.model = selectedModel;
+      const hasCatalog = catalog.ready && !catalog.failed;
+      draft.provider = hasCatalog ? selectedProvider : preferredProvider;
+      draft.model = hasCatalog ? selectedModel : preferredModel;
       draft.mode = selectedMode;
       draft.reasoningEffort = selectedReasoningEffort;
       draft.serviceTier = selectedServiceTier;
@@ -4653,6 +4648,10 @@ export function SessionView({
     sessionId,
     selectedProvider,
     selectedModel,
+    preferredProvider,
+    preferredModel,
+    catalog.ready,
+    catalog.failed,
     selectedMode,
     selectedReasoningEffort,
     selectedServiceTier,
@@ -4680,42 +4679,15 @@ export function SessionView({
     }
   };
 
-  const loadModels = (provider?: string, defaultModelId?: string | null) => {
-    fetchModels(provider ?? selectedProvider)
-      .then((m) => {
-        setModels(m);
-        setSelectedModel((prev) => {
-          // When the caller supplies a saved default, prefer it over any prior
-          // selection so the new-session composer starts from the user's setting.
-          if (defaultModelId && m.some((model) => model.id === defaultModelId)) {
-            return defaultModelId;
-          }
-          if (prev && m.some((model) => model.id === prev)) return prev;
-          return m.length > 0 ? m[0].id : "";
-        });
-
-        // Surface a toast when the saved default is no longer in the agent's
-        // current catalog. Only fire on the new-session screen and only when
-        // we explicitly tried to apply a default.
-        if (defaultModelId && !sessionId) {
-          const fallbackModel = m[0];
-          if (!m.some((model) => model.id === defaultModelId) && fallbackModel) {
-            const agentName =
-              agentProviders.find((p) => p.id === (provider ?? selectedProvider))?.name ??
-              selectedProvider;
-            toast.info(
-              `Your default model for ${agentName} (${defaultModelId}) is no longer available. Using ${fallbackModel.name} for this session. Update it in Settings.`,
-              { duration: 6000 }
-            );
-          }
-        }
-      })
-      .catch(() => {});
-  };
-
-  const getAgentDefaultModel = (providerId: string): string | null => {
-    return agents.find((a) => a.id === providerId)?.defaultModel ?? null;
-  };
+  useEffect(() => {
+    const requestedModel = savedModel || defaultModel;
+    if (sessionId || !requestedModel || !models.length || models.some((model) => model.id === requestedModel)) return;
+    const agentName = agentProviders.find((provider) => provider.id === selectedProvider)?.name ?? selectedProvider;
+    toast.info(
+      `Your default model for ${agentName} (${requestedModel}) is no longer available. Using ${models[0].name} for this session. Update it in Settings.`,
+      { duration: 6000 }
+    );
+  }, [sessionId, savedModel, defaultModel, models, agentProviders, selectedProvider]);
 
   const loadAgentProviders = () => {
     setProvidersLoaded(false);
@@ -4727,11 +4699,7 @@ export function SessionView({
         if (providers.length === 0) {
           setProviderLoadError("No agent providers were found. Check your CLI installs and retry.");
         }
-        if (!sessionId) {
-          setSelectedProvider((prev) =>
-            providers.some((provider) => provider.id === prev) ? prev : providers[0]?.id ?? prev
-          );
-        }
+
       })
       .catch(() => {
         setAgentProviders([]);
@@ -4740,18 +4708,6 @@ export function SessionView({
       })
       .finally(() => setProvidersLoaded(true));
   };
-
-  useEffect(() => {
-    if (providerResolved && providerReady) {
-      // For a new session, prefer a drafted model over the agent default so a
-      // restored draft keeps its model; the ref is cleared once the user picks
-      // a provider or model (see the pickers below).
-      const defaultModelId = sessionId
-        ? undefined
-        : pendingDraftModelRef.current ?? getAgentDefaultModel(selectedProvider);
-      loadModels(selectedProvider, defaultModelId);
-    }
-  }, [selectedProvider, providerResolved, providerReady, sessionId]);
 
   useEffect(() => {
     if (!providerSupportsReasoningEffort) {
@@ -4862,7 +4818,6 @@ export function SessionView({
       setLoadingEarlier(false);
       setReachedTranscriptStart(false);
       setSessionTranscript({ sessionId, events: [] });
-      setProviderResolved(false);
       Promise.allSettled([
         fetchSession(projectId, sessionId, worktreeId),
         // Tail-paginated initial load: only the last `PAGE_SIZE` events
@@ -4885,10 +4840,9 @@ export function SessionView({
           if (cancelled) return;
           if (sessionResult.status === "fulfilled") {
             const session = sessionResult.value;
-            setSelectedProvider(canonicalProviderId(session.provider));
-            if (session.model) {
-              setSelectedModel(session.model);
-            }
+            setPreferredProvider(canonicalProviderId(session.provider));
+            setPreferredModel(session.model ?? "");
+            setProviderResolved(true);
             setSelectedReasoningEffort(session.reasoningEffort || "medium");
             setSelectedServiceTier(session.serviceTier || "flex");
             setSessionTitle(session.title);
@@ -4920,9 +4874,6 @@ export function SessionView({
           } else {
             setStreaming(false);
           }
-        })
-        .finally(() => {
-          if (!cancelled) setProviderResolved(true);
         });
     } else {
       setSessionTitle(undefined);
@@ -4933,28 +4884,6 @@ export function SessionView({
       setInitialEventsLoading(false);
       setLoadingEarlier(false);
       setReachedTranscriptStart(false);
-      setProviderResolved(true);
-      // Restore the agent + run options from this new-session view's draft,
-      // falling back to defaults when absent. An invalid provider is reconciled
-      // by loadAgentProviders (falls back to the first installed provider); an
-      // invalid model by the loadModels fallback (first model + toast).
-      const draft = loadComposerDraft(composerDraftKey);
-      const provider = draft.provider ?? selectedProvider;
-      if (draft.provider) setSelectedProvider(draft.provider);
-      setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
-      setSelectedServiceTier(draft.serviceTier ?? "flex");
-      // Stage the drafted model so the provider-ready effect prefers it over the
-      // agent default, then mark this key's options restored so the mirror
-      // effect may persist again.
-      pendingDraftModelRef.current = draft.model ?? null;
-      optionsRestoredForKeyRef.current = composerDraftKey;
-      // Pre-select the draft's model, or the saved default for this provider
-      // when starting a fresh new session. If neither is in the catalog, the
-      // loadModels fallback picks the first model and surfaces a toast.
-      const defaultModelId = draft.model ?? getAgentDefaultModel(provider);
-      if (defaultModelId) {
-        loadModels(provider, defaultModelId);
-      }
     }
     setActiveStreamSessionId(sessionId ?? null);
     setUserInputDraft({});
@@ -5184,7 +5113,7 @@ export function SessionView({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive]);
+  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady]);
 
   // Track current session and manage stream visibility on session switch
   useLayoutEffect(() => {
@@ -6075,12 +6004,7 @@ export function SessionView({
     if (streamingRef.current || (!sentMessage.trim() && !runSkillName && !attachmentIds?.length)) {
       return false;
     }
-    if (!providerReady) {
-      setProviderLoadError(
-        providerLoadError ?? "Could not start because agent providers are not ready. Retry provider discovery."
-      );
-      return false;
-    }
+    if (!composerReady) return false;
 
     // Signal the parent to advance to the next focus item as soon as
     // the user commits to a message. The parent owns the navigation
@@ -6567,9 +6491,10 @@ export function SessionView({
   };
 
   useEffect(() => {
-    if (!queuedStreamStart || streaming || !providerReady) return;
+    if (!queuedStreamStart || streaming || !composerReady) return;
     const queued = queuedStreamStart;
     setQueuedStreamStart(null);
+    if (queued.resumeSessionId !== (sessionId ?? activeStreamSessionId)) return;
     void (async () => {
       const started = await startAgentStream(
         queued.message,
@@ -6588,7 +6513,7 @@ export function SessionView({
         ]);
       }
     })();
-  }, [queuedStreamStart, streaming, providerReady]);
+  }, [queuedStreamStart, streaming, composerReady, sessionId, activeStreamSessionId]);
 
   /** Validate composer attachments against provider/model capabilities. */
   const validateComposerAttachments = (): boolean => {
@@ -6657,7 +6582,7 @@ export function SessionView({
   const sendComposerMessage = async (textOverride?: string): Promise<void> => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
     const baseText = textOverride ?? message;
-    if (!baseText.trim() && !hasComposerContext) return;
+    if (!composerReady || (!baseText.trim() && !hasComposerContext)) return;
     if (!validateComposerAttachments()) return;
     const rawText = baseText.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
     const skillNames = activeSkills.map((s) => s.name);
@@ -6677,6 +6602,7 @@ export function SessionView({
     setAttachmentError(null);
     try {
       const uploadedAttachments = await uploadComposerAttachments();
+      if (composerScopeRef.current !== catalog.scope) return;
       if (
         await startAgentStream(
           agentMessage,
@@ -6720,7 +6646,7 @@ export function SessionView({
   // known session to attach to.
   const handleEnqueue = async (text = message) => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
-    if ((!text.trim() && !hasComposerContext) || !providerReady) return;
+    if ((!text.trim() && !hasComposerContext) || !composerReady) return;
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     if (!validateComposerAttachments()) return;
@@ -6731,6 +6657,7 @@ export function SessionView({
     const visibleMessage = buildSkillHistoryText(skillNames, rawText);
     try {
       const uploadedAttachments = await uploadComposerAttachments();
+      if (composerScopeRef.current !== catalog.scope) return;
       const mentions = activeMentions.slice();
       const selections = activeSelections.slice();
       const input: QueuedMessageInput = {
@@ -6758,6 +6685,7 @@ export function SessionView({
         selections,
       };
       const queued = await enqueueSessionMessage(projectId, targetSessionId, input);
+      if (composerScopeRef.current !== catalog.scope) return;
       setQueue((prev) => [...prev, queued]);
       clearComposer();
     } catch (error) {
@@ -6897,6 +6825,7 @@ export function SessionView({
     isUserQueuedMessage(item) && Boolean(parseSkillMarkers(item.text).text.trim())
   );
   const handleSteer = async () => {
+    if (!composerReady) return;
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     if (steerInProgressRef.current) return;
@@ -7460,7 +7389,7 @@ export function SessionView({
           modeOverride: result.resumeMode,
           resumeSessionId: targetSessionId,
         };
-        if (streamingRef.current || eventSourceRef.current) {
+        if (!composerReady || streamingRef.current || eventSourceRef.current) {
           setQueuedStreamStart(resumeStart);
         } else if (
           !(await startAgentStream(
@@ -7684,7 +7613,7 @@ export function SessionView({
           activeWorktree?.presence === "missing" ||
           steerInProgress ||
           (!hasComposerContent && !(streaming && steerableQueuedMessage)) ||
-          !providerReady ||
+          !composerReady ||
           (streaming && !(activeStreamSessionId ?? sessionId))
         }
         className="h-8 w-8 rounded-full"
@@ -9087,7 +9016,7 @@ export function SessionView({
                             (!sessionId || unstarted || isCoordinator) &&
                             setShowProviderPicker(!showProviderPicker)
                           }
-                          disabled={!!sessionId && !unstarted && !isCoordinator}
+                          disabled={!providerResolved || (!!sessionId && !unstarted && !isCoordinator)}
                           className={`flex min-w-0 max-w-full items-center gap-1 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors ${
                             sessionId && !unstarted && !isCoordinator
                               ? "opacity-50 cursor-not-allowed"
@@ -9095,7 +9024,7 @@ export function SessionView({
                           }`}
                         >
                           <span className="truncate">
-                            {agentProviders.find((p) => p.id === selectedProvider)?.name ?? selectedProvider}
+                            {providerResolved ? agentProviders.find((p) => p.id === selectedProvider)?.name ?? selectedProvider : "Loading agent…"}
                           </span>
                           {(!sessionId || unstarted || isCoordinator) && (
                             <ChevronDown className="h-3 w-3" />
@@ -9115,8 +9044,10 @@ export function SessionView({
                                     setShowProviderPicker(false);
                                     return;
                                   }
-                                  pendingDraftModelRef.current = null;
-                                  setSelectedProvider(p.id);
+                                  if (p.id !== selectedProvider) {
+                                    setPreferredModel("");
+                                    setPreferredProvider(p.id);
+                                  }
                                   setShowProviderPicker(false);
                                 }}
                                 className={`flex w-full items-center rounded-md px-3 py-2 text-sm text-left transition-colors ${
@@ -9202,7 +9133,7 @@ export function SessionView({
                             <button
                               type="button"
                               onClick={() => {
-                                if (!showModelPicker && models.length === 0) loadModels(selectedProvider);
+                                if (!showModelPicker && catalog.ready && !models.length) catalog.retry();
                                 setShowModelPicker(!showModelPicker);
                               }}
                               className="flex min-w-0 items-center justify-between gap-1 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -9214,7 +9145,7 @@ export function SessionView({
                               <div className="absolute bottom-full left-0 z-20 mb-1 max-h-80 w-[min(calc(100vw-2rem),24rem)] overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-lg">
                                 {models.length === 0 ? (
                                   <div className="px-3 py-2 text-xs text-muted-foreground">
-                                    No models found. Check ollama or add API keys in Settings.
+                                    {catalog.ready ? "No models found. Reopen to retry." : "Loading models…"}
                                   </div>
                                 ) : (
                                   Object.entries(
@@ -9249,8 +9180,7 @@ export function SessionView({
                                               setShowModelPicker(false);
                                               return;
                                             }
-                                            pendingDraftModelRef.current = null;
-                                            setSelectedModel(model.id);
+                                            setPreferredModel(model.id);
                                             setShowModelPicker(false);
                                           }}
                                           className={`flex w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition-colors ${
