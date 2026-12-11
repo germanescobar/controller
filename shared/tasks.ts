@@ -17,6 +17,18 @@ export type TaskCreator =
   | { kind: "task"; taskId: string; sessionId: string }
   | { kind: "schedule"; scheduleId: string };
 
+export interface TaskVerification {
+  revision: string;
+  attempt: string;
+  evidence: string;
+  verifierId: string;
+  reviewerId?: string;
+  review?: { passed: boolean; findings: string };
+  stage: "verify" | "review" | "recheck" | "revise" | "approved" | "blocked";
+  findings?: string;
+  dispatched?: boolean;
+}
+
 /** The persisted task record (`<controllerHome>/tasks/<taskId>.json`). */
 export interface Task {
   id: string;
@@ -40,6 +52,7 @@ export interface Task {
   /* When the user last marked the task seen (Next or Done). */
   lastSeenAt?: string;
   prUrl?: string;
+  verification?: TaskVerification;
 }
 
 export type TaskStatus = "needs_attention" | "running" | "in_review" | "done";
@@ -94,10 +107,11 @@ export function deriveSessionState(signals: SessionActivitySignals): SessionActi
  * turn; otherwise In Review.
  */
 export function deriveTaskStatus(
-  task: Pick<Task, "doneAt">,
+  task: Pick<Task, "doneAt" | "verification">,
   sessions: readonly SessionActivitySignals[],
 ): TaskStatus {
   if (task.doneAt) return "done";
+  if (task.verification?.stage === "blocked") return "needs_attention";
   const states = sessions.map(deriveSessionState);
   if (states.includes("needs_attention")) return "needs_attention";
   if (states.includes("running")) return "running";

@@ -584,6 +584,7 @@ test("coordinator preamble limits new tasks to code changes and explicit delegat
     assert.match(preamble, /Treat questions about possible changes and how-to requests as discussion unless the user asks for implementation/);
     assert.match(preamble, /Track existing tasks with .* tasks list --project proj-42, read details with tasks show <taskId>, and send follow-up work to the existing task's primary session with sessions send/);
     assert.match(preamble, /When creating a task, use .* tasks create --project proj-42/);
+    assert.match(preamble, /Ask implementation agents to report ready with evidence\. Controller runs verification in the task and resumes this conversation for the final notification\./);
     assert.match(preamble, /Report the task title and the controller:\/\/ link printed by tasks create/);
     assert.match(preamble, /Do not edit repository source, documentation, or configuration here\.\n\nYou are this project's \*\*coordinator\*\*/);
     assert.doesNotMatch(preamble, /Delegate each change|When the user asks for a change, hand it off/);

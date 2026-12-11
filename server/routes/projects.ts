@@ -1,3 +1,4 @@
+import { coordinatorActivity, markCoordinatorSeen } from "../lib/coordinator-unread.js";
 import { Router } from "express";
 import {
   getProjects,
@@ -33,10 +34,25 @@ projectsRouter.get("/", async (req, res) => {
       return;
     }
     const projects = await getProjects();
-    res.json(projects);
+    res.json(await Promise.all(projects.map(async (project) => ({ ...project, ...await coordinatorActivity(project) }))));
   } catch (err) {
     console.error("GET /projects error:", err);
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+projectsRouter.post("/:id/coordinator/seen", async (req, res, next) => {
+  try {
+    const project = await getProject(req.params.id);
+    if (!project) return void res.status(404).json({ error: "Project not found" });
+    const { sessionId, eventId } = req.body ?? {};
+    if (typeof sessionId !== "string" || typeof eventId !== "string") {
+      return void res.status(400).json({ error: "Session and message IDs are required" });
+    }
+    await markCoordinatorSeen(project, sessionId, eventId);
+    res.sendStatus(204);
+  } catch (error) {
+    next(error);
   }
 });
 

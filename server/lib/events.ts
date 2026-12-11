@@ -34,6 +34,7 @@ export type ProjectEvent =
   | { type: "task_removed"; projectId: string; taskId: string }
   | { type: "project_added"; project: Project }
   | { type: "project_updated"; project: Project }
+  | { type: "coordinator_activity"; projectId: string }
   | { type: "project_removed"; projectId: string };
 
 /**

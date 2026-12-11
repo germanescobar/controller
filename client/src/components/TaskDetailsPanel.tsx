@@ -107,6 +107,15 @@ export function TaskDetailsPanel({
 
       <EditableDescription value={task.description} onSave={(description) => save({ description })} />
 
+      {task.verification && (
+        <section className="space-y-1 text-xs">
+          <h3 className="font-medium">Verification · {verificationLabels[task.verification.stage]}</h3>
+          <p className="whitespace-pre-wrap break-words text-muted-foreground">
+            {task.verification.findings ?? task.verification.evidence}
+          </p>
+        </section>
+      )}
+
       <section className="flex flex-col gap-1">
         <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Sessions</h3>
         {task.sessions.map((session) => (
@@ -139,6 +148,15 @@ export function TaskDetailsPanel({
     </div>
   );
 }
+
+const verificationLabels = {
+  verify: "Checking readiness",
+  review: "Independent review",
+  recheck: "Checking review findings",
+  revise: "Follow-up requested",
+  approved: "Verified",
+  blocked: "User decision needed",
+} satisfies Record<NonNullable<TaskView["verification"]>["stage"], string>;
 
 function StatusBadge({ task }: { task: TaskView }) {
   const tone: Record<TaskView["status"], string> = {

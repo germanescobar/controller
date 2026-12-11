@@ -1,3 +1,4 @@
+import { verificationIsCurrent, publishTaskNotification } from "../lib/task-verification.js";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { randomUUID } from "node:crypto";
 import { exec } from "node:child_process";
@@ -93,6 +94,7 @@ import {
   emitSessionAdded,
   emitSessionRemoved,
   emitSessionUpdated,
+  emitProjectEvent,
 } from "../lib/events.js";
 import {
   enqueue as enqueueMessage,
@@ -1544,6 +1546,8 @@ async function startSessionStream(
     }
   }
 
+  const verification = verificationTurns.get(req);
+  const notification = verification?.message.verification?.notify ? verification : undefined;
   const message = typeof req.query.message === "string" ? req.query.message : "";
   // `historyText` overrides the text the persistence layer records
   // as the user_message event. The branch route sets this to the
@@ -1844,6 +1848,7 @@ async function startSessionStream(
       // session's first turn (so it captures `providerThreadId`).
       controllerSessionId,
       branchedFirstTurn,
+      isCoordinator: project.coordinatorSessionId === controllerSessionId && !!controllerSessionId,
       // Per-session agent-inactivity timeout (issue #386). Resolved
       // by the caller so the Codex path reuses the same logic — the
       // persisted field is the only thing that survives across
@@ -1940,7 +1945,10 @@ async function startSessionStream(
     markSessionActive(controllerSessionId, {
       provider: providerId,
       child,
-      metadata: { projectId: req.params.projectId, worktreeId: worktree.id },
+      metadata: {
+        projectId: req.params.projectId, worktreeId: worktree.id,
+        isCoordinator: project.coordinatorSessionId === controllerSessionId,
+      },
     });
   }
   const parseProviderEvent =
@@ -1957,6 +1965,7 @@ async function startSessionStream(
   let userMessageWritten = false;
   let pausedForClaudeUserInput = false;
   let runTerminated = false;
+  let runFailed = false;
   // True when the most recent terminal event we streamed was
   // `run.cancelled` (i.e. Anita exited cleanly with code 130 after a
   // cooperative abort). When the child then closes with a non-zero
@@ -2031,13 +2040,16 @@ async function startSessionStream(
     markSessionActive(sessionId, {
       provider: providerId,
       child,
-      metadata: { projectId: req.params.projectId, worktreeId },
+      metadata: {
+        projectId: req.params.projectId, worktreeId,
+        isCoordinator: project?.coordinatorSessionId === sessionId,
+      },
     });
     // Always write a user_message event so attachments persist for reloaded
     // sessions. Some providers (e.g. Anita) also write their own user_message
     // event with empty attachments; the GET /events endpoint collapses
     // consecutive duplicates with the same text.
-    if (!userMessageWritten) {
+    if (!userMessageWritten && !notification) {
       userMessageWritten = true;
       const skillMarker = parseSkillMarker(historyText);
       await appendEvent(worktreePath, sessionId, {
@@ -2138,6 +2150,8 @@ async function startSessionStream(
     // sidebar insert (issue #210).
     if (!existing) {
       emitSessionAdded(req.params.projectId, worktreeId, sessionId);
+    } else if (existing.provider !== providerId && project?.coordinatorSessionId === sessionId) {
+      emitProjectEvent({ type: "coordinator_activity", projectId: req.params.projectId });
     }
   }
 
@@ -2150,6 +2164,10 @@ async function startSessionStream(
    * could render an assistant response ahead of the user turn that prompted it.
    */
   async function persistAgentEvent(event: AgentStreamEvent): Promise<void> {
+    if (notification) {
+      if (event.type === "assistant.text") notification.text = event.text;
+      return;
+    }
     if (!streamSessionId) return;
     if (
       event.type === "thread.status" ||
@@ -2164,6 +2182,9 @@ async function startSessionStream(
       data: getPersistedEventData(event),
     };
     await appendEvent(worktreePath, streamSessionId, agentEvent);
+    if (event.type === "assistant.text" && project && project.coordinatorSessionId === streamSessionId) {
+      emitProjectEvent({ type: "coordinator_activity", projectId: project.id });
+    }
   }
 
   // Track whether the SSE client is still connected so we avoid writing
@@ -2368,9 +2389,9 @@ async function startSessionStream(
             }
             eventProcessing = eventProcessing
               .then(async () => {
-                if (streamSessionId && event.type === "user.input_requested") {
+                if (!notification && streamSessionId && event.type === "user.input_requested") {
                   await pauseQueue(streamSessionId, "user_input");
-                } else if (streamSessionId && event.type === "run.cancelled") {
+                } else if (!notification && streamSessionId && event.type === "run.cancelled") {
                   await pauseQueue(streamSessionId, "cancelled");
                 }
                 // Persist session metadata on run.started so
@@ -2404,8 +2425,9 @@ async function startSessionStream(
                 ) {
                   runTerminated = true;
                   runCancelled ||= event.type === "run.cancelled";
+                  runFailed ||= event.type === "run.failed";
                 }
-                if (streamSessionId) {
+                if (!notification && streamSessionId) {
                   recordSessionAttentionEvent(streamSessionId, event);
                 }
                 sendAgentEvent(event);
@@ -2457,9 +2479,9 @@ async function startSessionStream(
             const events = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
             for (const event of events) {
               if (pausedForClaudeUserInput) break;
-              if (streamSessionId && event.type === "user.input_requested") {
+              if (!notification && streamSessionId && event.type === "user.input_requested") {
                 await pauseQueue(streamSessionId, "user_input");
-              } else if (streamSessionId && event.type === "run.cancelled") {
+              } else if (!notification && streamSessionId && event.type === "run.cancelled") {
                 await pauseQueue(streamSessionId, "cancelled");
               }
               if (
@@ -2476,8 +2498,9 @@ async function startSessionStream(
               ) {
                 runTerminated = true;
                 runCancelled ||= event.type === "run.cancelled";
+                runFailed ||= event.type === "run.failed";
               }
-              if (streamSessionId) {
+              if (!notification && streamSessionId) {
                 recordSessionAttentionEvent(streamSessionId, event);
               }
               sendAgentEvent(event);
@@ -2543,7 +2566,11 @@ async function startSessionStream(
 
         // Update runtime state and lastActiveAt once the stream closes.
         if (streamSessionId) {
-          if (!pausedForClaudeUserInput && code === 0) {
+          if (verification) {
+            await finishVerificationTurn(verification, req.params.projectId, worktreeId, worktreePath, streamSessionId,
+              code === 0 && !runFailed && !runCancelled && !pausedForClaudeUserInput);
+          }
+          if (!notification && !pausedForClaudeUserInput && code === 0) {
             try {
               await persistRunDiffEvent(worktreePath, streamSessionId, runStartTree);
             } catch (error) {
@@ -2610,6 +2637,33 @@ async function startSessionStream(
  * discarding req/res shims. Each headless run advances the queue again on
  * completion, so the whole queue drains one-at-a-time without a client.
  */
+interface VerificationTurn {
+  message: QueuedMessage;
+  text?: string;
+  finalized?: boolean;
+}
+
+const verificationTurns = new WeakMap<Request, VerificationTurn>();
+
+async function finishVerificationTurn(turn: VerificationTurn, projectId: string, worktreeId: string,
+  cwd: string, sessionId: string, success: boolean): Promise<void> {
+  try {
+    const notify = turn.message.verification?.notify;
+    if (notify && success && turn.text?.trim()) {
+      await publishTaskNotification(projectId, worktreeId, cwd, sessionId, turn.message, turn.text);
+      await removeFromQueue(sessionId, turn.message.id);
+    } else if (!await verificationIsCurrent(turn.message)) {
+      // A report submitted during this turn already advanced the workflow.
+      await removeFromQueue(sessionId, turn.message.id);
+    } else {
+      await deferQueuedMessage(sessionId, turn.message.id, new Date(Date.now() + 30_000).toISOString());
+    }
+    turn.finalized = true;
+  } catch (error) {
+    console.error(`[task verification] failed to finalize notification ${turn.message.id}:`, error);
+  }
+}
+
 const queuedCodexTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage }>();
 
 async function advanceSessionQueue(
@@ -2629,7 +2683,19 @@ async function advanceSessionQueue(
   const sink = makeHeadlessStreamResponse();
   let threw = false;
   const request = makeHeadlessStreamRequest(projectId, worktreeId, sessionId, next);
-  if (next.provider === "codex") queuedCodexTurns.set(request, { sessionId, message: next });
+  const verification: VerificationTurn | undefined = next.verification ? { message: next } : undefined;
+  if (verification) {
+    const worktree = await resolveWorktree(projectId, worktreeId);
+    const delivered = worktree && next.verification?.notify &&
+      (await getEvents(worktree.path, sessionId)).some((event) => event.id === next.id);
+    if (delivered || !worktree || !await verificationIsCurrent(next)) {
+      await removeFromQueue(sessionId, next.id);
+      await advanceSessionQueue(projectId, worktreeId, sessionId);
+      return;
+    }
+    verificationTurns.set(request, verification);
+  }
+  if (next.provider === "codex" && !verification) queuedCodexTurns.set(request, { sessionId, message: next });
   try {
     await startSessionStream(request, sink.res);
   } catch (error) {
@@ -2642,6 +2708,13 @@ async function advanceSessionQueue(
       `[session] headless queue run errored (session=${sessionId}):`,
       error instanceof Error ? error.message : error
     );
+  }
+
+  if (verification) {
+    if (!verification.finalized && (!sink.didStart() || threw || next.provider === "codex")) {
+      await deferQueuedMessage(sessionId, next.id, new Date(Date.now() + 30_000).toISOString());
+    }
+    return;
   }
 
   // Permanent failures consume the retained item just as other providers do.
@@ -2879,6 +2952,7 @@ async function streamCodexPlanSession(
     // provider thread yet and we must capture the one Codex picks.
     controllerSessionId?: string;
     branchedFirstTurn?: boolean;
+    isCoordinator: boolean;
     // Resolved per-session agent-inactivity timeout (issue #386).
     // Computed by the SSE caller so the Codex path writes the same
     // value through to the session file — no separate resolution
@@ -2914,6 +2988,7 @@ async function streamCodexPlanSession(
     worktree,
     controllerSessionId,
     branchedFirstTurn,
+    isCoordinator,
     agentInactivityTimeoutMs,
   } = options;
 
@@ -2930,6 +3005,8 @@ async function streamCodexPlanSession(
     Connection: "keep-alive",
   });
 
+  const verification = verificationTurns.get(req);
+  const notification = verification?.message.verification?.notify ? verification : undefined;
   let clientConnected = true;
   // Keyed by the Controller id, not the provider thread id — they
   // differ on a branched session (issue #382).
@@ -2948,7 +3025,10 @@ async function streamCodexPlanSession(
     if (finished) return;
     finished = true;
     if (streamSessionId) {
-      if (exitCode === 0) {
+      if (verification) {
+        await finishVerificationTurn(verification, projectId, worktreeId, worktreePath, streamSessionId, exitCode === 0);
+      }
+      if (!notification && exitCode === 0) {
         try {
           await persistRunDiffEvent(worktreePath, streamSessionId, runStartTree);
         } catch (error) {
@@ -2995,9 +3075,9 @@ async function streamCodexPlanSession(
     if (controllerSessionId) await clearQueuePause(sessionId);
     markSessionActive(sessionId, {
       provider: providerId,
-      metadata: { projectId, worktreeId },
+      metadata: { projectId, worktreeId, isCoordinator },
     });
-    if (!userMessageWritten) {
+    if (!userMessageWritten && !notification) {
       userMessageWritten = true;
       const skillMarker = parseSkillMarker(historyText);
       await appendEvent(worktreePath, sessionId, {
@@ -3084,11 +3164,17 @@ async function streamCodexPlanSession(
     commentLaunch?.bind(sessionId);
     if (!existing) {
       emitSessionAdded(projectId, worktreeId, sessionId);
+    } else if (existing.provider !== providerId && (await getProject(projectId))?.coordinatorSessionId === sessionId) {
+      emitProjectEvent({ type: "coordinator_activity", projectId });
     }
   }
 
   /* Append a persisted event; awaited via the chain to keep file order. */
   async function persistAgentEvent(event: AgentStreamEvent): Promise<void> {
+    if (notification) {
+      if (event.type === "assistant.text") notification.text = event.text;
+      return;
+    }
     if (!streamSessionId) return;
     const agentEvent: AgentEvent = {
       id: randomUUID(),
@@ -3098,6 +3184,9 @@ async function streamCodexPlanSession(
       data: getPersistedEventData(event),
     };
     await appendEvent(worktreePath, streamSessionId, agentEvent);
+    if (event.type === "assistant.text" && (await getProject(projectId))?.coordinatorSessionId === streamSessionId) {
+      emitProjectEvent({ type: "coordinator_activity", projectId });
+    }
   }
 
   async function touchSession() {
@@ -3113,9 +3202,9 @@ async function streamCodexPlanSession(
   const handleEvent = (event: AgentStreamEvent) => {
     eventProcessing = eventProcessing
       .then(async () => {
-        if (streamSessionId && event.type === "user.input_requested") {
+        if (!notification && streamSessionId && event.type === "user.input_requested") {
           await pauseQueue(streamSessionId, "user_input");
-        } else if (streamSessionId && event.type === "run.cancelled") {
+        } else if (!notification && streamSessionId && event.type === "run.cancelled") {
           await pauseQueue(streamSessionId, "cancelled");
         }
         if (event.type === "run.started") {
@@ -3136,7 +3225,7 @@ async function streamCodexPlanSession(
           await persistAgentEvent(event);
         }
 
-        if (streamSessionId) {
+        if (!notification && streamSessionId) {
           recordSessionAttentionEvent(streamSessionId, event);
         }
 
@@ -3194,7 +3283,7 @@ async function streamCodexPlanSession(
     await finishStream(0);
   } catch (error) {
     await eventProcessing;
-    if (error instanceof CodexWriterConflictError && queuedCodexTurns.has(req) && !userMessageWritten) {
+    if (error instanceof CodexWriterConflictError && (queuedCodexTurns.has(req) || verification) && !userMessageWritten) {
       res.end();
       throw error;
     }
@@ -3213,7 +3302,7 @@ async function streamCodexPlanSession(
    * the user message is only written on `run.started` and Codex's
    * `run.failed` is not persisted (issue #467). */
   async function persistRunFailure(text: string): Promise<void> {
-    if (!streamSessionId) return;
+    if (notification || !streamSessionId) return;
     try {
       if (!userMessageWritten) await persistSessionStart(streamSessionId);
       await appendEvent(worktreePath, streamSessionId, {
@@ -3606,7 +3695,7 @@ sessionsRouter.get(
     }
     try {
       const queue = await listQueue(req.params.sessionId);
-      res.json({ queue });
+      res.json({ queue: queue.filter((message) => !message.verification?.notify) });
     } catch (error) {
       res.status(400).json({
         error: error instanceof Error ? error.message : String(error),
@@ -3676,7 +3765,7 @@ queueBySessionIdRouter.get("/:sessionId/queue", async (req, res) => {
     return;
   }
   try {
-    res.json({ queue: await listQueue(req.params.sessionId) });
+    res.json({ queue: (await listQueue(req.params.sessionId)).filter((message) => !message.verification?.notify) });
   } catch (error) {
     res.status(400).json({
       error: error instanceof Error ? error.message : String(error),

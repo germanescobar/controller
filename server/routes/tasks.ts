@@ -1,3 +1,4 @@
+import { dispatchTaskVerification, reportVerification, verificationActions } from "../lib/task-verification.js";
 import { Router, type Response } from "express";
 import {
   appendTaskComment,
@@ -308,5 +309,22 @@ tasksRouter.post("/tasks/:taskId/comments", async (req, res) => {
     const author = resolvedSessionId ? { sessionId: resolvedSessionId } :
       authorKind === "user" ? { authorKind: "user" as const } : {};
     return { status: 201, body: await appendTaskComment(taskId, body, author) };
+  });
+});
+
+tasksRouter.post("/tasks/:taskId/verification", async (req, res) => {
+  await respond(res, async () => {
+    const { action, text, sessionId, attempt, callerTaskId } = req.body ?? {};
+    if (!verificationActions.includes(action) || typeof text !== "string" || !text.trim() ||
+        text.length > 20_000 || (sessionId !== undefined && typeof sessionId !== "string")) {
+      throw new TaskValidationError("A verification action and its evidence are required");
+    }
+    // A primary agent on its very first turn has a task ID but its
+    // provider-generated session ID was assigned after process launch.
+    const caller = sessionId ?? (action === "ready" && callerTaskId === req.params.taskId
+      ? (await readTask(req.params.taskId))?.primarySessionId : undefined);
+    const task = await reportVerification(req.params.taskId, action, text.trim(), caller, attempt);
+    void dispatchTaskVerification(task.id);
+    return { status: 200, body: task.verification };
   });
 });

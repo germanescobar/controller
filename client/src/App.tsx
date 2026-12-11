@@ -323,17 +323,33 @@ function AppBody() {
     };
   }, []);
 
+  const projectRequest = useRef(0);
   const loadProjects = useCallback(() => {
-    fetchProjects().then(setProjects);
+    const request = ++projectRequest.current;
+    fetchProjects().then((next) => {
+      if (request === projectRequest.current) setProjects(next);
+    }).catch(() => {});
   }, []);
 
-  useEffect(loadProjects, [loadProjects]);
+  useEffect(() => {
+    loadProjects();
+    window.addEventListener("focus", loadProjects);
+    // A different server sharing this Controller home may have drained the
+    // queue. Its in-process events won't arrive on this window's connection.
+    const reconcile = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadProjects();
+    }, 15_000);
+    return () => {
+      window.removeEventListener("focus", loadProjects);
+      window.clearInterval(reconcile);
+    };
+  }, [loadProjects]);
 
   // Coalesce lifecycle events for the project list and relationship panel.
   const eventsDebounceRef = useRef<number | null>(null);
   const pendingProjectsRef = useRef(false);
   const scheduleEventsRefetch = useCallback((event: ProjectEvent) => {
-    if (["project_added", "project_updated", "project_removed"].includes(event.type)) pendingProjectsRef.current = true;
+    if (["project_added", "project_updated", "project_removed", "coordinator_activity"].includes(event.type)) pendingProjectsRef.current = true;
     if (eventsDebounceRef.current !== null) window.clearTimeout(eventsDebounceRef.current);
     eventsDebounceRef.current = window.setTimeout(() => {
       eventsDebounceRef.current = null;
@@ -342,9 +358,11 @@ function AppBody() {
       bumpRelationshipsRefresh();
     }, 50);
   }, [loadProjects]);
+  const eventsProjectId = activeProjectId ?? projects[0]?.id;
   useEffect(() => {
-    if (!activeProjectId) return;
-    const source = subscribeProjectEvents(activeProjectId, scheduleEventsRefetch);
+    if (!eventsProjectId) return;
+    const source = subscribeProjectEvents(eventsProjectId, scheduleEventsRefetch);
+    source.addEventListener("open", loadProjects);
     return () => {
       source.close();
       if (eventsDebounceRef.current !== null) {
@@ -352,7 +370,7 @@ function AppBody() {
         eventsDebounceRef.current = null;
       }
     };
-  }, [activeProjectId, scheduleEventsRefetch]);
+  }, [eventsProjectId, loadProjects, scheduleEventsRefetch]);
 
   /* Open the project's coordinator, creating it on first use (design §2.1). */
   const handleOpenCoordinator = async (projectId: string) => {
