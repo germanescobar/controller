@@ -1136,6 +1136,7 @@ interface FakeCodexOptions {
    */
   turnStartParamsFile?: string;
   threadStartParamsFile?: string;
+  turnInterruptParamsFile?: string;
   completionGateFile?: string;
 }
 
@@ -1173,6 +1174,7 @@ const completionGateFile = ${JSON.stringify(options.completionGateFile ?? "")};
 const sessionId = ${JSON.stringify(options.sessionId)};
 const turnStartParamsFile = ${JSON.stringify(turnStartParamsFile)};
 const threadStartParamsFile = ${JSON.stringify(threadStartParamsFile)};
+const turnInterruptParamsFile = ${JSON.stringify(options.turnInterruptParamsFile ?? "")};
 
 // Record the spawned argv for the test to assert against. Joined with
 // spaces so a single \`fs.readFileSync\` produces a grep-friendly
@@ -1259,6 +1261,9 @@ if (isAppServer) {
           reply(req.id, { thread: { id: requested } });
           // Emit the lifecycle event the parser turns into \`run.started\`.
           send({ jsonrpc: "2.0", method: "thread/started", params: { threadId: requested } });
+        } else if (req.method === "turn/interrupt" && turnInterruptParamsFile) {
+          fs.writeFileSync(turnInterruptParamsFile, JSON.stringify(req.params));
+          reply(req.id, {});
         } else if (req.method === "turn/start") {
           try {
             validateTurnStartParams(req.params);
@@ -1741,3 +1746,110 @@ test("a first Codex turn passes a launch token bound to its persisted task sessi
     },
   );
 });
+
+test("Codex steering uses the provider thread behind a Controller session ID", async () => {
+  const sessionId = "controller-session";
+  const providerThreadId = "codex-thread";
+  const message = "Change the active turn";
+  await withSessionStartEnv(
+    async ({ binDir, homeDir }) => {
+      await installFakeCodex(binDir, {
+        argvFile: path.join(homeDir, "argv"),
+        sessionId: providerThreadId,
+        completionGateFile: path.join(homeDir, "complete"),
+      });
+    },
+    async ({ baseUrl, projectPath, worktreeId, homeDir }) => {
+      const { saveSession, getEvents } = await import("../sessions.js");
+      const { enqueue, listQueue } = await import("../session-queue.js");
+      const { codexAppServerManager } = await import("../codex-app-server.js");
+      const timestamp = new Date().toISOString();
+      await saveSession(projectPath, {
+        id: sessionId, providerThreadId, workingDirectory: projectPath, worktreeId,
+        provider: "codex", model: "test-model", mode: "default", status: "active",
+        messages: [], createdAt: timestamp, lastActiveAt: timestamp,
+      });
+      const queued = await enqueue(sessionId, {
+        text: message, visibleText: message, provider: "codex", model: "test-model",
+        mode: "default", attachmentIds: [], origin: "user",
+      });
+
+      const turn = await codexAppServerManager.startPlanTurn({
+        message: "Initial message", cwd: projectPath, env: {}, resumeSessionId: providerThreadId,
+      }, () => {});
+
+      try {
+        const steer = async (queuedMessageId?: string) => {
+          const response = await fetch(`${baseUrl}/sessions/${sessionId}/steer?worktreeId=${worktreeId}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message, queuedMessageId }),
+          });
+          assert.equal(response.status, 200);
+          return response.json();
+        };
+        const typed = await steer();
+        const promoted = await steer(queued.id);
+        assert.equal(typed.disposition, "steered");
+        assert.equal(promoted.disposition, "steered");
+        assert.notEqual(typed.eventId, promoted.eventId);
+        assert.deepEqual(await listQueue(sessionId), []);
+        assert.deepEqual(
+          (await getEvents(projectPath, sessionId)).map(({ id, data }) => ({ id, data })),
+          [typed, promoted].map(({ eventId }) => ({
+            id: eventId,
+            data: { text: message, source: "codex_steer" },
+          })),
+        );
+      } finally {
+        await fs.writeFile(path.join(homeDir, "complete"), "done");
+        await turn.done;
+      }
+    },
+  );
+});
+
+for (const providerThreadId of ["codex-thread", undefined]) {
+  const scenario = providerThreadId ? "a distinct provider thread ID" : "the Controller session ID";
+  test(`Codex Stop interrupts the active turn with ${scenario}`, async () => {
+    const sessionId = "controller-session";
+    const threadId = providerThreadId ?? sessionId;
+
+    await withSessionStartEnv(
+      async ({ binDir, homeDir }) => {
+        await installFakeCodex(binDir, {
+          argvFile: path.join(homeDir, "argv"),
+          sessionId: threadId,
+          completionGateFile: path.join(homeDir, "complete"),
+          turnInterruptParamsFile: path.join(homeDir, "interrupt.json"),
+        });
+      },
+      async ({ baseUrl, projectPath, worktreeId, homeDir }) => {
+        const { saveSession } = await import("../sessions.js");
+        const { codexAppServerManager } = await import("../codex-app-server.js");
+        const timestamp = new Date().toISOString();
+        await saveSession(projectPath, {
+          id: sessionId, providerThreadId, workingDirectory: projectPath, worktreeId,
+          provider: "codex", model: "test-model", mode: "default", status: "active",
+          messages: [], createdAt: timestamp, lastActiveAt: timestamp,
+        });
+        const turn = await codexAppServerManager.startPlanTurn({
+          message: "Initial message", cwd: projectPath, env: {}, resumeSessionId: threadId,
+        }, () => {});
+
+        try {
+          const response = await fetch(`${baseUrl}/sessions/${sessionId}/stop?worktreeId=${worktreeId}`, {
+            method: "POST",
+          });
+          assert.equal(response.status, 200);
+          assert.deepEqual(await response.json(), { ok: true });
+          const interrupt = JSON.parse(await fs.readFile(path.join(homeDir, "interrupt.json"), "utf8"));
+          assert.deepEqual(interrupt, { threadId, turnId: "turn-1" });
+        } finally {
+          await fs.writeFile(path.join(homeDir, "complete"), "done");
+          await turn.done;
+        }
+      },
+    );
+  });
+}
