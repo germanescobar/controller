@@ -383,7 +383,7 @@ test("full preamble is stable for the same catalog (snapshot)", async () => {
       `    e.g. a CI monitor that re-injects the \`[CI] passed\` line so the`,
       `    agent can react to completion without polling.`,
       "",
-      "Typical coordinator startup:",
+      "Example of starting and monitoring a child session when the user explicitly asks for a separate review session:",
       "",
       `   # 1. Learn your own session id (works on every turn; env var is`,
       `   #    only set for resumed sessions). Each session-list line is`,
@@ -547,6 +547,7 @@ test("main-worktree preambles hand changes off and report the link (issue #436)"
     assert.match(main, /tasks create --project <projectId> --title/);
     assert.match(main, /controller:\/\/ link/);
     assert.match(main, /do not implement the change yourself/);
+    assert.doesNotMatch(main, /Create a new task only when/);
   });
 });
 
@@ -570,7 +571,7 @@ test("every preamble documents the tasks CLI (task board)", async () => {
   });
 });
 
-test("coordinator preamble delegates with tasks create and tracks with tasks list", async () => {
+test("coordinator preamble limits new tasks to code changes and explicit delegation", async () => {
   await withTempHome(async () => {
     const preamble = await buildControllerPreamble({
       projectId: "proj-42",
@@ -578,8 +579,15 @@ test("coordinator preamble delegates with tasks create and tracks with tasks lis
       role: { kind: "coordinator" },
     });
     assert.match(preamble, /You are this project's \*\*coordinator\*\*/);
-    assert.match(preamble, /Delegate each change as a task with .* tasks create --project proj-42/);
-    assert.match(preamble, /Track delegated work with .* tasks list --project proj-42/);
+    assert.match(preamble, /Create a new task only when fulfilling the user's request requires a code change or when the user explicitly asks you to create or delegate a task for any kind of work/);
+    assert.match(preamble, /For requests that do not meet either condition, answer questions, discuss designs, troubleshoot or investigate read-only, summarize findings, and check status directly in this conversation/);
+    assert.match(preamble, /Treat questions about possible changes and how-to requests as discussion unless the user asks for implementation/);
+    assert.match(preamble, /Track existing tasks with .* tasks list --project proj-42, read details with tasks show <taskId>, and send follow-up work to the existing task's primary session with sessions send/);
+    assert.match(preamble, /When creating a task, use .* tasks create --project proj-42/);
+    assert.match(preamble, /Ask implementation agents to report ready with evidence\. Controller runs verification in the task and resumes this conversation for the final notification\./);
+    assert.match(preamble, /Report the task title and the controller:\/\/ link printed by tasks create/);
+    assert.match(preamble, /Do not edit repository source, documentation, or configuration here\.\n\nYou are this project's \*\*coordinator\*\*/);
+    assert.doesNotMatch(preamble, /Delegate each change|When the user asks for a change, hand it off/);
   });
 });
 

@@ -299,7 +299,7 @@ function sessionsListIntro(): string | null {
     `    e.g. a CI monitor that re-injects the \`[CI] passed\` line so the`,
     `    agent can react to completion without polling.`,
     "",
-    "Typical coordinator startup:",
+    "Example of starting and monitoring a child session when the user explicitly asks for a separate review session:",
     "",
     `   # 1. Learn your own session id (works on every turn; env var is`,
     `   #    only set for resumed sessions). Each session-list line is`,
@@ -416,7 +416,7 @@ export async function buildControllerPreamble(
     sessionsListIntro(),
     "",
     tasksIntro(),
-    ...(options?.worktree ? ["", worktreeIntro(options.worktree, options.projectId)] : []),
+    ...(options?.worktree ? ["", worktreeIntro(options.worktree, options.projectId, options.role)] : []),
     ...(options?.role ? ["", roleIntro(options.role, options.projectId)] : []),
   ].join("\n");
 }
@@ -460,10 +460,12 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
   if (role.kind === "coordinator") {
     return [
       "You are this project's **coordinator**: the conversation where the user plans and delegates work.",
-      `Delegate each change as a task with ${cli} tasks create --project ${projectId} --title "<short title>" --description "<complete task context>". It creates the worktree and starts the task's agent.`,
-      `Track delegated work with ${cli} tasks list --project ${projectId}, read one with tasks show <taskId>, and send follow-ups to its primary session with sessions send.`,
+      "Create a new task only when fulfilling the user's request requires a code change or when the user explicitly asks you to create or delegate a task for any kind of work.",
+      "For requests that do not meet either condition, answer questions, discuss designs, troubleshoot or investigate read-only, summarize findings, and check status directly in this conversation. Treat questions about possible changes and how-to requests as discussion unless the user asks for implementation.",
+      `Track existing tasks with ${cli} tasks list --project ${projectId}, read details with tasks show <taskId>, and send follow-up work to the existing task's primary session with sessions send.`,
+      `When creating a task, use ${cli} tasks create --project ${projectId} --title "<short title>" --description "<complete task context>". It creates the worktree and starts the task's agent.`,
       "Ask implementation agents to report ready with evidence. Controller runs verification in the task and resumes this conversation for the final notification.",
-      "Do not implement delegated changes yourself.",
+      "Report the task title and the controller:// link printed by tasks create. Leave implementation to the task's agent and end your turn after the hand-off.",
     ].join("\n");
   }
   return [
@@ -487,7 +489,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
  * The hand-off is complete: the new conversation owns the work, and this one
  * reports where it went instead of also doing it (issue #436).
  */
-function worktreeIntro(worktree: PreambleWorktree, projectId = "<projectId>"): string {
+function worktreeIntro(worktree: PreambleWorktree, projectId = "<projectId>", role?: PreambleRole): string {
   const scope = [
     `This conversation is bound to the \`${worktree.name}\` worktree at \`${worktree.path}\`.`,
     "Only edit files inside it. Other worktrees belong to their own conversations: do not edit, commit, stash, or otherwise change their files.",
@@ -497,11 +499,15 @@ function worktreeIntro(worktree: PreambleWorktree, projectId = "<projectId>"): s
     "Use Controller visible terminals for dev servers, watchers, and other persistent processes. Use the controller-terminal skill to list visible terminals and inspect their existing output before starting a process. Reuse a suitable terminal. If none is suitable, use `controller terminal create [terminalId]` to create a visible terminal in this worktree before starting the process. Repeated creation with the same id reuses that terminal. Ordinary file inspection, git commands, and short checks may use native agent shells.",
   );
   if (!worktree.isMain) return scope.join("\n");
+  scope.push(
+    "",
+    "This is the project's main worktree. Use it for planning, inspection, tests, and running the project. Do not edit repository source, documentation, or configuration here.",
+  );
+  // Coordinator hand-offs are governed by the coordinator role instructions.
+  if (role?.kind === "coordinator") return scope.join("\n");
   const cli = controllerCliShellPath();
   return [
     ...scope,
-    "",
-    "This is the project's main worktree. Use it for planning, inspection, tests, and running the project. Do not edit repository source, documentation, or configuration here.",
     "",
     "When the user asks for a change, hand it off as a task:",
     "",
