@@ -155,7 +155,10 @@ export function IntegrationsSection() {
             <ConnectionForm
               key={editing === "new" ? "new" : editing.id}
               connection={editing === "new" ? null : editing}
-              onCancel={() => setEditing(null)}
+              onCancel={() => {
+                setEditing(null);
+                load();
+              }}
               onSaved={() => {
                 setEditing(null);
                 load();
