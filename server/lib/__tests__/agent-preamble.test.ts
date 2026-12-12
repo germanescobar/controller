@@ -547,7 +547,7 @@ test("main-worktree preambles hand changes off and report the link (issue #436)"
     assert.match(main, /tasks create --project <projectId> --title/);
     assert.match(main, /controller:\/\/ link/);
     assert.match(main, /do not implement the change yourself/);
-    assert.doesNotMatch(main, /Create a new task only when/);
+    assert.doesNotMatch(main, /Create a new task only when|wait for their approval/);
   });
 });
 
@@ -587,7 +587,7 @@ test("coordinator preamble limits new tasks to code changes and explicit delegat
     assert.match(preamble, /Ask implementation agents to report ready with evidence\. Controller runs verification in the task and resumes this conversation for the final notification\./);
     assert.match(preamble, /Report the task title and the controller:\/\/ link printed by tasks create/);
     assert.match(preamble, /Do not edit repository source, documentation, or configuration here\.\n\nYou are this project's \*\*coordinator\*\*/);
-    assert.doesNotMatch(preamble, /Delegate each change|When the user asks for a change, hand it off/);
+    assert.doesNotMatch(preamble, /Delegate each change|When the user asks for a change, hand it off|wait for their approval/);
   });
 });
 
@@ -607,7 +607,26 @@ test("task session preamble names the task and explains self-service commands", 
     for (const guidance of ["each acceptance criterion", "Continue all available in-scope work", "State exactly what remains", "embed the printed Markdown image", "screenshots are not required", "Do not create automatic goal or instant follow-up loops"]) {
       assert.ok(preamble.includes(guidance), guidance);
     }
-    assert.match(preamble, /spawn a child task/);
     assert.doesNotMatch(preamble, /You are this project's \*\*coordinator\*\*/);
+  });
+});
+
+test("task sessions require approval only for unrequested separate tasks", async () => {
+  await withTempHome(async () => {
+    for (const worktree of [
+      { id: "wt-a", name: "fix-login", path: "/repo/wt/fix-login", isMain: false, portOffset: 3 },
+      { id: "wt-main", name: "main", path: "/repo", isMain: true, portOffset: 0 },
+    ]) {
+      const preamble = await buildControllerPreamble({
+        worktree,
+        role: { kind: "task", task: { id: "task-1", title: "Fix login" } },
+      });
+      assert.match(preamble, /explicitly asks you to start or delegate a new task, create it without asking again/);
+      assert.match(preamble, /Otherwise, briefly explain the proposed task, ask the user for approval, and wait for their approval before calling .* tasks create/);
+      assert.match(preamble, /implement or continue the current task does not authorize additional tasks/);
+      assert.match(preamble, /does not apply to review sessions attached to this task with sessions start --task/);
+      assert.doesNotMatch(preamble, /spawn a child task|hand it off as a task|Create the task with a concise title/);
+      if (worktree.isMain) assert.match(preamble, /Do not edit repository source/);
+    }
   });
 });

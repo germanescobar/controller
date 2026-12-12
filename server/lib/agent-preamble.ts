@@ -478,7 +478,9 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
     `Stop early only for a concrete blocker, explicit user direction, or genuinely pending external work. State exactly what remains, why it cannot proceed, and what input or event unblocks it. Do not create automatic goal or instant follow-up loops to compensate for incomplete work.`,
     `Keep the final handoff short: what changed, what was actually verified (including failures or skipped checks), and links to the diff/PR or relevant evidence. For visible UI changes, run the changed workflow and capture a useful screenshot with ${cli} browser screenshot [--full-page]; embed the printed Markdown image in the conversation with one line of context. A tool image or raw filesystem path does not surface evidence. If capture or delivery fails, report the concrete limitation and link available evidence. For nonvisual changes, use test results or a focused reproduction; screenshots are not required.`,
     `Only after completing and verifying the full authorized scope, report implementation and verification in your final response and leave the task open for user review. If work remains, continue unless a concrete blocker, explicit user direction, or genuinely pending external work requires stopping; report that stop reason and the remaining work instead of handing off for review. Only the user marks tasks Done.`,
-    `If you discover separate work that needs its own branch, spawn a child task with ${cli} tasks create instead of doing it here.`,
+    "Keep separate work that needs its own branch out of this task. If the user explicitly asks you to start or delegate a new task, create it without asking again.",
+    `Otherwise, briefly explain the proposed task, ask the user for approval, and wait for their approval before calling ${cli} tasks create. A request to implement or continue the current task does not authorize additional tasks.`,
+    "This approval rule applies only to creating separate tasks. It does not apply to review sessions attached to this task with sessions start --task.",
   ].join("\n");
 }
 
@@ -503,8 +505,8 @@ function worktreeIntro(worktree: PreambleWorktree, projectId = "<projectId>", ro
     "",
     "This is the project's main worktree. Use it for planning, inspection, tests, and running the project. Do not edit repository source, documentation, or configuration here.",
   );
-  // Coordinator hand-offs are governed by the coordinator role instructions.
-  if (role?.kind === "coordinator") return scope.join("\n");
+  // Both coordinator and task roles have their own delegation rules.
+  if (role) return scope.join("\n");
   const cli = controllerCliShellPath();
   return [
     ...scope,
