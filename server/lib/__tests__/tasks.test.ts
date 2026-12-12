@@ -92,8 +92,8 @@ test("concurrent sessions in one worktree share a single task", async () => {
       createdBy: { kind: "user" as const },
     });
     await Promise.all([
-      attachSessionToWorktreeTask("s1", "wt-b", input),
-      attachSessionToWorktreeTask("s2", "wt-b", input),
+      attachSessionToWorktreeTask("s1", "project-1", "wt-b", input),
+      attachSessionToWorktreeTask("s2", "project-1", "wt-b", input),
     ]);
     const tasks = (await listTasks()).filter((task) => task.worktreeId === "wt-b");
     assert.equal(tasks.length, 1);

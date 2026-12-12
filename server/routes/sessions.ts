@@ -114,7 +114,7 @@ import {
 } from "../lib/session-queue.js";
 import { acceptCodexSteer } from "../lib/codex-steer.js";
 import { locateSessionById } from "../lib/session-locator.js";
-import { findTaskBySessionId, registerTaskCommentLaunch } from "../lib/tasks.js";
+import { findActiveWorktreeTask, findTaskBySessionId, registerTaskCommentLaunch } from "../lib/tasks.js";
 import {
   recordTaskSessionTurn,
   validateRequestedTask,
@@ -1643,7 +1643,7 @@ async function startSessionStream(
   // Task-board role (design §7). A brand-new session may join a task
   // (`sessions start --task`, `tasks create`); a resumed one keeps the task
   // it already belongs to. The coordinator is recognized by its id.
-  const requestedTaskId = controllerSessionId
+  let requestedTaskId = controllerSessionId
     ? undefined
     : (req.query.taskId as string | undefined)?.trim() || undefined;
   let sessionTask: Task | null = null;
@@ -1656,6 +1656,12 @@ async function startSessionStream(
     sessionTask = validated.task;
   } else if (controllerSessionId) {
     sessionTask = await findTaskBySessionId(controllerSessionId);
+  }
+  // Pin the implicit owner for both the prompt and first persist. Another
+  // task can be created in this worktree while the provider is starting.
+  if (!sessionTask && !worktree.isMain) {
+    sessionTask = await findActiveWorktreeTask(project.id, worktree.id);
+    requestedTaskId = sessionTask?.id;
   }
   const preambleRole: PreambleRole | undefined = sessionTask
     ? { kind: "task", task: sessionTask }

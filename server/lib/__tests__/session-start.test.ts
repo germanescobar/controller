@@ -1644,6 +1644,63 @@ test("queued Codex pre-start conflicts retain the original wake and transcript u
   });
 });
 
+test("implicit feature session uses the same active task for its first prompt and attachment", async () => {
+  const sessionId = "implicit-task-session";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/usr/bin/env bash
+set -e
+printf '%s\\n' "$CONTROLLER_TASK_ID" "$*" > "${homeDir}/launch"
+for i in {1..500}; do
+  if test -f "${homeDir}/continue"; then break; fi
+  sleep 0.02
+done
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+`, { mode: 0o755 });
+  }, async ({ projectId, projectPath, homeDir, baseUrl }) => {
+    const { addWorktree } = await import("../worktrees.js");
+    const { createTask, readTask } = await import("../tasks.js");
+    const { getEvents } = await import("../sessions.js");
+    const cwd = path.join(homeDir, "feature");
+    await runGit(projectPath, ["worktree", "add", "-b", "feature", cwd]);
+    const tree = await addWorktree({ projectId, name: "feature", path: cwd, isMain: false });
+    const base = { projectId, worktreeId: tree.id, createdBy: { kind: "user" as const } };
+    const owner = await createTask({
+      ...base, title: "Active task", description: "Private active brief", primarySessionId: "primary",
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+    await createTask({
+      ...base, title: "Done task", description: "Private done brief",
+      createdAt: "2026-01-02T00:00:00Z", doneAt: "2026-01-03T00:00:00Z",
+    });
+    const message = "Check the latest changes.";
+    const started = fetch(`${baseUrl}/sessions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ worktreeId: tree.id, provider: "anita", message }),
+    });
+    const launch = path.join(homeDir, "launch");
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !await fs.stat(launch).catch(() => null)) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const newer = await createTask({ ...base, title: "New task", description: "New brief" });
+    await fs.writeFile(path.join(homeDir, "continue"), "");
+    const response = await started;
+    assert.equal(response.status, 200, await response.text());
+    const args = await fs.readFile(launch, "utf8");
+    assert.equal(args.split("\n")[0], owner.id);
+    assert.ok(args.includes(`"Active task" (id ${owner.id})`));
+    assert.match(args, /Private active brief/);
+    assert.doesNotMatch(args, /Private done brief|New brief/);
+    const attached = await readTask(owner.id);
+    assert.equal(attached?.primarySessionId, "primary");
+    assert.deepEqual(attached?.sessionIds, ["primary", sessionId]);
+    assert.deepEqual((await readTask(newer.id))?.sessionIds, []);
+    const events = await getEvents(cwd, sessionId);
+    assert.deepEqual(events.filter(e => e.type === "user_message").map(e => e.data.text), [message]);
+  });
+});
+
 test("task creation, coordinator follow-up and queued revision use the live brief only in provider context", async () => {
   const sessionId = "task-context-session";
   await withSessionStartEnv(async ({ binDir, homeDir }) => {

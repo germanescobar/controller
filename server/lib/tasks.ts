@@ -104,6 +104,13 @@ export async function findTaskBySessionId(sessionId: string): Promise<Task | nul
   return (await listTasks()).find((task) => task.sessionIds.includes(sessionId)) ?? null;
 }
 
+/** listTasks is newest first. Use the same selection before and after launch. */
+export async function findActiveWorktreeTask(projectId: string, worktreeId: string): Promise<Task | null> {
+  return (await listTasks()).find((task) =>
+    task.projectId === projectId && task.worktreeId === worktreeId && !task.doneAt
+  ) ?? null;
+}
+
 /**
  * Attach a session to the worktree's most recent active task, or create a
  * new task when every task there is Done (or there is none). Several tasks
@@ -113,12 +120,12 @@ export async function findTaskBySessionId(sessionId: string): Promise<Task | nul
  */
 export async function attachSessionToWorktreeTask(
   sessionId: string,
+  projectId: string,
   worktreeId: string,
   createInput: () => Promise<NewTaskInput>,
 ): Promise<Task> {
   return withLock(tasksDir(), async () => {
-    // `listTasks` is newest first.
-    const existing = (await listTasks()).find((task) => task.worktreeId === worktreeId && !task.doneAt);
+    const existing = await findActiveWorktreeTask(projectId, worktreeId);
     if (existing) return attachSession(existing.id, sessionId);
     const input = await createInput();
     return insertTask({ ...input, primarySessionId: sessionId, sessionIds: [sessionId] });

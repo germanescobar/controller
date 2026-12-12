@@ -29,7 +29,7 @@ export interface TaskSessionTurn {
   worktree: Pick<Worktree, "id" | "name" | "isMain">;
   sessionId: string;
   isNewSession: boolean;
-  /* `sessions start --task` / `tasks create`: the task to join. */
+  /* Explicit or implicit task selected before provider launch. */
   requestedTaskId?: string;
   /* The session that spawned this one, when any. */
   parentSessionId?: string;
@@ -38,13 +38,14 @@ export interface TaskSessionTurn {
 }
 
 export async function recordTaskSessionTurn(turn: TaskSessionTurn): Promise<Task | null> {
-  let task: Task | null = turn.isNewSession && turn.requestedTaskId
-    ? await attachSession(turn.requestedTaskId, turn.sessionId)
-    : await findTaskBySessionId(turn.sessionId);
+  let task = turn.isNewSession && turn.requestedTaskId ? null : await findTaskBySessionId(turn.sessionId);
+  if (!task && turn.requestedTaskId) {
+    task = await attachSession(turn.requestedTaskId, turn.sessionId);
+  }
   // Covers brand-new sessions and existing ones that never joined a task
   // (e.g. a branched session's first real turn).
   if (!task && !turn.worktree.isMain) {
-    task = await attachSessionToWorktreeTask(turn.sessionId, turn.worktree.id, async () => ({
+    task = await attachSessionToWorktreeTask(turn.sessionId, turn.projectId, turn.worktree.id, async () => ({
       projectId: turn.projectId,
       worktreeId: turn.worktree.id,
       title: turn.title?.trim() || turn.worktree.name,
