@@ -40,6 +40,9 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.ok(session.tools[0].parameters.properties.kind.enum.includes("skills"));
     assert.ok(session.tools[0].parameters.properties.kind.enum.includes("schedules"));
     assert.match(session.instructions, /Skill and schedule lookup is read-only/);
+    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("confirmations"));
+    assert.ok(session.tools[1].parameters.properties.confirmationRef);
+    assert.match(session.instructions, /pendingCount is 1, use singular wording.*never suggest there are others/);
     assert.equal(session.tools[1].name, "prepare_controller_action");
     assert.ok(session.tools[1].parameters.properties.action.enum.includes("message_coordinator"));
     assert.match(session.instructions, /project work.*?action message_coordinator/);
@@ -183,7 +186,7 @@ test("voice actions require a separate confirmation and retries share one operat
       title, description: "Existing", createdBy: { kind: "user" },
     });
     const target = await create("Fix task", "voice-follow-up-test");
-    await create("Fix task docs", "voice-docs-test");
+    const docs = await create("Fix task docs", "voice-docs-test");
     plantSession(fixture, "feature", {
       id: "voice-follow-up-test", status: "active", createdAt: "2026-12-11",
     });
@@ -219,13 +222,37 @@ test("voice actions require a separate confirmation and retries share one operat
     assert.deepEqual(ambiguous.matches, ["review-changes", "review-tasks"]);
     assert.equal(ambiguous.confirmation, undefined);
     const done = await preparedId({ action: "done", task: target.id });
+    const duplicate = await preparedId({ action: "done", task: target.id });
+    const other = await prepareVoiceAction({ action: "done", task: docs.id });
+    assert.equal(other.confirmation?.doneTaskId, docs.id);
+    assert.notEqual(other.confirmation?.confirmationRef, other.confirmation?.id);
+    await assert.rejects(confirmVoiceAction(other.confirmation!.confirmationRef), /expired/);
+    const collision = await prepareVoiceAction({
+      action: "done", task: docs.title, replacePending: true, pendingId: done, otherDoneTaskIds: [docs.id],
+    });
+    assert.match(collision.error ?? "", /distinct task/);
+    assert.ok(other.confirmation?.detail.includes(docs.id));
+    assert.ok(other.confirmation.expiresAt > Date.now());
+    await prepareVoiceAction({ action: "cancel_pending", pendingId: other.confirmation.id });
+    await assert.rejects(confirmVoiceAction(other.confirmation.id), /expired/);
     assert.deepEqual(messageLog, []);
     assert.equal((await readTask(target.id))?.doneAt, undefined);
     await assert.rejects(confirmVoiceAction("invalid"), /expired/);
     const [first, second] = await Promise.all([confirmVoiceAction(follow), confirmVoiceAction(follow)]);
     assert.deepEqual(first, second);
     await confirmVoiceAction(matched.confirmation!.id);
-    await confirmVoiceAction(done);
+    await Promise.all([confirmVoiceAction(done), confirmVoiceAction(done)]);
+    assert.equal((await readTask(docs.id))?.doneAt, undefined);
+    await assert.rejects(confirmVoiceAction(duplicate), /task changed/);
+    const { reopenTask, updateTaskFields, markTaskDone } = await import("../tasks.js");
+    const stale = await preparedId({ action: "done", task: docs.id });
+    await markTaskDone(docs.id);
+    await reopenTask(docs.id);
+    await assert.rejects(confirmVoiceAction(stale), /task changed/);
+    const renamed = await preparedId({ action: "done", task: docs.id });
+    await updateTaskFields(docs.id, { title: "Renamed" });
+    await assert.rejects(confirmVoiceAction(renamed), /task changed/);
+    assert.equal((await readTask(docs.id))?.doneAt, undefined);
     assert.deepEqual(messageLog, ["Check the patch", "review-changes: Check the patch"]);
     assert.ok((await readTask(target.id))?.doneAt);
 

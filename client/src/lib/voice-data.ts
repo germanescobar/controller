@@ -347,6 +347,10 @@ export async function negotiateVoice(sdp: string, signal: AbortSignal): Promise<
 }
 
 export interface VoiceConfirmation {
+  confirmationRef: string;
+  followUpTaskId?: string;
+  doneTaskId?: string;
+  expiresAt: number;
   skillName?: string;
   id: string;
   title: string;
@@ -358,8 +362,14 @@ export interface VoiceActionResult {
   url?: string;
 }
 
-function voiceActionRequest(path: string, body: unknown) {
+// Cleanup may run during pagehide. Unreachable servers also expire unused IDs.
+export function discardVoiceAction(pendingId: string) {
+  void voiceActionRequest("prepare", { action: "cancel_pending", pendingId }, true).catch(() => {});
+}
+
+function voiceActionRequest(path: string, body: unknown, keepalive = false) {
   return voiceRequest(`actions/${path}`, {
+    keepalive,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

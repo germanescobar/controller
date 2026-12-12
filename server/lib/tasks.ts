@@ -199,8 +199,14 @@ export async function updateTaskFields(taskId: string, patch: TaskPatch): Promis
 }
 
 /** Move a task to Done. Done also marks it seen (design §3). */
-export async function markTaskDone(taskId: string, now = new Date().toISOString()): Promise<Task> {
+export async function markTaskDone(taskId: string, now = new Date().toISOString(), expected?: Task): Promise<Task> {
   return mutateTask(taskId, (task) => {
+    // Check the preview under the write lock, including a Done → reopen cycle.
+    if (expected && (task.doneAt || task.title !== expected.title || task.projectId !== expected.projectId ||
+        task.createdAt !== expected.createdAt || task.worktreeId !== expected.worktreeId ||
+        taskStatusTransitions(task).length !== taskStatusTransitions(expected).length)) {
+      throw new Error("This task changed. Ask Voice to prepare it again.");
+    }
     task.doneAt ??= now;
     task.lastSeenAt = now;
   });

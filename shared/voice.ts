@@ -1,11 +1,11 @@
 export const VOICE_LOOKUP_TOOL = {
   type: "function",
   name: "lookup_controller",
-  description: "Read Controller records. Session lists and briefs return up to three items and the exact remainingCount in scope; zero means there is no next page. Use brief for a prioritized page of Needs attention and In Review tasks, at most three at a time. Only pass nextCursor as cursor when the user asks to hear more. Keep the same project, query, status, and worktree. Use transcript for the messages of one specific session explicitly requested by the user. Use closures for a closure check. Use skills for the Controller skill catalog and schedules for scheduled work. Both are read-only. Omit project to cover all Controller projects.",
+  description: "Read Controller records. Use confirmations for the live call panel and its exact pending count. Session lists and briefs return up to three items and the exact remainingCount in scope; zero means there is no next page. Use brief for a prioritized page of Needs attention and In Review tasks, at most three at a time. Only pass nextCursor as cursor when the user asks to hear more. Keep the same project, query, status, and worktree. Use transcript for the messages of one specific session explicitly requested by the user. Use closures for a closure check. Use skills for the Controller skill catalog and schedules for scheduled work. Both are read-only. Omit project to cover all Controller projects.",
   parameters: {
     type: "object",
     properties: {
-      kind: { type: "string", enum: ["brief", "closures", "projects", "tasks", "sessions", "transcript", "skills", "schedules"] },
+      kind: { type: "string", enum: ["confirmations", "brief", "closures", "projects", "tasks", "sessions", "transcript", "skills", "schedules"] },
       project: { type: "string", description: "Optional project name or project ID" },
       query: { type: "string", description: "Optional title fragment or record ID. For skills, match a name or description. For schedules, match a prompt or ID." },
       worktreeId: { type: "string", description: "For sessions or transcript, disambiguate worktree copies using a worktree ID from a lookup result." },
@@ -37,9 +37,10 @@ export const VOICE_ACTION_TOOL = {
     type: "object",
     properties: {
       action: { type: "string", enum: ["done", "follow_up", "message_coordinator", "remember", "correct", "forget", "recall", "cancel_pending"] },
+      confirmationRef: { type: "string", description: "Required for cancel_pending or replacePending. Copy the original card reference from a fresh confirmations lookup, even for a single card." },
       replacePending: { type: "boolean", description: "True only when the user asks to revise the open confirmation. Supply the full revised action and retain unchanged details." },
       project: { type: "string", description: "Project name or ID. Required for coordinator messages and project preferences." },
-      task: { type: "string", description: "Task title or ID for done or follow_up" },
+      task: { type: "string", description: "Task title or ID for done or follow_up. For cancel_pending targeting a named task, include its exact task ID." },
       message: { type: "string", description: "Exact message to send to the task’s primary agent or project coordinator" },
       skill: { type: "string", description: "For follow_up only, the skill name as spoken by the user when they explicitly ask to include it. Controller resolves the closest catalog match." },
       scope: { type: "string", enum: ["global", "project"] },
