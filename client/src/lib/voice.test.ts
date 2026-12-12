@@ -52,6 +52,8 @@ test("voice reads both projects, yields to speech, announces each status once an
   let previewSkill: string | undefined;
   const confirmations: unknown[] = [];
   const coordinatorPrepares: string[] = [];
+  const replies = new Map<string, object>();
+  const stoppedReplies: string[] = [];
   const discarded: string[] = [];
   const previews: string[] = [];
   t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
@@ -59,16 +61,22 @@ test("voice reads both projects, yields to speech, announces each status once an
       case "/api/voice/key": return Response.json({ configured: true });
       case "/api/voice/updates": return Response.json(tasks);
       case "/api/voice/call": return new Response("v=0 mock answer");
+      case "/api/voice/reply": {
+        const { token, stop } = JSON.parse(String(init?.body));
+        if (stop) stoppedReplies.push(token);
+        return Response.json(replies.get(token) ?? { status: "pending" });
+      }
       case "/api/voice/actions/confirm":
         confirmations.push(JSON.parse(String(init?.body)));
-        return Response.json({ message: "Queued the message for the coordinator of Alfa." });
+        return Response.json({ message: "Queued the message for the coordinator of Alfa.",
+          coordinator: { project: "Alfa", token: JSON.parse(String(init?.body)).id } });
       case "/api/voice/actions/prepare": {
         const action = JSON.parse(String(init?.body));
         if (action.action === "cancel_pending") {
           discarded.push(action.pendingId);
           return Response.json({ message: "Canceled" });
         }
-        if (action.action === "message_coordinator") {
+        if (action.action === "message_coordinator" || action.action === "consult_coordinator") {
           coordinatorPrepares.push(action.project);
           if (action.project === "Bravo") return Response.json({ error: "Bravo has no available coordinator." });
           return Response.json({ coordinatorProjectId: "a", confirmation: {
@@ -204,7 +212,10 @@ test("voice reads both projects, yields to speech, announces each status once an
     // A fresh utterance may repeat the same work or ask for different work in the same project.
     receive({ type: "input_audio_buffer.committed" });
     created("more");
-    done("more", [handoff("Alfa", "repeat"), handoff("Alfa", "distinct", "Check checkout")]);
+    done("more", [handoff("Alfa", "repeat"), handoff("Alfa", "distinct", "Check checkout"), {
+      ...handoff("Alfa", "advice"),
+      arguments: JSON.stringify({ action: "consult_coordinator", project: "Alfa", message: "Could we store drafts offline?" }),
+    }]);
     await flush();
     created("more-ack");
     buffer("started", "more-ack");
@@ -249,14 +260,63 @@ test("voice reads both projects, yields to speech, announces each status once an
       buffer("stopped", "result");
     }
     assert.deepEqual(previews, ["approval", "approval"]);
-    assert.deepEqual(confirmations, [{ id: "fresh-1" }, { id: "fresh-4" }, { id: "fresh-5" }]);
+    assert.deepEqual(confirmations, [{ id: "fresh-1" }, { id: "fresh-4" }, { id: "fresh-5" }, { id: "fresh-6" }]);
+    replies.set("fresh-6", { status: "answered", text: "Use SQLite for drafts", clipped: false });
+    replies.set("fresh-1", { status: "answered", text: "Login uses OAuth", clipped: false });
+    replies.set("fresh-5", { status: "error", error: "Turn failed" });
+    receive({ type: "input_audio_buffer.speech_started" });
+    const beforeReplies = sent.length;
     t.mock.timers.tick(3100);
     await flush();
     t.mock.timers.tick(1200);
     assert.equal(sent.filter((event) => event.response?.conversation === "none").length, 1);
+    assert.equal(sent.length, beforeReplies);
+    receive({ type: "input_audio_buffer.committed" });
+    created("unrelated");
+    buffer("started", "unrelated");
+    done("unrelated");
+    t.mock.timers.tick(1300);
+    assert.equal(sent.length, beforeReplies + 1);
+    buffer("stopped", "unrelated");
+    t.mock.timers.tick(1150);
+    const interrupted = sent.at(-1)?.response.instructions;
+    created("interrupted");
+    buffer("started", "interrupted");
+    receive({ type: "input_audio_buffer.speech_started" });
+    assert.equal(sent.at(-1)?.type, "output_audio_buffer.clear");
+    buffer("cleared", "interrupted");
+    receive({ type: "response.done", response: { id: "interrupted", status: "cancelled" } });
+    receive({ type: "input_audio_buffer.committed" });
+    created("follow-up");
+    buffer("started", "follow-up");
+    done("follow-up");
+    buffer("stopped", "follow-up");
+    const relays: string[] = [];
+    for (const id of ["first", "second", "third"]) {
+      t.mock.timers.tick(1150);
+      const response = sent.at(-1)?.response;
+      assert.deepEqual(response.tools, []);
+      relays.push(response.instructions);
+      created(id);
+      buffer("started", id);
+      done(id);
+      buffer("stopped", id);
+    }
+    assert.equal(relays[0], interrupted);
+    assert.ok(relays.some(text => /Investigate login.*Login uses OAuth/.test(text)));
+    assert.ok(relays.some(text => /Check checkout.*Turn failed/.test(text)));
+    assert.ok(relays.some(text => /drafts offline.*"consultation":true.*Use SQLite/.test(text)));
+    assert.deepEqual(stoppedReplies.sort(), ["fresh-1", "fresh-5", "fresh-6"]);
   } finally {
     reconnect.stop();
   }
+  const afterHangup = sent.length;
+  replies.set("fresh-4", { status: "answered", text: "Late reply", clipped: false });
+  await flush();
+  t.mock.timers.tick(6000);
+  await flush();
+  assert.ok(stoppedReplies.includes("fresh-4"));
+  assert.equal(sent.length, afterHangup);
   assert.equal(stopped, 2);
 });
 

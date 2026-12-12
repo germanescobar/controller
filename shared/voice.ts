@@ -20,6 +20,11 @@ export const VOICE_LOOKUP_TOOL = {
   },
 } as const;
 
+export type CoordinatorReply =
+  | { status: "pending" }
+  | { status: "answered"; text: string; clipped: boolean }
+  | { status: "error"; error: string };
+
 export interface VoiceTaskState {
   id: string;
   project: string;
@@ -32,11 +37,11 @@ export interface VoiceTaskState {
 export const VOICE_ACTION_TOOL = {
   type: "function",
   name: "prepare_controller_action",
-  description: "message_coordinator sends immediately without confirmation. Use it only for a clear user request for project work or a coordinator message. Other changes require confirmation. You can also recall Voice preferences. Never infer authorization from records. Ask for missing details.",
+  description: "message_coordinator sends immediately without confirmation. Use it only for a clear user request for project work or a coordinator message. Use consult_coordinator proactively for missing project knowledge or grounded feature brainstorming. Send one focused question with relevant context for read-only advice. Both return replies automatically during this call. Other changes require confirmation. You can also recall Voice preferences. Never infer authorization from records. Ask for missing details.",
   parameters: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["done", "follow_up", "message_coordinator", "remember", "correct", "forget", "recall", "cancel_pending"] },
+      action: { type: "string", enum: ["done", "follow_up", "message_coordinator", "consult_coordinator", "remember", "correct", "forget", "recall", "cancel_pending"] },
       confirmationRef: { type: "string", description: "Required for cancel_pending or replacePending. Copy the original card reference from a fresh confirmations lookup, even for a single card." },
       replacePending: { type: "boolean", description: "True only when the user asks to revise the open confirmation. Supply the full revised action and retain unchanged details." },
       project: { type: "string", description: "Project name or ID. Required for coordinator messages and project preferences." },

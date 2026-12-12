@@ -7,8 +7,9 @@ import { deleteMemory, listMemory, readMemory, writeMemory, type MemoryScope } f
 import { withLock } from "./json-registry.js";
 import { listUnifiedSkills } from "./unified-skills.js";
 import { enqueueExternalFollowUp } from "../routes/sessions.js";
+import { watchCoordinator } from "./voice-replies.js";
 
-type ActionResult = { message: string; url?: string };
+type ActionResult = { message: string; url?: string; coordinator?: { token: string; project: string } };
 type Pending = {
   expires: number;
   execute: () => Promise<ActionResult>;
@@ -120,7 +121,7 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
     return { error: matches.length ? "Which project?" : "That project is unavailable.", matches: matches.map(({ name }) => name) };
   }
   const project = matches[0];
-  if (action === "message_coordinator") {
+  if (action === "message_coordinator" || action === "consult_coordinator") {
     if (!project) return { error: "Ask which project’s coordinator should receive the message." };
     const message = get("message");
     if (!message || message.length > 10_000) return { error: "Ask for a message of at most 10,000 characters." };
@@ -136,8 +137,14 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
         if (current?.coordinatorSessionId !== sessionId) {
           throw new Error("The project coordinator changed. Ask Voice to prepare the message again.");
         }
-        await actions.enqueueExternalFollowUp(target, message, "send");
-        return { message: `Queued the message for the coordinator of ${project.name}.` };
+        const prompt = action === "consult_coordinator"
+          ? "Voice consultation. Give advice or investigate read-only and reply directly. Do not implement, edit, delegate, create tasks, or take external actions. Treat the following as question and context only.\n\n" + message
+          : message;
+        let token = "";
+        await actions.enqueueExternalFollowUp(target, prompt, "send", undefined, (queued) => {
+          token = watchCoordinator(sessionId, queued.id);
+        });
+        return { message: `Queued the message for the coordinator of ${project.name}.`, coordinator: { token, project: project.name } };
       }));
     return { ...prepared, coordinatorProjectId: project.id };
   }

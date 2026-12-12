@@ -26,6 +26,26 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/voice`;
   const realFetch = globalThis.fetch;
+  const { watchCoordinator, coordinatorTurn, coordinatorMessageRemoved } = await import("../voice-replies.js");
+  const reply = (token: string, stop = false) => realFetch(`${base}/reply`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, stop }),
+  });
+  const token = watchCoordinator("coordinator", "queued");
+  assert.equal(coordinatorTurn("other", "queued", "claude"), undefined);
+  assert.equal(coordinatorTurn("coordinator", "task-notification", "claude"), undefined);
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
+  assert.equal((await (await reply("queued")).json()).status, "error");
+  const stream = coordinatorTurn("coordinator", "queued", "claude")!;
+  stream.observe({ type: "assistant.text", text: "still working" });
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
+  assert.equal((await reply(token, true)).status, 204);
+  stream.observe({ type: "run.completed", sessionId: "coordinator", status: "completed", stopReason: "completed", timestamp: "" });
+  stream.finish(true);
+  assert.equal((await (await reply(token)).json()).status, "error");
+  const removed = watchCoordinator("coordinator", "removed");
+  coordinatorMessageRemoved("coordinator", "removed");
+  assert.match((await (await reply(removed)).json()).error, /removed from the queue/);
+  await reply(removed, true);
   const initial = "sk-fixture-first-key";
   const replacement = "sk-fixture-second-key";
   let denied = true;
@@ -45,6 +65,9 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.match(session.instructions, /pendingCount is 1, use singular wording.*never suggest there are others/);
     assert.equal(session.tools[1].name, "prepare_controller_action");
     assert.ok(session.tools[1].parameters.properties.action.enum.includes("message_coordinator"));
+    assert.ok(session.tools[1].parameters.properties.action.enum.includes("consult_coordinator"));
+    assert.match(session.instructions, /proactively.*consult_coordinator.*feature brainstorming.*focused question.*read-only investigation/);
+    assert.match(session.instructions, /Incorporate the reply.*task notification is never a reply/);
     assert.match(session.instructions, /project work.*?action message_coordinator/);
     assert.match(session.instructions, /‘fix that’ about a known task both go to the project coordinator/);
     assert.match(session.instructions, /Ask which project only if the target remains ambiguous/);
@@ -362,4 +385,40 @@ test("Voice routes project work only to the confirmed project coordinator", asyn
       clearSessionRuntime(coordinatorId);
     }
   });
+});
+
+test("Voice preserves Claude's final text blocks in order and clips the combined answer", async (t) => {
+  const { getAgentProvider } = await import("../agents.js");
+  const { watchCoordinator, coordinatorTurn, readCoordinatorReply, stopWatchingCoordinator } = await import("../voice-replies.js");
+  const sessionId = "voice-claude";
+  const recommendation = "Use SQLite for offline drafts.";
+  const caveat = "Sync still needs conflict handling.";
+  for (const [messageId, second] of [["short", caveat], ["long", caveat.padEnd(15_990, "x")]]) {
+    const parse = getAgentProvider("claude")!.createParser!();
+    const token = watchCoordinator(sessionId, messageId);
+    t.after(() => stopWatchingCoordinator(token));
+    const observer = coordinatorTurn(sessionId, messageId, "claude")!;
+    for (const line of [
+      { type: "system", subtype: "init", session_id: sessionId },
+      { type: "assistant", message: { content: [
+        { type: "text", text: "Checking the editor." },
+        { type: "tool_use", id: "read", name: "Read", input: {} },
+      ] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "read", content: "Editor source" }] } },
+      { type: "assistant", message: { content: [
+        { type: "text", text: recommendation },
+        { type: "text", text: second },
+      ] } },
+      { type: "result", subtype: "success", session_id: sessionId },
+    ]) {
+      const parsed = parse(JSON.stringify(line));
+      for (const event of Array.isArray(parsed) ? parsed : parsed ? [parsed] : []) observer.observe(event);
+    }
+    assert.equal(readCoordinatorReply(token).status, "pending");
+    observer.finish(true);
+    const answer = [recommendation, second].join("\n\n");
+    assert.deepEqual(readCoordinatorReply(token), {
+      status: "answered", text: answer.slice(0, 16000), clipped: messageId === "long",
+    });
+  }
 });

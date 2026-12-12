@@ -5,7 +5,7 @@ import {
 import { TAIL_DEDUPE_OVERLAP } from "../../../shared/events-pagination";
 import { sharedDedupeUserMessageEvents } from "../../../shared/events-dedupe";
 import { buildTaskQueue, type TaskView } from "../../../shared/tasks";
-import { voicePr, type VoiceTaskState } from "../../../shared/voice";
+import { voicePr, type CoordinatorReply, type VoiceTaskState } from "../../../shared/voice";
 
 interface LookupArgs {
   kind?: unknown;
@@ -357,7 +357,20 @@ export interface VoiceConfirmation {
   detail: string;
 }
 
+export async function getCoordinatorReply(token: string, signal: AbortSignal): Promise<CoordinatorReply> {
+  return (await voiceRequest("reply", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }), signal,
+  })).json();
+}
+
+export function stopCoordinatorReply(token: string) {
+  void voiceRequest("reply", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, stop: true }), keepalive: true,
+  }).catch(() => {}); // Server expires abandoned subscriptions.
+}
+
 export interface VoiceActionResult {
+  coordinator?: { token: string; project: string };
   message: string;
   url?: string;
 }
