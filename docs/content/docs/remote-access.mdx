@@ -45,6 +45,20 @@ Anyone your Tailscale policy permits to reach Controller can use its privileged
 API. Restrict access to devices you trust; Controller does not add a separate
 login for remote access.
 
+## Private HTTPS
+
+For browser microphone access on your phone, use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve).
+On the computer running Controller, run the command below with the port shown in Controller's footer.
+Tailscale will prompt you to enable HTTPS certificates if needed.
+
+```sh
+tailscale serve --bg 4500
+```
+
+Open the HTTPS URL printed by Serve while your phone is connected to Tailscale.
+Controller requires the user identity supplied by Serve. Connect from a device signed in to a Tailscale user account.
+Keep the endpoint private with Serve. Funnel publishes the endpoint to the internet.
+
 ## LAN fallback
 
 Direct LAN requests to Controller's API and WebSocket endpoints are blocked.

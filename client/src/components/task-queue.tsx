@@ -1,5 +1,5 @@
 import { ServerIndicator } from "./server-indicator";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, LayoutGrid, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PullRequestBadge } from "@/components/PullRequestBadge";
@@ -15,6 +15,7 @@ import { buildTaskQueue, type TaskView } from "../../../shared/tasks.ts";
 
 interface TaskQueueProps {
   tasks: TaskView[];
+  callAction?: ReactNode;
   projectId?: string;
   compact?: boolean;
   showBoard?: boolean;
@@ -26,8 +27,11 @@ interface TaskQueueProps {
   onOpenPullRequest: (task: TaskView) => void;
 }
 
+export const sidebarActionClass = "flex min-h-10 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors";
+
 export function TaskQueue({
   tasks,
+  callAction,
   projectId,
   compact = false,
   showBoard = true,
@@ -43,11 +47,12 @@ export function TaskQueue({
     sections.needsAttention.length + sections.inReview.length + sections.running.length === 0;
   return (
     <div className={cn("flex flex-col pb-3", compact && "pb-0")} data-testid="task-queue">
+      {callAction}
       {showBoard && <button
         type="button"
         onClick={onOpenBoard}
         className={cn(
-          "mt-3 flex items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors",
+          sidebarActionClass, !callAction && "mt-3",
           boardOpen
             ? "bg-sidebar-accent text-sidebar-foreground"
             : "text-sidebar-foreground/80 hover:bg-sidebar-accent",

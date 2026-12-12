@@ -3989,7 +3989,7 @@ type FollowUpTarget = {
  * serialized queue-advance path immediately; an active target will drain
  * the message from its normal run-finalization handler.
  */
-async function enqueueExternalFollowUp(
+export async function enqueueExternalFollowUp(
   target: FollowUpTarget,
   text: string,
   origin: "send" | "monitor"
@@ -4854,8 +4854,9 @@ sessionsRouter.get("/:projectId/sidebar-sessions", async (req, res) => {
     return;
   }
   res.set("Cache-Control", "no-store");
-  const worktrees = await getProjectWorktrees(project.id);
-  res.json(await getProjectSessionSummaries(project.id, worktrees));
+  const includeRemoved = req.query.includeRemoved === "true";
+  const worktrees = await getProjectWorktrees(project.id, { includeRemoved });
+  res.json(await getProjectSessionSummaries(project.id, worktrees, includeRemoved));
 });
 
 // List sessions for a project
@@ -5077,7 +5078,8 @@ sessionsRouter.get(
     }
     const worktree = await resolveWorktree(
       req.params.projectId,
-      req.query.worktreeId as string | undefined
+      req.query.worktreeId as string | undefined,
+      { includeRemoved: req.query.includeRemoved === "true" },
     );
     if (!worktree) {
       res.status(404).json(

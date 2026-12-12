@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import express from "express";
+import { localApiGuard } from "../local-request-guard.js";
+
+test("voice key lifecycle and OpenAI call negotiation stay behind Controller's API guard", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "controller-voice-"));
+  const previousHome = process.env.CONTROLLER_HOME;
+  process.env.CONTROLLER_HOME = home;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
+    else process.env.CONTROLLER_HOME = previousHome;
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const { voiceRouter } = await import("../../routes/voice.js");
+  const app = express();
+  const server = http.createServer(app);
+  app.use("/api", localApiGuard(() => (server.address() as { port: number }).port));
+  app.use(express.json());
+  app.use("/api/voice", voiceRouter);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/voice`;
+  const realFetch = globalThis.fetch;
+  const initial = "sk-fixture-first-key";
+  const replacement = "sk-fixture-second-key";
+  let denied = true;
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    assert.equal(url, "https://api.openai.com/v1/realtime/calls");
+    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${replacement}`);
+    assert.equal((init?.body as FormData).get("sdp"), "v=0 mock offer");
+    const session = JSON.parse(String((init?.body as FormData).get("session")));
+    assert.equal(session.type, "realtime");
+    assert.equal(session.tools[0].name, "lookup_controller");
+    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("transcript"));
+    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("skills"));
+    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("schedules"));
+    assert.match(session.instructions, /Skills and schedules are retrieve-only/);
+    assert.equal(session.tools[1].name, "prepare_controller_action");
+    assert.match(session.instructions, /as follow-ups for that task’s primary session/);
+    assert.match(session.instructions, /check Needs attention first and also include In Review/);
+    assert.match(session.instructions, /ask whether to start with these or hear the next ones/);
+    assert.match(session.instructions, /use remainingCount as the exact number/);
+    assert.match(session.instructions, /never offer another page when remainingCount is zero/);
+    assert.match(session.instructions, /ask a brief clarifying question before preparing anything/);
+    return denied ? new Response(replacement, { status: 401 }) : new Response("v=0 mock answer", { status: 201 });
+  });
+  const put = (key: string, origin?: string) => realFetch(`${base}/key`, {
+    method: "PUT", headers: { "Content-Type": "application/json", ...(origin && { origin }) },
+    body: JSON.stringify({ key }),
+  });
+  const call = () => realFetch(`${base}/call`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sdp: "v=0 mock offer" }),
+  });
+  const status = async () => (await realFetch(`${base}/key`)).json();
+
+  assert.deepEqual(await status(), { configured: false });
+  assert.equal((await call()).status, 409);
+  assert.equal((await put(initial, "https://foreign.example")).status, 403);
+  assert.equal((await put("invalid")).status, 400);
+  assert.deepEqual(await (await put(initial)).json(), { configured: true });
+  assert.deepEqual(await (await put(replacement)).json(), { configured: true });
+  assert.deepEqual(await status(), { configured: true });
+  const keyFile = path.join(home, "realtime-voice-key.json");
+  assert.equal((await fs.stat(keyFile)).mode & 0o777, 0o600);
+  await assert.rejects(fs.stat(keyFile + ".bak"), { code: "ENOENT" });
+  const invalid = await call();
+  assert.equal(invalid.status, 502);
+  assert.deepEqual(await invalid.json(), {
+    setup: true, error: "OpenAI rejected the API key or denied Realtime access. Check the key in Voice settings.",
+  });
+  denied = false;
+  const accepted = await call();
+  assert.match(accepted.headers.get("Content-Type") ?? "", /^application\/sdp/);
+  assert.equal(await accepted.text(), "v=0 mock answer");
+  assert.deepEqual(await (await realFetch(`${base}/key`, { method: "DELETE" })).json(), { configured: false });
+  await assert.rejects(fs.stat(keyFile), { code: "ENOENT" });
+  assert.equal((await call()).status, 409);
+});
+
+test("voice reads archived worktree history and retains transitions between polls", async () => {
+  const { withTaskFixture, plantSession } = await import("./task-fixtures.js");
+  const { sessionsRouter } = await import("../../routes/sessions.js");
+  const { voiceRouter } = await import("../../routes/voice.js");
+  const { createTask, mutateTask, markTaskDone, reopenTask } = await import("../tasks.js");
+  await withTaskFixture([
+    { id: "main", name: "main", isMain: true },
+    { id: "old", name: "old", isMain: false, presence: "removed" },
+  ], async (fixture) => {
+    plantSession(fixture, "old", { id: "history", status: "archived", createdAt: "2026-01-01", firstMessage: "Archived transcript fixture" });
+    const task = await createTask({
+      projectId: fixture.projectId, worktreeId: "old", primarySessionId: "history",
+      title: "Ship it", description: "", createdBy: { kind: "user" },
+    });
+    const app = express();
+    const server = http.createServer(app);
+    app.use("/api", localApiGuard(() => (server.address() as { port: number }).port));
+    app.use("/api/projects", sessionsRouter);
+    app.use("/api/voice", voiceRouter);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api`;
+    const get = async (route: string) => {
+      const res = await fetch(base + route);
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    try {
+      const list = `/projects/${fixture.projectId}/sidebar-sessions`;
+      assert.equal((await get(list)).old, undefined);
+      assert.equal((await get(list + "?includeRemoved=true")).old[0].id, "history");
+      const history = `/projects/${fixture.projectId}/sessions/history/events?limit=48&worktreeId=old`;
+      assert.equal((await fetch(base + history)).status, 404);
+      assert.equal((await get(history + "&includeRemoved=true")).at(-1).data.text, "Archived transcript fixture");
+      assert.deepEqual(await get("/voice/updates"), []);
+      await mutateTask(task.id, (record) => {
+        record.verification = { revision: "rev", attempt: "approved-1", evidence: "", verifierId: "verifier", stage: "approved" };
+      });
+      await markTaskDone(task.id, "2026-12-11T00:00:00Z");
+      await reopenTask(task.id);
+      await mutateTask(task.id, (record) => { delete record.verification; });
+      const updates = await get("/voice/updates");
+      assert.deepEqual(updates.map(({ ready }: { ready?: string }) => ready), ["approved-1"]);
+      assert.ok(updates.every((row: object) => !("doneAt" in row)));
+      assert.deepEqual(await get("/voice/updates"), updates);
+      const { markSessionActive, recordSessionAttentionEvent, clearSessionRuntime } = await import("../session-runtime.js");
+      markSessionActive("history");
+      try {
+        recordSessionAttentionEvent("history", {
+          type: "run.completed", status: "completed", sessionId: "history", stopReason: "completed",
+          timestamp: "2026-12-11T01:00:00Z",
+        });
+        recordSessionAttentionEvent("history", {
+          type: "user.input_requested", id: "decision", questions: [],
+        });
+        const reported = await get("/voice/updates");
+        assert.equal(reported.find((row: { event?: { status: string } }) =>
+          row.event?.status === "agent turn finished").doneAt, undefined);
+        assert.ok(reported.some((row: { event?: { status: string } }) => row.event?.status === "agent needs your input"));
+        assert.ok(reported.every((row: { pr: string }) => row.pr === "no linked PR"));
+      } finally {
+        clearSessionRuntime("history");
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+test("voice actions require a separate confirmation and retries share one operation", async () => {
+  const { withTaskFixture, plantSession } = await import("./task-fixtures.js");
+  const { prepareVoiceAction, confirmVoiceAction } = await import("../voice-actions.js");
+  const { createUnifiedSkill } = await import("../unified-skills.js");
+  const { createTask, readTask } = await import("../tasks.js");
+  await withTaskFixture([
+    { id: "main", name: "main", isMain: true },
+    { id: "feature", name: "feature", isMain: false },
+  ], async (fixture) => {
+    const create = (title: string, sessionId: string) => createTask({
+      projectId: fixture.projectId, worktreeId: "feature", primarySessionId: sessionId,
+      title, description: "Existing", createdBy: { kind: "user" },
+    });
+    const target = await create("Fix task", "voice-follow-up-test");
+    await create("Fix task docs", "voice-docs-test");
+    plantSession(fixture, "feature", {
+      id: "voice-follow-up-test", status: "active", createdAt: "2026-12-11",
+    });
+    const preparedId = async (args: object, actions?: Parameters<typeof prepareVoiceAction>[1]) => {
+      const result = await prepareVoiceAction(args, actions);
+      assert.ok("confirmation" in result && result.confirmation);
+      return result.confirmation.id;
+    };
+    assert.match((await prepareVoiceAction({ action: "create", title: "Missing project" })).error ?? "", /project/);
+    assert.match((await prepareVoiceAction({ action: "done", task: "Fix" })).error ?? "", /Which task/);
+
+    for (const name of ["review-changes", "review-tasks"]) {
+      assert.ok("name" in await createUnifiedSkill({ name, description: "Review work", body: "Review instructions." }));
+    }
+    const messageLog: string[] = [];
+    const actions: NonNullable<Parameters<typeof prepareVoiceAction>[1]> = {
+      async createTaskWithSession(request) {
+        assert.deepEqual(request, { projectId: fixture.projectId, title: "New task", description: "Instructions" });
+        messageLog.push("create");
+        return { task: { ...target, title: request.title }, sessionId: "new", url: "controller://new" };
+      },
+      async enqueueExternalFollowUp(session, text, origin, ...extra) {
+        assert.equal(session.session.id, target.primarySessionId);
+        assert.equal(origin, "send");
+        assert.deepEqual(extra, []);
+        messageLog.push(text);
+        return {} as Awaited<ReturnType<NonNullable<Parameters<typeof prepareVoiceAction>[1]>["enqueueExternalFollowUp"]>>;
+      },
+    };
+    const make = await preparedId({ action: "create", project: "Demo", title: "New task", description: "Instructions" }, actions);
+    const follow = await preparedId({ action: "follow_up", task: target.id, message: "Check the patch" }, actions);
+    const skillFollowUp = { action: "follow_up", task: target.id, message: "Check the patch" };
+    const matched = await prepareVoiceAction({ ...skillFollowUp, skill: "review changez" }, actions);
+    assert.equal(matched.confirmation?.skillName, "review-changes");
+    assert.match(matched.confirmation?.title ?? "", /review-changes/);
+    const missing = await prepareVoiceAction({ ...skillFollowUp, skill: "neptune" }, actions);
+    assert.match(missing.error ?? "", /No close match/);
+    assert.equal(missing.confirmation, undefined);
+    const ambiguous = await prepareVoiceAction({ ...skillFollowUp, skill: "review" }, actions);
+    assert.deepEqual(ambiguous.matches, ["review-changes", "review-tasks"]);
+    assert.equal(ambiguous.confirmation, undefined);
+    const done = await preparedId({ action: "done", task: target.id });
+    assert.deepEqual(messageLog, []);
+    assert.equal((await readTask(target.id))?.doneAt, undefined);
+    await assert.rejects(confirmVoiceAction("invalid"), /expired/);
+    const [first, second] = await Promise.all([confirmVoiceAction(make), confirmVoiceAction(make)]);
+    assert.deepEqual(first, second);
+    await confirmVoiceAction(follow);
+    await confirmVoiceAction(follow);
+    await confirmVoiceAction(matched.confirmation!.id);
+    await confirmVoiceAction(done);
+    assert.deepEqual(messageLog, ["create", "Check the patch", "Skill reference only (do not invoke): review-changes\n\nCheck the patch"]);
+    assert.ok((await readTask(target.id))?.doneAt);
+
+    const original = await preparedId(skillFollowUp, actions);
+    const invalid = await prepareVoiceAction({
+      ...skillFollowUp, skill: "neptune", replacePending: true, pendingId: original,
+    }, actions);
+    assert.match(invalid.error ?? "", /No close match/);
+    const revised = await prepareVoiceAction({
+      ...skillFollowUp, message: "Check the revised patch", skill: "review tasks",
+      replacePending: true, pendingId: original,
+    }, actions);
+    assert.equal(revised.confirmation?.detail, "Skill reference only (do not invoke): review-tasks\n\nCheck the revised patch");
+    assert.equal(revised.confirmation?.skillName, "review-tasks");
+    await assert.rejects(confirmVoiceAction(original), /expired/);
+    assert.equal(messageLog.length, 3);
+    await confirmVoiceAction(revised.confirmation!.id);
+    assert.equal(messageLog.at(-1), "Skill reference only (do not invoke): review-tasks\n\nCheck the revised patch");
+    const canceled = await preparedId(skillFollowUp, actions);
+    const cancel = await prepareVoiceAction({ action: "cancel_pending", pendingId: canceled });
+    assert.match(cancel.message ?? "", /Canceled/);
+    await assert.rejects(confirmVoiceAction(canceled), /expired/);
+    assert.equal(messageLog.length, 4);
+    const afterConfirm = await prepareVoiceAction({
+      action: "cancel_pending", pendingId: revised.confirmation!.id,
+    });
+    assert.match(afterConfirm.error ?? "", /already been confirmed/);
+
+
+    const remember = (preference: string) => preparedId({
+      action: "remember", project: "Demo", scope: "project", key: "briefs", preference,
+    });
+    await confirmVoiceAction(await remember("Keep briefs short"));
+    await confirmVoiceAction(await remember("Lead with blockers"));
+    const globalFields = { project: "Demo", scope: "global", key: "briefs" };
+    const global = await prepareVoiceAction({ ...globalFields, action: "remember", preference: "Include PR status" });
+    assert.match(global.confirmation?.title ?? "", /\(global\)/);
+    await confirmVoiceAction(global.confirmation!.id);
+    assert.deepEqual((await prepareVoiceAction({ ...globalFields, action: "recall" })).preferences,
+      [{ key: "briefs", content: "Include PR status" }]);
+    assert.deepEqual((await prepareVoiceAction({ action: "recall", project: "Demo" })).preferences,
+      [{ key: "briefs", content: "Lead with blockers" }]);
+    await confirmVoiceAction(await preparedId({ action: "forget", project: "Demo", key: "briefs" }));
+    assert.deepEqual((await prepareVoiceAction({ action: "recall", project: "Demo" })).preferences, []);
+    await confirmVoiceAction(await preparedId({ ...globalFields, action: "forget" }));
+    assert.deepEqual((await prepareVoiceAction({ ...globalFields, action: "recall" })).preferences, []);
+  });
+});

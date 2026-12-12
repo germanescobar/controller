@@ -31,6 +31,7 @@ export interface TaskVerification {
 
 /** The persisted task record (`<controllerHome>/tasks/<taskId>.json`). */
 export interface Task {
+  statusTransitions?: Array<{ kind: "ready" | "done"; id: string }>;
   id: string;
   projectId: string;
   worktreeId: string;

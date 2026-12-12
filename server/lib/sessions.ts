@@ -200,7 +200,7 @@ export async function getAttachments(
   return attachments.filter((item): item is AttachmentMetadata => Boolean(item));
 }
 
-export async function getSessions(projectPath: string): Promise<SessionState[]> {
+export async function getSessions(projectPath: string, includeArchived = false): Promise<SessionState[]> {
   const dir = storagePaths(projectPath).sessions;
   let files: string[];
   try {
@@ -227,7 +227,7 @@ export async function getSessions(projectPath: string): Promise<SessionState[]> 
     (a, b) =>
       new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime()
   );
-  return sessions.filter((s) => s.status !== "archived");
+  return includeArchived ? sessions : sessions.filter((s) => s.status !== "archived");
 }
 
 /**
@@ -253,9 +253,10 @@ export async function getSessionSummaries(
   projectId?: string,
   context?: {
     collisions: Map<string, CollisionCandidate[]>;
+    includeArchived?: boolean;
   }
 ): Promise<SessionSummary[]> {
-  const sessions = await getSessions(projectPath);
+  const sessions = await getSessions(projectPath, context?.includeArchived);
   const collisions = context?.collisions ?? (projectId
     ? await findSessionCollisionsInProject(projectId)
     : new Map<string, CollisionCandidate[]>());
@@ -294,7 +295,8 @@ export async function getSessionSummaries(
 /** One fresh collision snapshot for the sidebar's project-wide read. */
 export async function getProjectSessionSummaries(
   projectId: string,
-  worktrees: Worktree[]
+  worktrees: Worktree[],
+  includeArchived = false,
 ): Promise<Record<string, SessionSummary[]>> {
   const collisions = await findSessionCollisionsInProject(projectId);
   const result: Record<string, SessionSummary[]> = {};
@@ -302,7 +304,7 @@ export async function getProjectSessionSummaries(
   for (let index = 0; index < worktrees.length; index += 16) {
     const batch = await Promise.all(worktrees.slice(index, index + 16).map(async (worktree) => ({
       id: worktree.id,
-      summaries: await getSessionSummaries(worktree.path, projectId, { collisions }),
+      summaries: await getSessionSummaries(worktree.path, projectId, { collisions, includeArchived }),
     })));
     for (const { id, summaries } of batch) result[id] = summaries;
   }

@@ -1,0 +1,447 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { RealtimeVoice } from "./realtime-voice";
+import { lookupController } from "./voice-data";
+import { VoiceUpdates } from "./voice-updates";
+
+test("voice reads both projects, yields to speech, announces each status once and stops the mic", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const sent: Record<string, any>[] = [];
+  let channel!: MockChannel;
+  let track: { enabled: boolean; stop: () => void };
+  let stopped = 0;
+  const states: string[] = [];
+  const awaitingInput = { id: "waiting", project: "Coliseo", title: "Migration decision",
+    event: { id: "input-1", status: "agent needs your input", detail: "Choose a date", transient: true } };
+  const historical = { id: "historical", project: "Coliseo", title: "Old completion", doneAt: "2026-10-01" };
+  let tasks: unknown[] = [awaitingInput, historical];
+  const originalPeer = Object.getOwnPropertyDescriptor(globalThis, "RTCPeerConnection");
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  class MockChannel {
+    readyState = "open";
+    onmessage?: (message: { data: string }) => void;
+    onclose?: () => void;
+    send(message: string) { sent.push(JSON.parse(message)); }
+    close() { this.readyState = "closed"; }
+    receive(event: object) { this.onmessage?.({ data: JSON.stringify(event) }); }
+  }
+  class MockPeer {
+    addTrack() {}
+    createDataChannel() { return channel = new MockChannel(); }
+    async createOffer() { return { sdp: "v=0 mock offer" }; }
+    async setLocalDescription() {}
+    async setRemoteDescription() { channel.receive({ type: "session.created" }); }
+    close() {}
+  }
+  Object.defineProperty(globalThis, "RTCPeerConnection", { configurable: true, value: MockPeer });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { mediaDevices: { async getUserMedia() {
+      track = { enabled: true, stop: () => { stopped++; } };
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
+    } } },
+  });
+  t.after(() => {
+    if (originalPeer) Object.defineProperty(globalThis, "RTCPeerConnection", originalPeer);
+    else Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+  });
+  let previewSkill: string | undefined;
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    switch (path) {
+      case "/api/voice/key": return Response.json({ configured: true });
+      case "/api/voice/updates": return Response.json(tasks);
+      case "/api/voice/call": return new Response("v=0 mock answer");
+      case "/api/voice/actions/prepare": return Response.json({
+        confirmation: { id: "approval", title: "Follow up on Draft PR", detail: "", skillName: previewSkill },
+      });
+      case "/api/projects": return Response.json([{ id: "a", name: "Alfa" }, { id: "b", name: "Bravo" }]);
+      case "/api/runtimes": return Response.json({
+        sessions: [{ sessionId: "b2", projectId: "b", worktreeId: "b-main", active: true }],
+      });
+      case "/api/projects/a/sidebar-sessions?includeRemoved=true": return Response.json({
+        "a-archived": [{ id: "a0", title: "Archived agent", status: "archived", lastActiveAt: "2026-10-01" }],
+        "a-main": [{ id: "a1", title: "Alfa agent", status: "idle", lastActiveAt: "2026-11-01" }],
+      });
+      case "/api/projects/b/sidebar-sessions?includeRemoved=true": return Response.json({
+        "b-main": [{ id: "b2", title: "Bravo agent", status: "idle", lastActiveAt: "2026-11-02" }],
+      });
+      default: throw new Error(`Unexpected API request: ${path}`);
+    }
+  });
+
+  const updates = new VoiceUpdates();
+  const audio = { srcObject: null, muted: false } as HTMLAudioElement;
+  const connect = async () => {
+    const call = new RealtimeVoice(audio, updates, (state) => states.push(state), () => {}, () => true);
+    await call.start();
+    await flush();
+    return call;
+  };
+  const receive = (event: object) => channel.receive(event);
+  const done = (id: string, output: unknown[] = []) =>
+    receive({ type: "response.done", response: { id, status: "completed", output } });
+  const created = (id: string) => receive({ type: "response.created", response: { id } });
+  const buffer = (phase: string, id: string) =>
+    receive({ type: `output_audio_buffer.${phase}`, response_id: id });
+
+  const call = await connect();
+  t.after(() => call.stop());
+  assert.equal(states.at(-1), "listening");
+  call.setMuted(true);
+  assert.equal(track!.enabled, false);
+  call.setMuted(false);
+  assert.equal(track!.enabled, true);
+
+  receive({ type: "input_audio_buffer.speech_started" });
+  receive({ type: "input_audio_buffer.committed" });
+  created("question");
+  done("question", [{ type: "function_call", name: "lookup_controller", call_id: "tool", arguments: '{"kind":"sessions"}', status: "completed" }]);
+  await flush();
+  const output = sent.find((event) => event.type === "conversation.item.create")?.item;
+  const answer = JSON.parse(output.output);
+  assert.deepEqual(answer.records.map(({ project, status }: { project: string; status: string }) => [project, status]),
+    [["Bravo", "running"], ["Alfa", "idle"], ["Alfa", "archived"]]);
+  assert.equal(sent.at(-1)?.type, "response.create");
+
+  created("answer");
+  buffer("started", "answer");
+  assert.equal(states.at(-1), "speaking");
+  tasks = [awaitingInput, historical,
+    { id: "ready", project: "Coliseo", title: "Draft PR", ready: "verified-attempt" },
+  ];
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(sent.filter((event) => event.response?.conversation === "none").length, 0);
+
+  tasks = [awaitingInput, historical, { id: "ready", project: "Coliseo", title: "Draft PR", doneAt: "2026-12-11" }];
+  t.mock.timers.tick(3000);
+  await flush();
+
+  done("answer");
+  receive({ type: "input_audio_buffer.speech_started" });
+  buffer("stopped", "answer");
+  t.mock.timers.tick(1200);
+  assert.equal(sent.filter((event) => event.response?.conversation === "none").length, 0);
+  receive({ type: "input_audio_buffer.committed" });
+  created("second-answer");
+  buffer("started", "second-answer");
+  done("second-answer");
+  buffer("stopped", "second-answer");
+  t.mock.timers.tick(1200);
+  assert.match(sent.at(-1)?.response.instructions, /Migration decision.*agent needs your input.*Choose a date/);
+  assert.doesNotMatch(sent.at(-1)?.response.instructions, /Old completion/);
+  assert.match(sent.at(-1)?.response.instructions, /Draft PR.*verified ready for review/);
+  assert.doesNotMatch(sent.at(-1)?.response.instructions, /"status":"done"/);
+  created("notice");
+  buffer("started", "notice");
+  done("notice");
+  buffer("stopped", "notice");
+
+  channel.onclose?.();
+  assert.equal(states.at(-1), "disconnected");
+  assert.equal(stopped, 1);
+  assert.equal(channel.readyState, "closed");
+  const reconnect = await connect();
+  try {
+    const announcements = sent.filter((event) => event.response?.conversation === "none");
+    assert.equal(announcements.length, 1);
+    t.mock.timers.tick(1200);
+    assert.equal(sent.filter((event) => event.response?.conversation === "none").length, 1);
+
+    for (const early of [true, false]) {
+      previewSkill = early ? undefined : "review-changes";
+      receive({ type: "input_audio_buffer.committed" });
+      created("action");
+      done("action", [{ type: "function_call", name: "prepare_controller_action", call_id: "prepare", arguments: '{"action":"done"}', status: "completed" }]);
+      await flush();
+      assert.match(sent.at(-1)?.response.instructions, /Confirm in the call panel/);
+      if (!early) {
+        created("prompt");
+        assert.match(sent.at(-1)?.response.instructions, /Read back.*"review-changes"/);
+        buffer("started", "prompt");
+        receive({ type: "input_audio_buffer.speech_started" });
+        receive({ type: "input_audio_buffer.speech_stopped" });
+      } else {
+        reconnect.dismissActionPrompt("approval");
+      }
+      assert.equal(audio.muted, true);
+      if (early) {
+        created("prompt");
+        buffer("started", "prompt");
+      }
+      assert.deepEqual(sent.slice(-2), [
+        { type: "response.cancel", response_id: "prompt" },
+        { type: "output_audio_buffer.clear" },
+      ]);
+      reconnect.reportActionResult("Marked Draft PR Done.");
+      const before = sent.filter(({ type }) => type === "response.create").length;
+      receive({ type: "response.done", response: { id: "prompt", status: "cancelled" } });
+      assert.equal(sent.filter(({ type }) => type === "response.create").length, before);
+      buffer("cleared", "prompt");
+      assert.equal(audio.muted, false);
+      assert.equal(sent.filter(({ type }) => type === "response.create").length, before + 1);
+      created("result");
+      buffer("started", "result");
+      done("result");
+      buffer("stopped", "result");
+    }
+    t.mock.timers.tick(3100);
+    await flush();
+    t.mock.timers.tick(1200);
+    assert.equal(sent.filter((event) => event.response?.conversation === "none").length, 1);
+  } finally {
+    reconnect.stop();
+  }
+  assert.equal(stopped, 2);
+});
+
+
+test("a brief covers active tasks across projects and closure checks are separate", async (t) => {
+  const requests: string[] = [];
+  let inserted = false;
+  const continuations = new Map();
+  const task = (title: string, overrides: object = {}) => ({
+    title, id: title, projectId: "coliseo-id", latestActivityAt: "2026-12-11",
+    status: "in_review", ...overrides,
+  });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    if (url === "/api/projects") return Response.json([
+      { id: "landing", name: "Coliseo Landing" },
+      { id: "coliseo-id", name: "Coliseo" },
+    ]);
+    if (url === "/api/tasks?done=false") return Response.json([
+      ...(inserted ? [task("New blocker", { status: "needs_attention", latestActivityAt: "2026-11-01" })] : []),
+      task("Needs a decision", { status: "needs_attention", latestActivityAt: "2026-12-01", verification: { stage: "blocked", findings: "Choose a migration date" } }),
+      task("Awaiting approval", { status: "needs_attention", projectId: "landing", latestActivityAt: "2026-12-02" }),
+      task("Question to answer", { status: "needs_attention", latestActivityAt: "2026-12-03" }),
+      task("Merged work", { pr: { state: "MERGED", number: 32 } }),
+      task("Closed without merge", { pr: { state: "CLOSED", number: 33 } }),
+      task("Verified", { unseen: true, verification: { stage: "approved" }, pr: { state: "OPEN", number: 34 } }),
+      task("Agent still running", { status: "running", pr: { state: "MERGED", number: 35 } }),
+      task("Verification underway", { verification: { stage: "review" }, pr: { state: "MERGED", number: 36 } }),
+      task("Already done", { doneAt: "2026-12-11" }),
+      task("Landing work", { projectId: "landing", status: "running" }),
+    ]);
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const brief = await lookupController({ kind: "brief" }, continuations) as Record<string, any>;
+  assert.deepEqual(brief.projects, ["Coliseo Landing", "Coliseo"]);
+  assert.equal(brief.pendingCount, 9);
+  assert.equal(brief.needsAttentionCount, 3);
+  assert.equal(brief.inReviewCount, 4);
+  assert.equal(brief.runningCount, 2);
+  assert.deepEqual(brief.items.map((item: { title: string }) => item.title), ["Needs a decision", "Awaiting approval", "Verified"]);
+  assert.equal(brief.items[0].detail, "Choose a migration date");
+  assert.equal(brief.items[1].project, "Coliseo Landing");
+  assert.equal(brief.items[2].pr, "PR #34 open");
+  assert.equal(brief.remainingCount, 4);
+  assert.equal(typeof brief.nextCursor, "string");
+  assert.equal(brief.canClose, undefined);
+  inserted = true;
+  const next = await lookupController({ kind: "brief", cursor: brief.nextCursor }, continuations) as typeof brief;
+  assert.deepEqual(next.items.map((item: { title: string }) => item.title), ["Question to answer", "Merged work", "Closed without merge"]);
+  const review = await lookupController({ kind: "brief", status: "in_review" }, continuations) as typeof brief;
+  assert.equal(review.items.length, 3);
+  assert.equal(review.remainingCount, 1);
+  assert.ok(review.items.every((item: { status: string }) => item.status === "in_review"));
+  assert.equal(typeof review.nextCursor, "string");
+  const lastReview = await lookupController({ kind: "brief", status: "in_review", cursor: review.nextCursor }, continuations) as typeof brief;
+  assert.equal(lastReview.items.length, 1);
+  assert.equal(lastReview.remainingCount, 0);
+  assert.equal(lastReview.nextCursor, undefined);
+  const fresh = await lookupController({ kind: "brief" }, continuations) as typeof brief;
+  assert.equal(fresh.items[0].title, "New blocker");
+
+  const closures = await lookupController({ kind: "closures" }) as Record<string, any>;
+  assert.deepEqual(closures.canClose.top.map((record: { title: string }) => record.title), ["Merged work"]);
+  assert.equal(closures.canClose.top[0].pr, "PR #32 merged");
+  assert.equal(closures.checkBeforeClosing.top[0].pr, "PR #33 closed without merge");
+  assert.deepEqual(requests, Array.from({ length: 6 }, () => ["/api/projects", "/api/tasks?done=false"]).flat());
+});
+
+test("voice retrieves skill and schedule records via GET and fetches contents only on request", async (t) => {
+  const requests: string[] = [];
+  const skill = { name: "review-changes", description: "Review a branch", scope: "unified", path: "/test/SKILL.md" };
+  const body = "x".repeat(6100);
+  const schedule = {
+    id: "schedule-one", projectId: "alfa", enabled: true, cron: "0 9 * * 1",
+    timezone: "America/Bogota", nextRunAt: "2026-12-14T14:00:00Z",
+    lastRunAt: "2026-12-07T14:00:00Z", runAt: null, lastError: "private diagnostic",
+    prompt: "Review the overnight jobs",
+  };
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    requests.push(url);
+    assert.equal(init?.method ?? "GET", "GET");
+    switch (url) {
+      case "/api/unified-skills": return Response.json({ skills: [skill] });
+      case "/api/unified-skills/review-changes": return Response.json({ metadata: skill, body });
+      case "/api/projects": return Response.json([{ id: "alfa", name: "Alfa" }, { id: "bravo", name: "Bravo" }]);
+      case "/api/projects/alfa/schedules?includeDisabled=true":
+        return Response.json([schedule, { ...schedule, id: "paused", enabled: false }]);
+      case "/api/projects/alfa/schedules?includeDisabled=false": return Response.json([schedule]);
+      case "/api/projects/bravo/schedules?includeDisabled=true": return new Response(null, { status: 500 });
+      default: throw new Error(`Unexpected request ${url}`);
+    }
+  });
+  assert.deepEqual(await lookupController({ kind: "skills", query: "branch" }), {
+    scope: "Controller skill catalog", total: 1,
+    records: [{ name: skill.name, description: skill.description }], nextOffset: undefined,
+  });
+  assert.deepEqual(requests, ["/api/unified-skills"]);
+  const detail = await lookupController({ kind: "skills", query: skill.name, detail: true }) as {
+    body: string; nextOffset: number;
+  };
+  assert.equal(detail.body, body.slice(0, 6000));
+  const more = await lookupController({ kind: "skills", query: skill.name, detail: true, offset: detail.nextOffset }) as { body: string };
+  assert.equal(more.body, body.slice(6000));
+
+  const all = await lookupController({ kind: "schedules" }) as {
+    records: Array<{ id: string; nextRunAt: string | null; hasLastError: boolean }>;
+    unavailableProjects: string[];
+  };
+  assert.deepEqual(all.unavailableProjects, ["Bravo"]);
+  assert.deepEqual(all.records.map(({ id, nextRunAt }) => [id, nextRunAt]), [
+    ["schedule-one", schedule.nextRunAt], ["paused", null],
+  ]);
+  assert.equal(all.records[0].hasLastError, true);
+  assert.doesNotMatch(JSON.stringify(all), /private diagnostic|"prompt":/);
+  const named = await lookupController({
+    kind: "schedules", project: "Alfa", query: "overnight", status: "enabled", detail: true,
+  }) as { prompt: string; project: string };
+  assert.equal(named.project, "Alfa");
+  assert.equal(named.prompt, schedule.prompt);
+  assert.equal(requests.at(-1), "/api/projects/alfa/schedules?includeDisabled=false");
+  assert.match(JSON.stringify(await lookupController({ kind: "schedules", detail: true })), /specific skill or schedule/);
+});
+
+test("voice reads one resolved session and only sends bounded conversation messages", async (t) => {
+  const transcriptReads: string[] = [];
+  const session = { id: "session-1", title: "Migration", lastActiveAt: "2026-12-11", status: "archived" };
+  const event = (id: string, type: string, data: object) => ({ id, type, data, timestamp: "2026-12-11" });
+  const transcript = [
+    event("earlier", "user_message", { text: "Earlier question" }),
+    ...Array.from({ length: 7 }, (_, index) => event(`user-${index}`, "user_message", { text: `Question ${index}` })),
+    event("tool", "tool_result", { text: "private tool output" }),
+    event("answer", "assistant_response", { content: [
+      { type: "reasoning", text: "private reasoning" },
+      { type: "text", content: "Migration passed. " + "x".repeat(1600) },
+    ] }),
+  ];
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    assert.equal(init?.method ?? "GET", "GET");
+    switch (url) {
+      case "/api/projects": return Response.json([{ id: "alfa", name: "Alfa" }, { id: "bravo", name: "Bravo" }]);
+      case "/api/runtimes": return Response.json({ sessions: [] });
+      case "/api/projects/alfa/sidebar-sessions?includeRemoved=true": return Response.json({ archived: [session] });
+      case "/api/projects/bravo/sidebar-sessions?includeRemoved=true": return Response.json({
+        main: [{ ...session, id: "session-2" }],
+      });
+      case "/api/projects/alfa/sessions/session-1/events?limit=48&worktreeId=archived&includeRemoved=true":
+        transcriptReads.push(url);
+        return Response.json(transcript);
+      case "/api/projects/alfa/sessions/session-1/events?limit=48&before=user-0&worktreeId=archived&includeRemoved=true":
+        transcriptReads.push(url);
+        return Response.json([transcript[0]]);
+      default: throw new Error(`Unexpected request ${url}`);
+    }
+  });
+  const ambiguous = await lookupController({ kind: "transcript", query: "Migration" }) as { error: string };
+  assert.match(ambiguous.error, /which session/);
+  assert.equal(transcriptReads.length, 0);
+  const query = { kind: "transcript", project: "Alfa", query: "Migration" };
+  const page = await lookupController(query) as {
+    messages: Array<{ role: string; text: string; clipped: boolean }>; nextBefore: string;
+  };
+  assert.equal(transcriptReads.length, 1);
+  assert.equal(page.messages.length, 8);
+  assert.equal(page.messages[0].text, "Question 0");
+  assert.equal(page.messages.at(-1)?.role, "assistant");
+  assert.equal(page.messages.at(-1)?.clipped, true);
+  assert.match(page.messages.at(-1)?.text ?? "", /^Migration passed/);
+  assert.doesNotMatch(JSON.stringify(page), /private (reasoning|tool output)/);
+  const older = await lookupController({ ...query, before: page.nextBefore }) as typeof page;
+  assert.equal(older.messages[0].text, "Earlier question");
+  assert.equal(older.nextBefore, undefined);
+});
+
+test("a skill-expanded user echo is deduplicated across raw transcript pages", async (t) => {
+  const event = (id: string, type: string, data: object) => ({
+    id, sessionId: "target", type, data, timestamp: "2026-12-11",
+  });
+  let reverseOrder = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "/api/projects") return Response.json([{ id: "demo", name: "Demo" }]);
+    if (url === "/api/runtimes") return Response.json({ sessions: [] });
+    if (url === "/api/projects/demo/sidebar-sessions?includeRemoved=true") {
+      return Response.json({ tree: [{ id: "target", title: "Target", lastActiveAt: "2026-12-11" }] });
+    }
+    if (url.includes("before=echo")) {
+      if (reverseOrder) return Response.json([event("older", "user_message", { text: "Earlier question" })]);
+      return Response.json([event("canonical", "user_message", { text: "[/skill: review] Check this" })]);
+    }
+    assert.match(url, /\/sessions\/target\/events/);
+    return Response.json([
+      ...(reverseOrder ? [event("older", "user_message", { text: "Earlier question" })] : []),
+      event("echo", "user_message", { text: "Injected skill body\nCheck this" }),
+      ...(reverseOrder ? [event("canonical", "user_message", { text: "[/skill: review] Check this" })] : []),
+      ...Array.from({ length: reverseOrder ? 0 : 42 }, (_, index) => event(`tool-${index}`, "tool_result", {})),
+      ...Array.from({ length: 7 }, (_, index) => event(`answer-${index}`, "assistant_response", {
+        content: [{ type: "text", text: `Answer ${index}` }],
+      })),
+    ]);
+  });
+  const page = await lookupController({ kind: "transcript", query: "target" }) as {
+    messages: Array<{ role: string; text: string }>; nextBefore?: string;
+  };
+  assert.equal(page.messages.length, 8);
+  assert.deepEqual(page.messages.filter(({ role }) => role === "user").map(({ text }) => text),
+    ["[/skill: review] Check this"]);
+  assert.doesNotMatch(JSON.stringify(page), /Injected skill body/);
+  assert.equal(page.nextBefore, undefined);
+
+  reverseOrder = true;
+  const first = await lookupController({ kind: "transcript", query: "target" }) as typeof page;
+  assert.equal(first.nextBefore, "echo");
+  assert.doesNotMatch(JSON.stringify(first.messages), /Injected skill body/);
+  const older = await lookupController({ kind: "transcript", query: "target", before: first.nextBefore }) as typeof page;
+  assert.equal(older.messages[0].text, "Earlier question");
+});
+
+
+test("session listings count current unmentioned matches even when activity changes their order", async (t) => {
+  const sessions = Array.from({ length: 5 }, (_, index) => ({
+    id: `session-${index}`, title: `Task ${index}`, status: "idle", lastActiveAt: "2026-12-11",
+  }));
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "/api/projects") return Response.json([{ id: "demo", name: "Demo" }]);
+    if (url === "/api/runtimes") return Response.json({ sessions: [] });
+    assert.equal(url, "/api/projects/demo/sidebar-sessions?includeRemoved=true");
+    return Response.json({ main: sessions });
+  });
+  const continuations = new Map();
+  const lookup = async (query?: string, cursor?: string) =>
+    await lookupController({ kind: "sessions", query, cursor }, continuations) as {
+      records: Array<{ id: string }>; remainingCount: number; nextCursor?: string; error?: string;
+    };
+  const first = await lookup();
+  assert.deepEqual(first.records.map(({ id }) => id), ["session-0", "session-1", "session-2"]);
+  assert.equal(first.remainingCount, 2);
+  assert.equal(typeof first.nextCursor, "string");
+
+  sessions.push({ id: "new", title: "New session", status: "idle", lastActiveAt: "2026-12-12" });
+  const last = await lookup(undefined, first.nextCursor);
+  assert.deepEqual(last.records.map(({ id }) => id), ["new", "session-3", "session-4"]);
+  assert.equal(last.remainingCount, 0);
+  assert.equal(last.nextCursor, undefined);
+  assert.match((await lookup("session-0", first.nextCursor)).error ?? "", /scope changed/);
+
+  const singleton = await lookup("session-0");
+  assert.deepEqual(singleton.records.map(({ id }) => id), ["session-0"]);
+  assert.equal(singleton.remainingCount, 0);
+  assert.equal(singleton.nextCursor, undefined);
+});

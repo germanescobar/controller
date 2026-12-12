@@ -5,10 +5,12 @@ import { IntegrationsSection } from "../components/integrations-section.tsx";
 import { SkillsSection } from "../components/skills-section.tsx";
 import { MemorySection } from "../components/memory-section.tsx";
 import { ShortcutsSection } from "../components/shortcuts-section.tsx";
+import { VoiceSettings } from "../components/voice-settings.tsx";
 import { SchedulesSection } from "../components/schedules-section.tsx";
 
 export type SettingsSection =
   | "agents"
+  | "voice"
   | "integrations"
   | "skills"
   | "memory"
@@ -28,6 +30,12 @@ const SECTIONS: SectionSpec[] = [
     label: "Agents & Models",
     shortLabel: "Agents",
     description: "Enable agents, set their CLI paths, and configure model-provider API keys.",
+  },
+  {
+    id: "voice",
+    label: "Voice",
+    shortLabel: "Voice",
+    description: "Use an OpenAI API key for voice calls about your Controller projects and tasks.",
   },
   {
     id: "integrations",
@@ -194,6 +202,7 @@ export function SettingsPage({
           </div>
 
           {active.id === "agents" && <AgentsSection />}
+          {active.id === "voice" && <VoiceSettings />}
           {active.id === "integrations" && <IntegrationsSection />}
           {active.id === "skills" && <SkillsSection />}
           {active.id === "memory" && <MemorySection />}

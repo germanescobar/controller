@@ -63,6 +63,38 @@ test("any Tailscale peer can use a tailnet name or the server's Tailscale IP", (
   assert.equal(check("evil.example:3102", "http://evil.example:3102", "100.101.102.104"), false);
 });
 
+test("accepts private Tailscale Serve over loopback and checks the HTTPS origin", () => {
+  const host = "macbook.example.ts.net";
+  const forwarded = {
+    host,
+    "x-forwarded-host": host,
+    "x-forwarded-proto": "https",
+    "x-forwarded-for": "100.101.102.104",
+    "tailscale-user-login": "user@example.com",
+    "sec-fetch-site": "same-origin",
+  };
+  const check = (headers: http.IncomingHttpHeaders, peer = "127.0.0.1") =>
+    isTrustedLocalRequest(headers, 4500, undefined, peer, "127.0.0.1");
+  assert.equal(check(forwarded), true);
+  assert.equal(check({ ...forwarded, origin: `https://${host}` }), true);
+  assert.equal(check({ ...forwarded, origin: `http://${host}` }), false);
+  assert.equal(check({ ...forwarded, origin: "https://other.example.ts.net" }), false);
+  assert.equal(check({ ...forwarded, "sec-fetch-site": "same-site" }), false);
+  assert.equal(check({ ...forwarded, "tailscale-user-login": undefined }), false);
+  assert.equal(check({ ...forwarded, "x-forwarded-for": "192.168.0.8" }), false);
+  assert.equal(check({ ...forwarded, "x-forwarded-host": "other.example.ts.net" }), false);
+  assert.equal(check({ ...forwarded, "x-forwarded-proto": "http" }), false);
+  assert.equal(check({ ...forwarded, "tailscale-funnel-request": "?1" }), false);
+  assert.equal(check({ host: "localhost:4500", "tailscale-funnel-request": "?1" }), false);
+  assert.equal(check(forwarded, "100.101.102.104"), false);
+  for (const [port, accepted] of [["8443", true], ["99999", false]] as const) {
+    const authority = `${host}:${port}`;
+    assert.equal(check({
+      ...forwarded, host: authority, "x-forwarded-host": authority, origin: `https://${authority}`,
+    }), accepted);
+  }
+});
+
 test("the API guard covers every CLI route with no CORS response for a foreign page", async () => {
   const app = express();
   const server = http.createServer(app);

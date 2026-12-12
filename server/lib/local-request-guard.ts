@@ -18,18 +18,39 @@ export function isTrustedLocalRequest(
   remoteAddress?: string,
   localAddress?: string
 ): boolean {
+  if (headers["tailscale-funnel-request"] !== undefined) return false;
   const loopbackPeer = remoteAddress === undefined || isLoopbackAddress(remoteAddress);
   const tailscalePeer = remoteAddress !== undefined && localAddress !== undefined &&
     isTailscaleAddress(remoteAddress) && isTailscaleAddress(localAddress);
   if (!loopbackPeer && !tailscalePeer) return false;
   const host = singleHeader(headers.host);
   if (!host) return false;
+  const origin = singleHeader(headers.origin);
+  if (headers.origin !== undefined && !origin) return false;
+  const site = singleHeader(headers["sec-fetch-site"]);
+
+  // Serve terminates HTTPS and proxies over loopback, preserving the external
+  // Host. Its identity headers are stripped from inbound traffic and added by
+  // Serve for authenticated tailnet users. Direct network peers cannot use
+  // these headers to enter this branch.
+  if (remoteAddress !== undefined && loopbackPeer &&
+      /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.){2}ts\.net(?::[1-9][0-9]{0,4})?$/.test(host) &&
+      headers["x-forwarded-host"] === host &&
+      headers["x-forwarded-proto"] === "https") {
+    const login = singleHeader(headers["tailscale-user-login"]);
+    const peer = singleHeader(headers["x-forwarded-for"]);
+    if (!login?.trim() || !peer || !isTailscaleAddress(peer)) return false;
+    const [hostname, port] = host.split(":");
+    if (port && Number(port) > 65535) return false;
+    const externalOrigin = `https://${hostname}${port && port !== "443" ? `:${port}` : ""}`;
+    return site !== "cross-site" && site !== "same-site" &&
+      (origin === undefined || origin === externalOrigin);
+  }
+
   const localHost = isLoopbackAuthority(host, serverPort, devClientPort);
   const tailnetHost = tailscalePeer && isTrustedTailscaleAuthority(host, serverPort, localAddress!);
   if (!(loopbackPeer && localHost) && !(tailscalePeer && tailnetHost)) return false;
 
-  const origin = singleHeader(headers.origin);
-  if (headers.origin !== undefined && !origin) return false;
   if (origin) {
     if (tailnetHost) {
       const name = new URL(`http://${host}`).hostname;
@@ -45,7 +66,6 @@ export function isTrustedLocalRequest(
   }
 
   // Fetch Metadata covers browser requests that omit Origin (images, links, etc.).
-  const site = singleHeader(headers["sec-fetch-site"]);
   return site !== "cross-site" && site !== "same-site";
 }
 

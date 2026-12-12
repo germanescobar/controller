@@ -38,6 +38,7 @@ export interface SessionRuntimeState {
    * resumed run doesn't carry the flag forward.
    */
   awaitingUserInput?: boolean;
+  voiceInputRequest?: { id: string; detail?: string };
 }
 
 const runtimes = new Map<string, SessionRuntimeState>();
@@ -139,6 +140,7 @@ export function markSessionActive(
     // A new stream is a fresh run; the previous turn's "waiting on the
     // user" pause can't carry over.
     awaitingUserInput: undefined,
+    voiceInputRequest: undefined,
   });
   if (!wasActive && runtime.metadata?.isCoordinator) {
     emitProjectEvent({ type: "coordinator_activity", projectId: runtime.metadata.projectId });
@@ -197,12 +199,29 @@ export function recordPendingApproval(
   runtime.pendingApprovals.set(request.requestId, request);
 }
 
+// Terminal events are omitted from transcripts. Keep a bounded replay window
+// for active calls, including short runs that start and end between polls.
+const recentTurns: Array<{ sessionId: string; id: string; status: string }> = [];
+export function recentSessionTurns() {
+  return recentTurns.slice();
+}
+
 export function recordSessionAttentionEvent(
   sessionId: string,
   event: AgentStreamEvent
 ) {
+  if (event.type === "run.completed" || event.type === "run.failed") {
+    recentTurns.push({
+      sessionId, id: randomUUID(),
+      status: event.type === "run.failed" ? "agent turn failed"
+        : event.status === "completed" ? "agent turn finished" : "agent turn stopped early",
+    });
+    if (recentTurns.length > 256) recentTurns.shift();
+  }
   if (event.type === "user.input_requested") {
     setSessionAwaitingUserInput(sessionId, true);
+    const runtime = runtimes.get(sessionId);
+    if (runtime) runtime.voiceInputRequest = { id: event.id, detail: event.questions[0]?.question.slice(0, 400) };
     return;
   }
   if (event.type === "tool.approval_requested") {
@@ -227,6 +246,7 @@ export function setSessionAwaitingUserInput(
   const runtime = runtimes.get(sessionId);
   if (!runtime) return;
   runtime.awaitingUserInput = awaiting;
+  if (!awaiting) delete runtime.voiceInputRequest;
 }
 
 /** Remove and return a pending approval once the user has decided. */
