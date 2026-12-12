@@ -17,6 +17,7 @@ import {
   deleteConnection,
   inspectOpenApiSpec,
   acquireOAuthDynamic,
+  fetchOAuthDynamicStatus,
   disconnectOAuthDynamic,
   type IntegrationConnection,
   type ConnectionMode,
@@ -108,6 +109,9 @@ export function IntegrationsSection() {
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              {connection.auth.schemes.filter((scheme) => scheme.acquisition === "oauth_dynamic").map((scheme) => (
+                <ListOAuthStatus key={`${scheme.id}:${JSON.stringify(connection)}`} connectionId={connection.id} schemeId={scheme.id} />
+              ))}
               <Switch
                 checked={connection.enabled}
                 onCheckedChange={() => handleToggleEnabled(connection)}
@@ -137,7 +141,7 @@ export function IntegrationsSection() {
       <Dialog
         open={editing !== null}
         onOpenChange={(open) => {
-          if (!open) setEditing(null);
+          if (!open) { setEditing(null); load(); }
         }}
       >
         {editing !== null && (
@@ -151,7 +155,10 @@ export function IntegrationsSection() {
             <ConnectionForm
               key={editing === "new" ? "new" : editing.id}
               connection={editing === "new" ? null : editing}
-              onCancel={() => setEditing(null)}
+              onCancel={() => {
+                setEditing(null);
+                load();
+              }}
               onSaved={() => {
                 setEditing(null);
                 load();
@@ -162,6 +169,58 @@ export function IntegrationsSection() {
       </Dialog>
     </div>
   );
+}
+
+/* Limit background refreshes across all rows without probing service tools. */
+let activeStatusChecks = 0;
+const pendingStatusChecks: (() => void)[] = [];
+async function queueStatusCheck<T>(check: () => Promise<T>): Promise<T> {
+  if (activeStatusChecks >= 3) await new Promise<void>((resolve) => pendingStatusChecks.push(resolve));
+  activeStatusChecks++;
+  try { return await check(); }
+  finally {
+    activeStatusChecks--;
+    pendingStatusChecks.shift()?.();
+  }
+}
+
+function ListOAuthStatus({ connectionId, schemeId }: { connectionId: string; schemeId: string }) {
+  const [status, setStatus] = useState<AcquiredState | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState(false);
+  const [authorizing, setAuthorizing] = useState(false);
+
+  const check = async () => {
+    setBusy(true);
+    setError(false);
+    try {
+      setStatus(await queueStatusCheck(() => fetchOAuthDynamicStatus(connectionId, schemeId)));
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => { void check(); }, [connectionId, schemeId]);
+
+  const connect = async () => {
+    setAuthorizing(true);
+    setBusy(true);
+    setError(false);
+    try {
+      setStatus(await acquireOAuthDynamic(connectionId, schemeId));
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+      setAuthorizing(false);
+    }
+  };
+
+  return <div className="flex items-center gap-2" aria-live="polite">
+    <Badge variant="outline">{busy ? authorizing ? "Connecting…" : "Checking…" : error ? "Status unavailable" : status?.status === "connected" ? "Connected" : status?.status === "expired" ? "Needs reconnect" : "Needs connect"}</Badge>
+    {!busy && (error ? <Button size="sm" variant="outline" onClick={check}>Retry</Button> : status?.status !== "connected" && <Button size="sm" variant="outline" onClick={connect}>{status?.status === "expired" ? "Reconnect" : "Connect"}</Button>)}
+  </div>;
 }
 
 /** A scheme as edited in the form, identified by its UI preset. */

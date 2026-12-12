@@ -929,7 +929,7 @@ async function seedRefreshableSecret(
     clientId: "client",
     metadata: METADATA,
   });
-  await integrations.writeConnectionSecrets(connection.id, secrets);
+  await integrations.updateConnectionSecrets(connection.id, () => secrets);
 }
 
 test("getValidToken: concurrent callers share a single refresh (issue #468)", async () => {
@@ -1031,7 +1031,7 @@ test("getValidToken: a stalled error body times out and does not wedge later ref
     // Let the response settle so the refresh is blocked on the body, not headers.
     await new Promise((resolve) => setImmediate(resolve));
     t.mock.timers.tick(15_000);
-    assert.equal(await stalled, null);
+    await assert.rejects(stalled);
     t.mock.timers.reset();
 
     // The single-flight entry settled, so the next caller starts a new refresh.
@@ -1171,3 +1171,33 @@ test("clearDynamicOauth: removes the stored token and resets the scheme", async 
     assert.equal(final.auth.schemes[0]?.acquired?.status, "none");
   });
 });
+
+for (const scenario of ["connected", "none", "expired", "transient", "refresh"] as const) {
+  test(`acquireStatus: ${scenario}`, async () => {
+    await withTempHome(async ({ integrations, oauth }) => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(scenario === "transient" ? 503 : 200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ access_token: "fixture-fresh", expires_in: 3600, token_type: "Bearer" }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const address = server.address();
+        assert.ok(address && typeof address !== "string");
+        const connection = await makeConnection(integrations, "http://127.0.0.1:9999/");
+        const scheme = schemeOf(connection);
+        if (scenario !== "none") await integrations.updateConnectionSecrets(connection.id, (secrets) => ({
+          ...secrets,
+          [scheme.id]: JSON.stringify({
+            accessToken: "fixture-old",
+            refreshToken: scenario === "expired" ? undefined : "fixture-refresh",
+            expiresAt: Date.now() + (scenario === "connected" ? 3600000 : -1000),
+            clientId: "fixture-client",
+            metadata: { ...METADATA, token_endpoint: `http://127.0.0.1:${address.port}/token` },
+          }),
+        }));
+        if (scenario === "transient") await assert.rejects(oauth.acquireStatus(connection.id, scheme.id));
+        else assert.equal((await oauth.acquireStatus(connection.id, scheme.id))?.status, scenario === "refresh" ? "connected" : scenario);
+      } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+    });
+  });
+}
