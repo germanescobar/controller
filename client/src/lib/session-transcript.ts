@@ -54,3 +54,20 @@ export function pendingMessageAfterRefresh(
   };
   return events.slice(afterIndex + 1).some(matchesSentTurn) ? null : pendingMessage;
 }
+
+// Only persisted turns count as reconciliation. Text can repeat, and the
+// provider may prefix the stored prompt with mention or selection context.
+export function settledSubmissions(events: AgentEvent[]): Set<string> {
+  const ids = new Set<string>();
+  for (const event of events) {
+    if ((event.type === "user_message" || event.type === "error") &&
+        typeof event.data.submissionId === "string") ids.add(event.data.submissionId);
+  }
+  return ids;
+}
+
+export function transcriptEventKey(event: AgentEvent): string {
+  return event.type === "user_message" && typeof event.data.submissionId === "string"
+    ? `submission-${event.data.submissionId}`
+    : event.id;
+}

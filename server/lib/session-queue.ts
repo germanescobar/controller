@@ -228,7 +228,7 @@ export function isQueuedMessageReady(message: QueuedMessage, now = Date.now()): 
  */
 export async function dequeueFirst(
   sessionId: string,
-  options: { retainCodex?: boolean } = {}
+  options: { retainCodex?: boolean; onSelected?: (message: QueuedMessage) => void } = {}
 ): Promise<QueuedMessage | null> {
   return withLock(sessionId, async () => {
     if (await readQueuePause(sessionId)) return null;
@@ -240,6 +240,7 @@ export async function dequeueFirst(
       queue.splice(queue.indexOf(first), 1);
       await writeQueue(sessionId, queue);
     }
+    options.onSelected?.(first);
     return first;
   });
 }
@@ -247,11 +248,15 @@ export async function dequeueFirst(
 /* Human messages and deliberate sends retain precedence over automation,
  * with FIFO within each group. Backoff holds the selected item's position
  * within that order while the previous provider owner is exiting. */
-export function firstReadyQueuedMessage(queue: QueuedMessage[], now = Date.now()): QueuedMessage | null {
+export function nextQueuedMessage(queue: QueuedMessage[], now = Date.now()): QueuedMessage | null {
   const messaging = queue.find(message =>
     (message.origin == null || message.origin === "user" || message.origin === "send") &&
     isQueuedMessageReady(message, now));
-  const first = messaging ?? queue.find(message => isQueuedMessageReady(message, now));
+  return messaging ?? queue.find(message => isQueuedMessageReady(message, now)) ?? null;
+}
+
+export function firstReadyQueuedMessage(queue: QueuedMessage[], now = Date.now()): QueuedMessage | null {
+  const first = nextQueuedMessage(queue, now);
   return first && (!first.retryAfter || Date.parse(first.retryAfter) <= now) ? first : null;
 }
 

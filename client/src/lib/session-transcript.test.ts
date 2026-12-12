@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { sharedDedupeUserMessageEvents } from "../../../shared/events-dedupe.ts";
 import type { AgentEvent } from "../api.ts";
-import { pendingMessageAfterRefresh, updateSessionTranscript, visibleSessionEvents } from "./session-transcript.ts";
+import { settledSubmissions, transcriptEventKey, pendingMessageAfterRefresh, updateSessionTranscript, visibleSessionEvents } from "./session-transcript.ts";
 
 function event(sessionId: string, id: string): AgentEvent {
   return { id, sessionId, timestamp: "2026-10-26T00:00:00Z", type: "assistant_response", data: { text: id } };
@@ -112,4 +113,18 @@ test("structured-input display label settles against the sent answer prompt", ()
     pendingMessageAfterRefresh("Answered agent request", [previous, persisted], previous.id, answerPrompt),
     null,
   );
+});
+
+test("coordinator reconciliation keeps the bubble key and distinguishes identical submissions", () => {
+  const pending = { ...event("s", "local"), type: "user_message", data: { submissionId: "local", text: "again" } };
+  const previous = { ...pending, id: "old", data: { submissionId: "previous", text: "again", attachments: ["first"] } };
+  const persisted = { ...pending, id: "server", data: { ...pending.data, attachments: ["second"] } };
+  assert.equal(settledSubmissions([previous]).has("local"), false);
+  const echo = { ...event("s", "echo"), type: "user_message", data: { text: "again" } };
+  const transcript = sharedDedupeUserMessageEvents([previous, persisted, echo]);
+  assert.deepEqual(transcript, [previous, persisted]);
+  assert.deepEqual(settledSubmissions(transcript), new Set(["previous", "local"]));
+  assert.deepEqual(transcript.map(transcriptEventKey), [transcriptEventKey(previous), transcriptEventKey(pending)]);
+  assert.notEqual(transcriptEventKey(previous), transcriptEventKey(persisted));
+  assert.equal(settledSubmissions([{ ...persisted, type: "error" }]).has("local"), true);
 });

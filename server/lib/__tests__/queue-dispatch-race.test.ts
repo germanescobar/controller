@@ -13,7 +13,7 @@ import { createTask } from "../tasks.js";
 import { dispatchTaskVerification, reportVerification } from "../task-verification.js";
 import { clearCommandResolverCache } from "../command-resolver.js";
 import { getEvents } from "../sessions.js";
-import { enqueue, getQueuePause, listQueue, pauseQueue } from "../session-queue.js";
+import { clearQueue, deferQueuedMessage, enqueue, getQueuePause, listQueue, pauseQueue } from "../session-queue.js";
 import {
   claimSessionRunStart,
   getSessionRuntime,
@@ -439,7 +439,10 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
           }),
         });
         assert.equal(response.status, 200);
-        return (await response.json()).message;
+        const receipt = await response.json();
+        if (timing === "before" || timing === "after") assert.equal(receipt.waiting, false);
+        if (timing === "during" || receipt.existing) assert.equal(receipt.waiting, true);
+        return receipt.message;
       };
       const waitUntil = async (condition: () => Promise<boolean>) => {
         const deadline = Date.now() + 5000;
@@ -514,6 +517,7 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
       for (const suffix of ["", "&limit=100"]) {
         const events = await (await fetch(`${url}/${sessionId}/events?worktreeId=${worktreeId}${suffix}`)).json();
         assert.doesNotMatch(JSON.stringify(events), /Internal delegated task event/);
+        assert.equal(events.find((event: { type: string }) => event.type === "user_message").data.submissionId, "send-original");
         assert.deepEqual(events.flatMap((event: { type: string; data: { text: string; content: { text: string }[] } }) =>
           event.type === "user_message" ? [event.data.text] :
             event.type === "assistant_response" ? [event.data.content[0].text] : []),
@@ -537,6 +541,7 @@ exec sleep 10
         body: JSON.stringify({ origin: "user", provider: "anita", model: "", text: "same", submissionId }),
       });
       assert.equal(response.status, 200);
+      assert.equal((await response.json()).waiting, submissionId === "waiting");
     };
     await send("running");
     const deadline = Date.now() + 5000;
@@ -553,6 +558,43 @@ exec sleep 10
     while (await hasLiveSessionRunLease(sessionId)) {
       if (Date.now() > deadline) assert.fail("stop did not release lease");
       await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+});
+
+test("coordinator receipt follows dispatch precedence and retry reports current placement", async () => {
+  await withDispatchEnv(async ({ projectId, sessionId, baseUrl, worktreeId }) => {
+    await setProjectCoordinator(projectId, sessionId);
+    const url = `${baseUrl}/api/projects/${projectId}/sessions/${sessionId}/queue`;
+    const input = { text: "same", visibleText: "same", provider: "anita", model: "", mode: "default", attachmentIds: [] } as const;
+    const send = async (submissionId: string) => (await fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...input, origin: "user", submissionId }),
+    })).json();
+    assert.ok(await claimSessionRunStart(sessionId));
+    try {
+      await enqueue(sessionId, { ...input, attachmentIds: [], origin: "wake", runAt: "2099-01-01T00:00:00Z" });
+      await enqueue(sessionId, { ...input, attachmentIds: [], origin: "monitor" });
+      const first = await send("first");
+      assert.equal(first.waiting, false);
+      await deferQueuedMessage(sessionId, first.message.id, "2099-01-01T00:00:00Z");
+      const second = await send("second");
+      assert.equal(second.waiting, true);
+      const snapshot = async () => (await fetch(url + "?submissionId=second")).json();
+      assert.equal((await snapshot()).waiting, true);
+      await fetch(url + "/" + first.message.id, { method: "DELETE" });
+      const retry = await send("second");
+      assert.equal(retry.message, null);
+      assert.equal(retry.existing.id, second.message.id);
+      assert.equal(retry.waiting, false);
+      assert.equal((await snapshot()).pending, true);
+      await fetch(url + "/" + second.message.id, { method: "DELETE" });
+      assert.equal((await snapshot()).pending, false);
+    } finally {
+      await clearQueue(sessionId);
+      releaseSessionRunStart(sessionId);
+      await releaseSessionRunLease(sessionId);
+      await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
     }
   });
 });
