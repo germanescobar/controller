@@ -105,10 +105,41 @@ export async function findTaskBySessionId(sessionId: string): Promise<Task | nul
 }
 
 /** listTasks is newest first. Use the same selection before and after launch. */
-export async function findActiveWorktreeTask(projectId: string, worktreeId: string): Promise<Task | null> {
+async function findActiveWorktreeTask(projectId: string, worktreeId: string): Promise<Task | null> {
   return (await listTasks()).find((task) =>
     task.projectId === projectId && task.worktreeId === worktreeId && !task.doneAt
   ) ?? null;
+}
+
+// Keep a new implicit task off the board until a provider supplies its
+// session ID. Concurrent launches share the reservation, so one failed
+// launch cannot discard another launch's owner.
+const pendingTasks = new Map<string, { task: Task; launches: number }>();
+
+export async function reserveWorktreeTask(
+  projectId: string,
+  worktreeId: string,
+  createInput: () => Promise<NewTaskInput>,
+): Promise<{ task: Task; release?: () => void }> {
+  return withLock(tasksDir(), async () => {
+    const existing = await findActiveWorktreeTask(projectId, worktreeId);
+    if (existing) return { task: existing };
+    let pending = [...pendingTasks.values()].find(({ task }) =>
+      task.projectId === projectId && task.worktreeId === worktreeId
+    );
+    if (!pending) {
+      pending = { task: buildTask(await createInput()), launches: 0 };
+      pendingTasks.set(pending.task.id, pending);
+    }
+    pending.launches++;
+    const { task } = pending;
+    return {
+      task,
+      release() {
+        if (--pending.launches === 0) pendingTasks.delete(task.id);
+      },
+    };
+  });
 }
 
 /**
@@ -124,16 +155,26 @@ export async function attachSessionToWorktreeTask(
   worktreeId: string,
   createInput: () => Promise<NewTaskInput>,
 ): Promise<Task> {
-  return withLock(tasksDir(), async () => {
-    const existing = await findActiveWorktreeTask(projectId, worktreeId);
-    if (existing) return attachSession(existing.id, sessionId);
-    const input = await createInput();
-    return insertTask({ ...input, primarySessionId: sessionId, sessionIds: [sessionId] });
-  });
+  const owner = await reserveWorktreeTask(projectId, worktreeId, createInput);
+  try {
+    return await attachSession(owner.task.id, sessionId);
+  } finally {
+    owner.release?.();
+  }
 }
 
 /** Add a session to a task; the first session becomes the primary one. */
 export async function attachSession(taskId: string, sessionId: string): Promise<Task> {
+  if (pendingTasks.has(taskId)) {
+    const created = await withLock(tasksDir(), async () => {
+      const pending = pendingTasks.get(taskId);
+      if (!pending) return null; // Another launch persisted it while we waited.
+      const task = await insertTask({ ...pending.task, primarySessionId: sessionId, sessionIds: [sessionId] });
+      pendingTasks.delete(taskId);
+      return task;
+    });
+    if (created) return created;
+  }
   return mutateTask(taskId, (task) => {
     if (!task.sessionIds.includes(sessionId)) task.sessionIds.push(sessionId);
     task.primarySessionId ??= sessionId;
@@ -208,10 +249,16 @@ export async function mutateTask(taskId: string, mutate: (task: Task) => void | 
 
 /* Caller holds the directory lock. */
 async function insertTask(input: NewTaskInput): Promise<Task> {
+  const task = buildTask(input);
+  await withLock(taskFile(task.id), () => writeTask(task));
+  return task;
+}
+
+function buildTask(input: NewTaskInput): Task {
   const title = input.title.trim();
   if (!title) throw new TaskValidationError("title must not be empty");
   const sessionIds = input.sessionIds ?? (input.primarySessionId ? [input.primarySessionId] : []);
-  const task: Task = {
+  return {
     id: input.id ?? randomUUID(),
     projectId: input.projectId,
     worktreeId: input.worktreeId,
@@ -227,8 +274,6 @@ async function insertTask(input: NewTaskInput): Promise<Task> {
     ...(input.doneAt ? { doneAt: input.doneAt } : {}),
     ...(input.lastSeenAt ? { lastSeenAt: input.lastSeenAt } : {}),
   };
-  await withLock(taskFile(task.id), () => writeTask(task));
-  return task;
 }
 
 async function writeTask(task: Task): Promise<void> {

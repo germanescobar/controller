@@ -37,6 +37,16 @@ export interface TaskSessionTurn {
   firstMessage: string;
 }
 
+export async function implicitTaskInput(turn: Omit<TaskSessionTurn, "sessionId" | "isNewSession" | "requestedTaskId">) {
+  return {
+    projectId: turn.projectId,
+    worktreeId: turn.worktree.id,
+    title: turn.title?.trim() || turn.worktree.name,
+    description: truncateDescription(turn.firstMessage),
+    ...(await deriveTaskCreator(turn.parentSessionId)),
+  };
+}
+
 export async function recordTaskSessionTurn(turn: TaskSessionTurn): Promise<Task | null> {
   let task = turn.isNewSession && turn.requestedTaskId ? null : await findTaskBySessionId(turn.sessionId);
   if (!task && turn.requestedTaskId) {
@@ -45,13 +55,7 @@ export async function recordTaskSessionTurn(turn: TaskSessionTurn): Promise<Task
   // Covers brand-new sessions and existing ones that never joined a task
   // (e.g. a branched session's first real turn).
   if (!task && !turn.worktree.isMain) {
-    task = await attachSessionToWorktreeTask(turn.sessionId, turn.projectId, turn.worktree.id, async () => ({
-      projectId: turn.projectId,
-      worktreeId: turn.worktree.id,
-      title: turn.title?.trim() || turn.worktree.name,
-      description: truncateDescription(turn.firstMessage),
-      ...(await deriveTaskCreator(turn.parentSessionId)),
-    }));
+    task = await attachSessionToWorktreeTask(turn.sessionId, turn.projectId, turn.worktree.id, () => implicitTaskInput(turn));
   }
   if (task?.doneAt) task = await reopenTask(task.id);
   return task;

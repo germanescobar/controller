@@ -114,8 +114,9 @@ import {
 } from "../lib/session-queue.js";
 import { acceptCodexSteer } from "../lib/codex-steer.js";
 import { locateSessionById } from "../lib/session-locator.js";
-import { findActiveWorktreeTask, findTaskBySessionId, registerTaskCommentLaunch } from "../lib/tasks.js";
+import { findTaskBySessionId, registerTaskCommentLaunch, reserveWorktreeTask } from "../lib/tasks.js";
 import {
+  implicitTaskInput,
   recordTaskSessionTurn,
   validateRequestedTask,
   type TaskSessionTurn,
@@ -1490,6 +1491,21 @@ async function startSessionStream(
   req: Request<{ projectId: string }>,
   res: Response
 ) {
+  const launch: { release?: () => void } = {};
+  try {
+    await launchSessionStream(req, res, launch);
+  } finally {
+    // Codex awaits the turn here. CLI providers transfer cleanup to their
+    // child handlers because the stream returns before run.started.
+    launch.release?.();
+  }
+}
+
+async function launchSessionStream(
+  req: Request<{ projectId: string }>,
+  res: Response,
+  launch: { release?: () => void },
+) {
   const project = await getProject(req.params.projectId);
   if (!project) {
     res.status(404).json({ error: "Project not found" });
@@ -1657,17 +1673,6 @@ async function startSessionStream(
   } else if (controllerSessionId) {
     sessionTask = await findTaskBySessionId(controllerSessionId);
   }
-  // Pin the implicit owner for both the prompt and first persist. Another
-  // task can be created in this worktree while the provider is starting.
-  if (!sessionTask && !worktree.isMain) {
-    sessionTask = await findActiveWorktreeTask(project.id, worktree.id);
-    requestedTaskId = sessionTask?.id;
-  }
-  const preambleRole: PreambleRole | undefined = sessionTask
-    ? { kind: "task", task: sessionTask }
-    : controllerSessionId && project.coordinatorSessionId === controllerSessionId
-      ? { kind: "coordinator" }
-      : undefined;
   // Resolve the requested model. A client-supplied `--model` always wins.
   // For brand-new sessions only, fall back to the user's saved default for
   // the resolved provider (Settings → Agents → Default model). Without
@@ -1741,6 +1746,66 @@ async function startSessionStream(
     return;
   }
 
+  // Resolve the `@`-mentions (issue #312) before composing the prompt so
+  // the mention block lands in both the agent message and the persisted
+  // history — that round-trip is what makes session replays
+  // deterministic. The prefix carries the inlined preview; the context
+  // block is the deterministic listing the bubble re-renders on reload.
+  // `selectionRequests` (issue #416) is the optional list of
+  // line-range selection chips seeded from a rendered diff. The
+  // resolver inlines each chip's client-captured snippet under a
+  // `### Selection: path:start-end` header so the agent can refer
+  // back to a specific span by name.
+  const mentionResolution = await resolveMentions(
+    worktree.path,
+    mentionRequests,
+    selectionRequests,
+  );
+  const skillResolution = await resolveSkillActivation(
+    skillName,
+    providerId,
+    worktree.path,
+    message
+  );
+  if ("error" in skillResolution) {
+    res.status(400).json({ error: skillResolution.error });
+    return;
+  }
+  // The persisted history carries the deterministic mention block (no
+  // inline preview) so reload is cheap and the transcript is
+  // byte-identical across runs of the same prompt. The skill markers
+  // already ride on the history text; the mention block is a separate
+  // prefix. The branch route overrides this with the pure
+  // `[/branch: …] <text>` marker so the chat transcript stays
+  // audit-friendly even when the agent's prompt is augmented with
+  // the inlined source transcript (PR review P1 from
+  // chatgpt-codex-connector on #365).
+  const historyText = historyTextOverride
+    ? historyTextOverride
+    : mentionResolution.contextBlock
+      ? `${mentionResolution.contextBlock}\n\n${skillResolution.historyText}`
+      : skillResolution.historyText;
+
+  // Pin the same owner for the prompt, CLI environment and first persist.
+  if (!sessionTask && !worktree.isMain) {
+    const existing = controllerSessionId ? await getSession(worktree.path, controllerSessionId) : null;
+    const owner = await reserveWorktreeTask(project.id, worktree.id, () => implicitTaskInput({
+      projectId: project.id,
+      worktree,
+      parentSessionId: existing?.parentId ?? parentId,
+      title: existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText),
+      firstMessage: historyText,
+    }));
+    launch.release = owner.release;
+    sessionTask = owner.task;
+    requestedTaskId = owner.task.id;
+  }
+  const preambleRole: PreambleRole | undefined = sessionTask
+    ? { kind: "task", task: sessionTask }
+    : controllerSessionId && project.coordinatorSessionId === controllerSessionId
+      ? { kind: "coordinator" }
+      : undefined;
+
   // Always tell the agent it's running inside Controller. Browser tooling is
   // covered by the managed `browser` skill installed on startup.
   //
@@ -1767,31 +1832,6 @@ async function startSessionStream(
     role: preambleRole,
   });
   const usesSystemPrompt = providerId === "anita";
-  // Resolve the `@`-mentions (issue #312) before composing the prompt so
-  // the mention block lands in both the agent message and the persisted
-  // history — that round-trip is what makes session replays
-  // deterministic. The prefix carries the inlined preview; the context
-  // block is the deterministic listing the bubble re-renders on reload.
-  // `selectionRequests` (issue #416) is the optional list of
-  // line-range selection chips seeded from a rendered diff. The
-  // resolver inlines each chip's client-captured snippet under a
-  // `### Selection: path:start-end` header so the agent can refer
-  // back to a specific span by name.
-  const mentionResolution = await resolveMentions(
-    worktree.path,
-    mentionRequests,
-    selectionRequests,
-  );
-  const skillResolution = await resolveSkillActivation(
-    skillName,
-    providerId,
-    worktree.path,
-    message
-  );
-  if ("error" in skillResolution) {
-    res.status(400).json({ error: skillResolution.error });
-    return;
-  }
   const baseAgentMessage = mentionResolution.prefix
     ? `${mentionResolution.prefix}${skillResolution.agentMessage}`
     : skillResolution.agentMessage;
@@ -1806,21 +1846,6 @@ async function startSessionStream(
   const agentMessage = usesSystemPrompt
     ? agentMessageWithBranch
     : framePreambleForPrompt(controllerPreamble) + agentMessageWithBranch;
-  // The persisted history carries the deterministic mention block (no
-  // inline preview) so reload is cheap and the transcript is
-  // byte-identical across runs of the same prompt. The skill markers
-  // already ride on the history text; the mention block is a separate
-  // prefix. The branch route overrides this with the pure
-  // `[/branch: …] <text>` marker so the chat transcript stays
-  // audit-friendly even when the agent's prompt is augmented with
-  // the inlined source transcript (PR review P1 from
-  // chatgpt-codex-connector on #365).
-  const historyText = historyTextOverride
-    ? historyTextOverride
-    : mentionResolution.contextBlock
-      ? `${mentionResolution.contextBlock}\n\n${skillResolution.historyText}`
-      : skillResolution.historyText;
-
   const runStartTree = await createWorktreeSnapshot(worktree.path);
 
   // Every Codex turn uses the same app-server process, including the first
@@ -2473,6 +2498,8 @@ async function startSessionStream(
     }
   });
 
+  const releaseTask = launch.release;
+  launch.release = undefined;
   child.on("close", (code, signal) => {
     clearStreamTimers();
     eventProcessing
@@ -2599,7 +2626,10 @@ async function startSessionStream(
       .catch((error: unknown) => {
         console.error(`[session] run finalization failed (session=${streamSessionId}):`, error);
       })
-      .finally(() => commentLaunch?.close());
+      .finally(() => {
+        releaseTask?.();
+        commentLaunch?.close();
+      });
   });
 
   child.on("error", (err) => {

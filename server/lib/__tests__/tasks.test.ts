@@ -13,6 +13,7 @@ import {
   markTaskSeen,
   readTask,
   reopenTask,
+  reserveWorktreeTask,
   TaskValidationError,
   updateTaskFields,
 } from "../tasks.js";
@@ -79,6 +80,22 @@ test("field updates validate the title and clear the PR link with an empty strin
     assert.equal(updated.prUrl, "https://github.com/o/r/pull/1");
     assert.equal((await updateTaskFields(task.id, { prUrl: "" })).prUrl, undefined);
     await assert.rejects(updateTaskFields(task.id, { title: "  " }), TaskValidationError);
+  });
+});
+
+test("one failed launch does not discard a concurrent session's task reservation", async () => {
+  await withTaskFixture(WORKTREES, async ({ projectId }) => {
+    const reserve = () => reserveWorktreeTask(projectId, "wt-b", async () => ({
+      projectId, worktreeId: "wt-b", title: "Shared", description: "First brief", createdBy: { kind: "user" },
+    }));
+    const [failed, started] = await Promise.all([reserve(), reserve()]);
+    assert.equal(failed.task.id, started.task.id);
+    failed.release?.();
+    assert.deepEqual(await listTasks(), []);
+    const task = await attachSession(started.task.id, "started");
+    started.release?.();
+    assert.equal(task.primarySessionId, "started");
+    assert.deepEqual((await listTasks()).map(t => t.id), [started.task.id]);
   });
 });
 
