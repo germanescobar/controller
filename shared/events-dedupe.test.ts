@@ -83,3 +83,17 @@ test("sharedDedupeUserMessageEvents is a no-op on non-user_message events", () =
   assert.equal(result.length, 2);
   assert.equal(result[0].type, "assistant_response");
 });
+
+test("skill echo matching respects submission IDs in either order", () => {
+  const marker = userMessage("", { id: "a", data: { text: "[/skill: review] check", submissionId: "first" } });
+  const prompt = userMessage("", { id: "b", data: { text: "Instructions: check", submissionId: "second" } });
+  const echo = userMessage("Instructions: check", { id: "echo" });
+  for (const events of [[marker, prompt], [prompt, marker]]) {
+    assert.deepEqual(sharedDedupeUserMessageEvents(events), events);
+  }
+  for (const events of [[marker, echo], [echo, marker]]) {
+    const deduped = sharedDedupeUserMessageEvents(events);
+    assert.equal(deduped.length, 1);
+    assert.equal(deduped[0].data.submissionId, "first");
+  }
+});

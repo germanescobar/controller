@@ -75,6 +75,15 @@ export function sharedDedupeUserMessageEvents<T extends SharedAgentEvent>(
       previous.data.source !== "codex_steer" &&
       event.data.source !== "codex_steer"
     ) {
+      // Separate sends can be adjacent when the first run produces no output.
+      // Provider echoes can omit the ID, so keep matching those by text.
+      const previousId = previous.data.submissionId;
+      const currentId = event.data.submissionId;
+      if (typeof previousId === "string" && typeof currentId === "string" && previousId !== currentId) {
+        result.push(event);
+        continue;
+      }
+
       const previousText = sharedGetUserMessageText(previous);
       const currentText = sharedGetUserMessageText(event);
 
