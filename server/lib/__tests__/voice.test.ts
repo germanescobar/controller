@@ -174,7 +174,7 @@ test("voice actions require a separate confirmation and retries share one operat
       assert.ok("confirmation" in result && result.confirmation);
       return result.confirmation.id;
     };
-    assert.match((await prepareVoiceAction({ action: "create", title: "Missing project" })).error ?? "", /project/);
+    assert.match((await prepareVoiceAction({ action: "create", title: "Missing project" })).error ?? "", /Unknown action/);
     assert.match((await prepareVoiceAction({ action: "done", task: "Fix" })).error ?? "", /Which task/);
 
     for (const name of ["review-changes", "review-tasks"]) {
@@ -182,11 +182,6 @@ test("voice actions require a separate confirmation and retries share one operat
     }
     const messageLog: string[] = [];
     const actions: NonNullable<Parameters<typeof prepareVoiceAction>[1]> = {
-      async createTaskWithSession(request) {
-        assert.deepEqual(request, { projectId: fixture.projectId, title: "New task", description: "Instructions" });
-        messageLog.push("create");
-        return { task: { ...target, title: request.title }, sessionId: "new", url: "controller://new" };
-      },
       async enqueueExternalFollowUp(session, text, origin, skillName) {
         assert.equal(session.session.id, target.primarySessionId);
         assert.equal(origin, "send");
@@ -194,7 +189,6 @@ test("voice actions require a separate confirmation and retries share one operat
         return {} as Awaited<ReturnType<NonNullable<Parameters<typeof prepareVoiceAction>[1]>["enqueueExternalFollowUp"]>>;
       },
     };
-    const make = await preparedId({ action: "create", project: "Demo", title: "New task", description: "Instructions" }, actions);
     const follow = await preparedId({ action: "follow_up", task: target.id, message: "Check the patch" }, actions);
     const skillFollowUp = { action: "follow_up", task: target.id, message: "Check the patch" };
     const matched = await prepareVoiceAction({ ...skillFollowUp, skill: "review changez" }, actions);
@@ -210,13 +204,11 @@ test("voice actions require a separate confirmation and retries share one operat
     assert.deepEqual(messageLog, []);
     assert.equal((await readTask(target.id))?.doneAt, undefined);
     await assert.rejects(confirmVoiceAction("invalid"), /expired/);
-    const [first, second] = await Promise.all([confirmVoiceAction(make), confirmVoiceAction(make)]);
+    const [first, second] = await Promise.all([confirmVoiceAction(follow), confirmVoiceAction(follow)]);
     assert.deepEqual(first, second);
-    await confirmVoiceAction(follow);
-    await confirmVoiceAction(follow);
     await confirmVoiceAction(matched.confirmation!.id);
     await confirmVoiceAction(done);
-    assert.deepEqual(messageLog, ["create", "Check the patch", "review-changes: Check the patch"]);
+    assert.deepEqual(messageLog, ["Check the patch", "review-changes: Check the patch"]);
     assert.ok((await readTask(target.id))?.doneAt);
 
     const original = await preparedId(skillFollowUp, actions);
@@ -231,14 +223,14 @@ test("voice actions require a separate confirmation and retries share one operat
     assert.equal(revised.confirmation?.detail, "Check the revised patch");
     assert.equal(revised.confirmation?.skillName, "review-tasks");
     await assert.rejects(confirmVoiceAction(original), /expired/);
-    assert.equal(messageLog.length, 3);
+    assert.equal(messageLog.length, 2);
     await confirmVoiceAction(revised.confirmation!.id);
     assert.equal(messageLog.at(-1), "review-tasks: Check the revised patch");
     const canceled = await preparedId(skillFollowUp, actions);
     const cancel = await prepareVoiceAction({ action: "cancel_pending", pendingId: canceled });
     assert.match(cancel.message ?? "", /Canceled/);
     await assert.rejects(confirmVoiceAction(canceled), /expired/);
-    assert.equal(messageLog.length, 4);
+    assert.equal(messageLog.length, 3);
     const afterConfirm = await prepareVoiceAction({
       action: "cancel_pending", pendingId: revised.confirmation!.id,
     });
@@ -278,5 +270,39 @@ test("voice actions require a separate confirmation and retries share one operat
     assert.deepEqual((await prepareVoiceAction({ action: "recall", project: "Demo" })).preferences, []);
     await confirmVoiceAction(await preparedId({ ...globalFields, action: "forget" }));
     assert.deepEqual((await prepareVoiceAction({ ...globalFields, action: "recall" })).preferences, []);
+  });
+});
+
+test("Voice routes task requests to the confirmed project coordinator", async () => {
+  const { withTaskFixture, plantSession } = await import("./task-fixtures.js");
+  const { setProjectCoordinator } = await import("../projects.js");
+  const { prepareVoiceAction, confirmVoiceAction } = await import("../voice-actions.js");
+  const { markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+  const { listQueue } = await import("../session-queue.js");
+  await withTaskFixture([{ id: "main", name: "main", isMain: true }], async (fixture) => {
+    const message = "Create a task called Fix dashboard. Investigate the blank screen.";
+    const request = { action: "message_coordinator", project: "Demo", message };
+    assert.match((await prepareVoiceAction({ ...request, project: "" })).error ?? "", /which project/);
+    assert.match((await prepareVoiceAction(request)).error ?? "", /no available coordinator/);
+    const coordinatorId = "voice-coordinator-test";
+    plantSession(fixture, "main", { id: coordinatorId, status: "active", createdAt: "2026-12-11" });
+    await setProjectCoordinator(fixture.projectId, coordinatorId);
+    markSessionActive(coordinatorId);
+    try {
+      const preview = await prepareVoiceAction(request);
+      assert.equal(preview.confirmation?.title, "Message the coordinator for Demo");
+      assert.equal(preview.confirmation?.detail, message);
+      assert.deepEqual(await listQueue(coordinatorId), []);
+      await confirmVoiceAction(preview.confirmation!.id);
+      await confirmVoiceAction(preview.confirmation!.id);
+      assert.deepEqual((await listQueue(coordinatorId)).map(({ text }) => text), [message]);
+
+      const stale = await prepareVoiceAction(request);
+      await setProjectCoordinator(fixture.projectId, "replacement");
+      await assert.rejects(confirmVoiceAction(stale.confirmation!.id), /coordinator changed/);
+      assert.equal((await listQueue(coordinatorId)).length, 1);
+    } finally {
+      clearSessionRuntime(coordinatorId);
+    }
   });
 });

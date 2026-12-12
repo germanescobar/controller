@@ -36,13 +36,11 @@ export const VOICE_ACTION_TOOL = {
   parameters: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["create", "done", "follow_up", "remember", "correct", "forget", "recall", "cancel_pending"] },
+      action: { type: "string", enum: ["done", "follow_up", "message_coordinator", "remember", "correct", "forget", "recall", "cancel_pending"] },
       replacePending: { type: "boolean", description: "True only when the user asks to revise the open confirmation. Supply the full revised action and retain unchanged details." },
-      project: { type: "string", description: "Project name or ID. Required for creation and project preferences." },
+      project: { type: "string", description: "Project name or ID. Required for coordinator messages and project preferences." },
       task: { type: "string", description: "Task title or ID for done or follow_up" },
-      title: { type: "string", description: "New task title" },
-      description: { type: "string", description: "New task instructions" },
-      message: { type: "string", description: "Exact follow-up for the primary agent" },
+      message: { type: "string", description: "Exact message to send to the task’s primary agent or project coordinator" },
       skill: { type: "string", description: "For follow_up only, the skill name as spoken by the user when they explicitly ask to include it. Controller resolves the closest catalog match." },
       scope: { type: "string", enum: ["global", "project"] },
       key: { type: "string", description: "Short lowercase hyphenated preference name. Recall first to find existing keys." },

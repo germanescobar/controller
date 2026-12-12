@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { getProjects } from "./projects.js";
+import { getProject, getProjects } from "./projects.js";
 import { listTasks, markTaskDone, readTask } from "./tasks.js";
 import { ensureTasksBackfilled } from "./task-backfill.js";
-import { createTaskWithSession } from "./task-create.js";
 import { locateSessionById } from "./session-locator.js";
 import { deleteMemory, listMemory, readMemory, writeMemory, type MemoryScope } from "./memory.js";
+import { withLock } from "./json-registry.js";
 import { listUnifiedSkills } from "./unified-skills.js";
 import { enqueueExternalFollowUp } from "../routes/sessions.js";
 
@@ -16,7 +16,7 @@ type Pending = {
 };
 const pending = new Map<string, Pending>();
 const memoryPrefix = "voice-preference-";
-const defaultActions = { createTaskWithSession, enqueueExternalFollowUp };
+const defaultActions = { enqueueExternalFollowUp };
 
 function preview(title: string, detail: string, execute: Pending["execute"], skillName?: string) {
   for (const [id, entry] of pending) if (entry.expires <= Date.now() && !entry.result) pending.delete(id);
@@ -111,15 +111,25 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
     return { error: matches.length ? "Which project?" : "That project is unavailable.", matches: matches.map(({ name }) => name) };
   }
   const project = matches[0];
-  if (action === "create") {
-    const title = get("title");
-    const description = get("description");
-    if (!project || !title || !description) return { error: "Ask for the project, task title, and instructions." };
-    if (title.length > 200 || description.length > 10_000) return { error: "The title or instructions are too long." };
-    return preview(`Create “${title}” in ${project.name}`, description, async () => {
-      const created = await actions.createTaskWithSession({ projectId: project.id, title, description }, () => {});
-      return { message: `Created “${created.task.title}” in ${project.name}.`, url: created.url };
-    });
+  if (action === "message_coordinator") {
+    if (!project) return { error: "Ask which project’s coordinator should receive the message." };
+    const message = get("message");
+    if (!message || message.length > 10_000) return { error: "Ask for a message of at most 10,000 characters." };
+    const sessionId = project.coordinatorSessionId;
+    const target = sessionId ? await locateSessionById(sessionId) : null;
+    if (!sessionId || !target || target.projectId !== project.id ||
+        target.worktreePath !== project.path || target.session.status === "archived") {
+      return { error: `${project.name} has no available coordinator. Open its Coordinator in Controller first.` };
+    }
+    return preview(`Message the coordinator for ${project.name}`, message, () =>
+      withLock(`coordinator:${project.id}`, async () => {
+        const current = await getProject(project.id);
+        if (current?.coordinatorSessionId !== sessionId) {
+          throw new Error("The project coordinator changed. Ask Voice to prepare the message again.");
+        }
+        await actions.enqueueExternalFollowUp(target, message, "send");
+        return { message: `Queued the message for the coordinator of ${project.name}.` };
+      }));
   }
   if (action === "done" || action === "follow_up") {
     if (!get("task")) return { error: "Ask which task." };
