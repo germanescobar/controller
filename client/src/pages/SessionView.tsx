@@ -88,6 +88,7 @@ import {
   submitSessionUserInput,
   updateSessionTitle,
   fetchSessionQueue,
+  fetchQueueSnapshot,
   enqueueSessionMessage,
   removeSessionQueuedMessage,
   stopSessionMonitor,
@@ -115,7 +116,7 @@ import {
   type ToolApprovalDecision,
 } from "../api.ts";
 import { canonicalProviderId } from "../lib/provider-id.ts";
-import { pendingMessageAfterRefresh, updateSessionTranscript, visibleSessionEvents, type SessionTranscript } from "../lib/session-transcript.ts";
+import { settledSubmissions, transcriptEventKey, pendingMessageAfterRefresh, updateSessionTranscript, visibleSessionEvents, type SessionTranscript } from "../lib/session-transcript.ts";
 import { isStreamVisible } from "../lib/session-stream-visibility.ts";
 import {
   continueEmulatedSteerInBackground,
@@ -169,7 +170,7 @@ import {
 } from "../lib/mobile-composer.ts";
 import { getConversationCountdown } from "../lib/focus-conversation-countdown.ts";
 import { parseFollowUpMarker } from "../lib/follow-up-markers.ts";
-import { useSessionRuntimeState, filterVisibleQueue, isUserQueuedMessage } from "../lib/session-runtime-state.ts";
+import { useSessionRuntimeState, filterVisibleQueue } from "../lib/session-runtime-state.ts";
 
 interface SessionViewProps {
   projectId: string;
@@ -1812,7 +1813,7 @@ function groupEventsForRender(events: AgentEvent[]): EventRenderItem[] {
       group.push(event);
     } else {
       flush();
-      result.push({ kind: "event", key: event.id, event });
+      result.push({ kind: "event", key: transcriptEventKey(event), event });
     }
   }
   flush();
@@ -4251,6 +4252,15 @@ export function SessionView({
   // If discovery itself fails, an existing session can still resume with its
   // own persisted model. A new composer can retry before choosing a model.
   const selectedModel = sessionId && catalog.failed ? savedModel : catalog.selectedModel;
+  // Render the optimistic turn only in its originating view. Keep it
+  // separate from persisted history, which also drives paging and replay.
+  const [optimistic, setOptimistic] = useState<{ scope: typeof catalog.scope; event: AgentEvent }>();
+  const settled = useMemo(() => settledSubmissions(events), [events]);
+  const pendingTurn = optimistic?.scope === catalog.scope && !settled.has(optimistic.event.id)
+    ? optimistic.event : undefined;
+  useEffect(() => {
+    if (optimistic && !pendingTurn) setOptimistic(undefined);
+  }, [optimistic, pendingTurn]);
   const composerReady = catalog.ready && (!!sessionId || !catalog.failed);
   const composerScopeRef = useRef<typeof catalog.scope | null>(null);
   useLayoutEffect(() => {
@@ -4951,6 +4961,7 @@ export function SessionView({
   // Reload the persisted message queue for whichever session this view is
   // bound to. The server owns the queue; this keeps the rendered list and
   // the "promote first enqueued to steer" shortcut in sync.
+  const queueRevision = useRef(0);
   const queueRefreshInFlightRef = useRef(new Set<string>());
   const queueTargetKeyRef = useRef("");
   queueTargetKeyRef.current = `${projectId}:${activeStreamSessionId ?? sessionId ?? ""}`;
@@ -4963,9 +4974,10 @@ export function SessionView({
     const targetKey = `${projectId}:${targetSessionId}`;
     if (queueRefreshInFlightRef.current.has(targetKey)) return;
     queueRefreshInFlightRef.current.add(targetKey);
+    const revision = queueRevision.current;
     try {
       const nextQueue = await fetchSessionQueue(projectId, targetSessionId);
-      if (queueTargetKeyRef.current === targetKey) setQueue(nextQueue);
+      if (queueTargetKeyRef.current === targetKey && revision === queueRevision.current) setQueue(nextQueue);
     } catch {
       // A missing/unreadable queue is treated as empty — non-fatal.
     } finally {
@@ -4984,8 +4996,9 @@ export function SessionView({
   // Generated follow-ups live in the focus panel; the composer shows
   // messages the user typed while the current turn was running.
   const visibleQueue = useMemo(
-    () => filterVisibleQueue(queue),
-    [queue],
+    () => filterVisibleQueue(queue).filter(item => !item.submissionId ||
+      (item.submissionId !== pendingTurn?.id && !settled.has(item.submissionId))),
+    [queue, pendingTurn, settled],
   );
 
   // Reflect server-driven runs for the viewed session. The server drains the
@@ -5059,12 +5072,23 @@ export function SessionView({
         // a final idle sample can stop polling with a pre-completion history.
         const runtimeRequest = fetchActiveRuntimes();
         if (isCoordinator) await runtimeRequest;
+        // Read placement before history. If a row has drained, the subsequent
+        // history read can replace the bubble in the same render.
+        const placement = pendingTurn && !enqueueInFlight.current
+          ? await fetchQueueSnapshot(projectId, sessionId, pendingTurn.id)
+          : undefined;
         const [evts, runtimes] = await Promise.all([
           fetchEvents(projectId, sessionId, worktreeId),
           runtimeRequest,
         ]);
         if (cancelled || streamGeneration !== streamGenerationRef.current) return;
         commitEvents(sessionId, evts);
+        const replacePending = placement?.waiting || placement?.pending === false;
+        if (placement && replacePending) {
+          queueRevision.current += 1;
+          setQueue(placement.queue);
+          setOptimistic(undefined);
+        }
         const isActive = runtimes.some(
           (entry) => entry.sessionId === sessionId && entry.active,
         );
@@ -5101,7 +5125,11 @@ export function SessionView({
             );
             return;
           }
-          setStreaming(false);
+          // A receipt can precede provider startup. Keep polling through
+          // idle samples until the matching event (or skip error) arrives.
+          if (!pendingTurn || replacePending || settledSubmissions(evts).has(pendingTurn.id)) {
+            setStreaming(false);
+          }
           setPendingMessage((current) =>
             pendingMessageAfterRefresh(
               current, evts, pendingMessageAfterEventIdRef.current, pendingSentMessageRef.current
@@ -5138,7 +5166,7 @@ export function SessionView({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady, isCoordinator]);
+  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady, isCoordinator, pendingTurn?.id]);
 
   // Track current session and manage stream visibility on session switch
   useLayoutEffect(() => {
@@ -5251,10 +5279,10 @@ export function SessionView({
   // visible before the browser paints the next frame, which prevents a
   // single-frame flash of the chat scrolled away from the user's message.
   useLayoutEffect(() => {
-    if (!pendingMessage) return;
+    if (!pendingMessage && !pendingTurn) return;
     if (!stickToBottomRef.current) return;
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
-  }, [pendingMessage]);
+  }, [pendingMessage, pendingTurn?.id]);
 
   // Bumped on every session change. In-flight "load earlier" fetches
   // snapshot the current generation when they start; a late-arriving
@@ -6686,9 +6714,19 @@ export function SessionView({
     const skillNames = activeSkills.map((s) => s.name);
     const agentMessage = buildSkillAgentText(skillNames, rawText);
     const visibleMessage = buildSkillHistoryText(skillNames, rawText);
+    const optimisticTurn = id && !streaming && !pendingTurn ? {
+      id, sessionId: targetSessionId, timestamp: new Date().toISOString(),
+      type: "user_message", data: { text: visibleMessage, submissionId: id },
+    } : undefined;
+    if (optimisticTurn) setOptimistic({ scope: catalog.scope, event: optimisticTurn });
     try {
       const uploadedAttachments = await uploadComposerAttachments();
       if (composerScopeRef.current !== catalog.scope) return;
+      if (optimisticTurn && uploadedAttachments.length) {
+        setOptimistic({ scope: catalog.scope, event: {
+          ...optimisticTurn, data: { ...optimisticTurn.data, attachments: uploadedAttachments },
+        } });
+      }
       const mentions = activeMentions.slice();
       const selections = activeSelections.slice();
       const input: QueuedMessageInput = {
@@ -6716,8 +6754,11 @@ export function SessionView({
         // Enter to enqueue.
         selections,
       };
-      const queued = await enqueueSessionMessage(projectId, targetSessionId, input);
+      const receipt = await enqueueSessionMessage(projectId, targetSessionId, input);
       if (composerScopeRef.current !== catalog.scope) return;
+      queueRevision.current += 1;
+      const queued = receipt.message ?? receipt.existing;
+      if (optimisticTurn && receipt.waiting) setOptimistic(undefined);
       if (queued) {
         setQueue((prev) => prev.some((item) => item.id === queued.id) ? prev : [...prev, queued]);
       } else {
@@ -6736,6 +6777,7 @@ export function SessionView({
       }
     } catch (error) {
       if (composerScopeRef.current !== catalog.scope) return;
+      if (optimisticTurn) setOptimistic(undefined);
       setAttachmentError(
         error instanceof Error ? error.message : "Failed to enqueue message"
       );
@@ -6877,8 +6919,8 @@ export function SessionView({
   // text, or the first user-typed queued message when the composer is empty
   // ("promote queued to steer"). Codex steers natively; Claude/Anita stop the
   // run and resume with the steer text via the stream's `done` handler.
-  const steerableQueuedMessage = queue.find((item) =>
-    isUserQueuedMessage(item) && Boolean(parseSkillMarkers(item.text).text.trim())
+  const steerableQueuedMessage = visibleQueue.find((item) =>
+    Boolean(parseSkillMarkers(item.text).text.trim())
   );
   const handleSteer = async () => {
     if (!composerReady) return;
@@ -7698,7 +7740,10 @@ export function SessionView({
       });
   const waitingForToolApproval =
     pendingToolApprovalFromStream || Boolean(pendingToolApproval);
-  const eventRenderItems = useMemo(() => groupEventsForRender(events), [events]);
+  const eventRenderItems = useMemo(
+    () => groupEventsForRender(pendingTurn ? [...events, pendingTurn] : events),
+    [events, pendingTurn],
+  );
   const streamRenderItems = useMemo(
     () => groupStreamItemsForRender(visibleStreamItems),
     [visibleStreamItems]

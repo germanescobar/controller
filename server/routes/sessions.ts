@@ -105,6 +105,7 @@ import {
   removeFromQueue,
   dequeueFirst,
   firstReadyQueuedMessage,
+  nextQueuedMessage,
   deferQueuedMessage,
   resolveQueuedMessage,
   clearQueue,
@@ -2092,6 +2093,7 @@ async function launchSessionStream(
         type: "user_message",
         data: {
           text: historyText,
+          submissionId: activeSubmissionId(req),
           ...(skillMarker ? { skillName: skillMarker.skillName } : {}),
           attachments: attachments.map((attachment) =>
             attachmentPublicMetadata(req.params.projectId, worktreeId, attachment)
@@ -2709,6 +2711,19 @@ function activeSubmissionId(req: Request) {
   return message?.origin === "user" ? message.submissionId : undefined;
 }
 
+// Selection precedes runtime registration, and notifications are hidden
+// from the client. Publish the selection under the same lock as enqueue.
+const startingTurns = new Map<string, QueuedMessage>();
+
+function waitsForTurn(sessionId: string, item: QueuedMessage, queue: QueuedMessage[]) {
+  const runtime = getSessionRuntime(sessionId);
+  if (runtime.active) return !item.submissionId || runtime.submissionId !== item.submissionId;
+  const starting = startingTurns.get(sessionId);
+  if (starting) return starting.id !== item.id;
+  const head = nextQueuedMessage(queue);
+  return !!head && head.id !== item.id;
+}
+
 async function advanceSessionQueue(
   projectId: string,
   worktreeId: string,
@@ -2716,13 +2731,23 @@ async function advanceSessionQueue(
 ): Promise<void> {
   let next: QueuedMessage | null;
   try {
-    next = await dequeueFirst(sessionId, { retainCodex: true });
+    next = await dequeueFirst(sessionId, {
+      retainCodex: true,
+      onSelected: (message) => startingTurns.set(sessionId, message),
+    });
   } catch (error) {
     console.error(`[session] failed to dequeue queued message (session=${sessionId}):`, error);
     return;
   }
   if (!next) return;
+  try {
+    await runQueuedTurn(projectId, worktreeId, sessionId, next);
+  } finally {
+    if (startingTurns.get(sessionId) === next) startingTurns.delete(sessionId);
+  }
+}
 
+async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: string, next: QueuedMessage) {
   const sink = makeHeadlessStreamResponse();
   let threw = false;
   const request = makeHeadlessStreamRequest(projectId, worktreeId, sessionId, next);
@@ -2880,6 +2905,7 @@ async function recordQueueAdvanceFailure(
       timestamp: new Date().toISOString(),
       type: "error",
       data: {
+        submissionId: message.submissionId,
         text: `Skipped a queued message that could not be started: "${preview}"`,
       },
     });
@@ -3126,6 +3152,7 @@ async function streamCodexPlanSession(
         type: "user_message",
         data: {
           text: historyText,
+          submissionId: activeSubmissionId(req),
           ...(skillMarker ? { skillName: skillMarker.skillName } : {}),
           attachments: attachments.map((attachment) =>
             attachmentPublicMetadata(projectId, worktreeId, attachment)
@@ -3746,7 +3773,25 @@ sessionsRouter.get(
       return;
     }
     try {
-      const queue = await listQueue(req.params.sessionId);
+      const { sessionId } = req.params;
+      const { submissionId } = req.query;
+      if (project.coordinatorSessionId === sessionId && typeof submissionId === "string" && submissionId) {
+        const snapshot = await withSessionQueueTransaction(sessionId, async (transaction) => {
+          const items = await transaction.list();
+          const item = items.find(entry => entry.submissionId === submissionId);
+          // Non-Codex dispatch can remove the row before writing history.
+          const running = startingTurns.get(sessionId)?.submissionId === submissionId ||
+            getSessionRuntime(sessionId).submissionId === submissionId;
+          return {
+            queue: items.filter(entry => !entry.verification?.notify),
+            pending: !!item || running,
+            waiting: !!item && waitsForTurn(sessionId, item, items),
+          };
+        });
+        res.json(snapshot);
+        return;
+      }
+      const queue = await listQueue(sessionId);
       res.json({ queue: queue.filter((message) => !message.verification?.notify) });
     } catch (error) {
       res.status(400).json({
@@ -3785,15 +3830,21 @@ sessionsRouter.post(
           res.status(400).json({ error: "Invalid submission ID" });
           return;
         }
-        const message = await withSessionQueueTransaction(sessionId, async (queue) => {
-          if (submissionId && await queue.hasSubmission(submissionId)) return null;
+        const receipt = await withSessionQueueTransaction(sessionId, async (queue) => {
+          const items = await queue.list();
+          const existing = submissionId && items.find(item => item.submissionId === submissionId);
+          if (existing) {
+            return { message: null, existing, waiting: waitsForTurn(sessionId, existing, items) };
+          }
+          if (submissionId && await queue.hasSubmission(submissionId)) return { message: null };
           const session = await getSession(main.path, sessionId);
           if (!session || session.status === "archived") throw new Error("Coordinator unavailable");
           await queue.clearPause();
-          return queue.enqueue({ ...input, submissionId });
+          const message = await queue.enqueue({ ...input, submissionId });
+          return { message, waiting: waitsForTurn(sessionId, message, [...items, message]) };
         });
-        if (message) void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
-        res.json({ message });
+        if (receipt.message) void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
+        res.json(receipt);
         return;
       }
       const message = await enqueueMessage(sessionId, input);

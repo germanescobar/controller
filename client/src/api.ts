@@ -717,6 +717,7 @@ export async function steerSession(
 
 /** A message enqueued to run after the active turn completes (see issue #113). */
 export interface QueuedMessage {
+  submissionId?: string;
   id: string;
   origin?: "user" | "wake" | "goal" | "send" | "monitor";
   text: string;
@@ -739,7 +740,6 @@ export interface QueuedMessage {
 }
 
 export interface QueuedMessageInput extends Omit<QueuedMessage, "id" | "createdAt"> {
-  submissionId?: string;
   /**
    * File/directory mentions from the composer's `@` picker (issue #312).
    * The orchestrator snapshots the chip stack at enqueue time and the
@@ -768,20 +768,31 @@ export async function fetchSessionQueue(
   projectId: string,
   sessionId: string
 ): Promise<QueuedMessage[]> {
+  return (await fetchQueueSnapshot(projectId, sessionId)).queue;
+}
+
+export async function fetchQueueSnapshot(projectId: string, sessionId: string, submissionId?: string) {
+  const query = submissionId ? `?submissionId=${encodeURIComponent(submissionId)}` : "";
   const res = await fetch(
-    `${BASE}/projects/${projectId}/sessions/${sessionId}/queue`,
+    `${BASE}/projects/${projectId}/sessions/${sessionId}/queue${query}`,
     { signal: AbortSignal.timeout(10_000) },
   );
   await throwIfNotOk(res, "Failed to fetch message queue");
-  const body = (await res.json()) as { queue?: QueuedMessage[] };
-  return body.queue ?? [];
+  const body = (await res.json()) as { queue?: QueuedMessage[]; pending?: boolean; waiting?: boolean };
+  return { ...body, queue: body.queue ?? [] };
+}
+
+export interface QueueReceipt {
+  message: QueuedMessage | null;
+  existing?: QueuedMessage;
+  waiting?: boolean;
 }
 
 export async function enqueueSessionMessage(
   projectId: string,
   sessionId: string,
   input: QueuedMessageInput
-): Promise<QueuedMessage | null> {
+): Promise<QueueReceipt> {
   const res = await fetch(
     `${BASE}/projects/${projectId}/sessions/${sessionId}/queue`,
     {
@@ -792,8 +803,7 @@ export async function enqueueSessionMessage(
   );
   await throwIfNotOk(res, "Failed to enqueue message");
   // Null acknowledges an already accepted submission without re-adding a queue row.
-  const body = (await res.json()) as { message: QueuedMessage | null };
-  return body.message;
+  return res.json();
 }
 
 export async function removeSessionQueuedMessage(
