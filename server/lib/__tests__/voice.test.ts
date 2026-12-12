@@ -142,6 +142,13 @@ test("voice reads archived worktree history and retains transitions between poll
           row.event?.status === "agent turn finished").doneAt, undefined);
         assert.ok(reported.some((row: { event?: { status: string } }) => row.event?.status === "agent needs your input"));
         assert.ok(reported.every((row: { pr: string }) => row.pr === "no linked PR"));
+        await markTaskDone(task.id);
+        recordSessionAttentionEvent("history", {
+          type: "run.completed", status: "completed", sessionId: "history", stopReason: "completed",
+          timestamp: "2026-12-11T02:00:00Z",
+        });
+        assert.deepEqual((await get("/voice/updates")).filter((row: { event?: object }) => row.event), []);
+
       } finally {
         clearSessionRuntime("history");
       }

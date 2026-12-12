@@ -65,7 +65,7 @@ voiceRouter.get("/updates", async (_req, res) => {
     const project = names.get(task.projectId);
     if (!task.primarySessionId || project === undefined) return [];
     const transitions = taskStatusTransitions(task).filter(({ kind }) => kind === "ready");
-    const taskTurns = turns.filter(({ sessionId }) => task.sessionIds.includes(sessionId));
+    const taskTurns = task.doneAt ? [] : turns.filter(({ sessionId }) => task.sessionIds.includes(sessionId));
     const attention: NonNullable<VoiceTaskState["event"]>[] = task.doneAt ? [] : task.sessionIds.flatMap((sessionId) => {
       const runtime = getSessionRuntime(sessionId);
       const input = runtime.awaitingUserInput;
