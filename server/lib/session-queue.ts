@@ -19,6 +19,7 @@ import {
 
 export interface QueuedMessage {
   id: string;
+  submissionId?: string;
   verification?: { taskId: string; attempt: string; notify: boolean };
   /** Backoff for a retryable pre-start provider conflict. */
   retryAfter?: string;
@@ -74,6 +75,7 @@ export type QueuePauseReason = "cancelled" | "user_input";
 
 export interface SessionQueueTransaction {
   list(): Promise<QueuedMessage[]>;
+  hasSubmission(id: string): Promise<boolean>;
   enqueue(input: QueuedMessageInput): Promise<QueuedMessage>;
   clearPause(): Promise<void>;
   clear(): Promise<void>;
@@ -87,6 +89,16 @@ export function withSessionQueueTransaction<T>(
   return withLock(sessionId, () =>
     run({
       list: () => readQueue(sessionId),
+      hasSubmission: async (id) => {
+        if ((await readQueue(sessionId)).some((item) => item.submissionId === id)) return true;
+        try {
+          const receipts = await fs.readFile(receiptFile(sessionId), "utf8");
+          return receipts.split("\n").includes(id);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw error;
+        }
+      },
       enqueue: (input) => enqueueUnlocked(sessionId, input),
       clearPause: () => clearQueuePauseUnlocked(sessionId),
       clear: () => clearQueueUnlocked(sessionId),
@@ -151,9 +163,11 @@ export async function removeFromQueue(
 ): Promise<boolean> {
   return withLock(sessionId, async () => {
     const queue = await readQueue(sessionId);
-    const next = queue.filter((message) => message.id !== messageId);
-    if (next.length === queue.length) return false;
-    await writeQueue(sessionId, next);
+    const index = queue.findIndex((message) => message.id === messageId);
+    if (index === -1) return false;
+    await rememberSubmission(sessionId, queue[index]);
+    queue.splice(index, 1);
+    await writeQueue(sessionId, queue);
     return true;
   });
 }
@@ -185,6 +199,7 @@ export async function resolveQueuedMessage<T>(
     const message = queue[index];
     const resolution = await resolve(message);
     if (resolution.remove) {
+      await rememberSubmission(sessionId, message);
       queue.splice(index, 1);
       await writeQueue(sessionId, queue);
     }
@@ -221,6 +236,7 @@ export async function dequeueFirst(
     const first = firstReadyQueuedMessage(queue);
     if (!first) return null;
     if (!options.retainCodex || (first.provider !== "codex" && !first.verification)) {
+      await rememberSubmission(sessionId, first);
       queue.splice(queue.indexOf(first), 1);
       await writeQueue(sessionId, queue);
     }
@@ -257,8 +273,22 @@ export async function clearQueue(sessionId: string): Promise<void> {
 async function clearQueueUnlocked(sessionId: string): Promise<void> {
   await Promise.all([
     fs.rm(sessionQueueFile(sessionId), { force: true }),
+    fs.rm(receiptFile(sessionId), { force: true }),
     clearQueuePauseUnlocked(sessionId),
   ]);
+}
+
+// While queued, the item itself is the receipt. Under the same session
+// lock, record its opaque ID before removal so a disconnected client can
+// retry even during provider startup or after a server restart.
+function receiptFile(sessionId: string): string {
+  return sessionQueueFile(sessionId) + ".receipts";
+}
+
+async function rememberSubmission(sessionId: string, message: QueuedMessage): Promise<void> {
+  if (message.submissionId) {
+    await fs.appendFile(receiptFile(sessionId), message.submissionId + "\n");
+  }
 }
 
 function queuePauseFile(sessionId: string): string {

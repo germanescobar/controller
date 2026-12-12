@@ -4217,8 +4217,20 @@ export function SessionView({
     () => ({ message, composerAttachments, activeSkills, activeMentions, activeSelections }),
     [message, composerAttachments, activeSkills, activeMentions, activeSelections],
   );
+  // An unchanged draft can be retried after a lost POST response. Editing
+  // or clearing it starts a new submission, even for identical later text.
+  const submissionId = useRef(initialComposerDraft.submissionId);
+  const submissionKey = useRef(composerDraftKey);
   const latestComposer = useRef(composerSnapshot);
-  latestComposer.current = composerSnapshot;
+  useLayoutEffect(() => {
+    if (submissionKey.current !== composerDraftKey) {
+      submissionKey.current = composerDraftKey;
+      submissionId.current = loadComposerDraft(composerDraftKey).submissionId;
+    } else if (latestComposer.current !== composerSnapshot) {
+      submissionId.current = undefined;
+    }
+    latestComposer.current = composerSnapshot;
+  }, [composerDraftKey, composerSnapshot]);
   const composerHasDraftRef = useRef(false);
   composerHasDraftRef.current = Boolean(
     message || composerAttachments.length || activeSkills.length ||
@@ -4634,7 +4646,7 @@ export function SessionView({
       clearComposerDraft(composerDraftKey);
       return;
     }
-    const draft: ComposerDraft = { text: message, skills: activeSkills };
+    const draft: ComposerDraft = { text: message, skills: activeSkills, submissionId: submissionId.current };
     // The agent + run options are only user-chosen (and thus worth restoring)
     // on the new-session view. For existing sessions these come from the
     // persisted session, so we don't mirror them into the draft.
@@ -4650,6 +4662,7 @@ export function SessionView({
   }, [
     message,
     activeSkills,
+    composerSnapshot,
     composerDraftKey,
     steerInProgress,
     sessionId,
@@ -4757,7 +4770,8 @@ export function SessionView({
   useEffect(() => {
     if (!providerReady) {
       setAvailableSkills([]);
-      setActiveSkills([]);
+      // The restored draft belongs to this view. Wait for its catalog
+      // before deciding whether any chips actually need removing.
       return;
     }
     const cwd = activeWorktree?.path ?? project?.path ?? "";
@@ -4768,16 +4782,15 @@ export function SessionView({
         setAvailableSkills(skills);
         // Drop any active skills that no longer exist in the new catalog
         // (provider switch, worktree switch) so we don't send a stale name.
-        setActiveSkills((current) =>
-          current.filter((skill) =>
-            skills.some((entry) => entry.name === skill.name)
-          )
-        );
+        setActiveSkills((current) => {
+          const valid = current.filter((skill) => skills.some((entry) => entry.name === skill.name));
+          return valid.length === current.length ? current : valid;
+        });
       })
       .catch(() => {
         if (cancelled) return;
         setAvailableSkills([]);
-        setActiveSkills([]);
+        setActiveSkills((current) => current.length ? [] : current);
       });
     return () => {
       cancelled = true;
@@ -6665,6 +6678,8 @@ export function SessionView({
     if (!targetSessionId || enqueueInFlight.current) return;
     if (!validateComposerAttachments()) return;
     enqueueInFlight.current = true;
+    const id = isCoordinator ? (submissionId.current ??= makeClientId("send")) : undefined;
+    if (id) saveComposerDraft(composerDraftKey, { text, skills: activeSkills, submissionId: id });
     setAttachmentError(null);
     const rawText = text.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
     const skillNames = activeSkills.map((s) => s.name);
@@ -6676,6 +6691,7 @@ export function SessionView({
       const mentions = activeMentions.slice();
       const selections = activeSelections.slice();
       const input: QueuedMessageInput = {
+        submissionId: id,
         text: agentMessage,
         visibleText: visibleMessage,
         origin: "user",
@@ -6701,7 +6717,11 @@ export function SessionView({
       };
       const queued = await enqueueSessionMessage(projectId, targetSessionId, input);
       if (composerScopeRef.current !== catalog.scope) return;
-      setQueue((prev) => prev.some((item) => item.id === queued.id) ? prev : [...prev, queued]);
+      if (queued) {
+        setQueue((prev) => prev.some((item) => item.id === queued.id) ? prev : [...prev, queued]);
+      } else {
+        void refreshQueue();
+      }
       // Never erase edits made while awaiting the durable receipt.
       if (latestComposer.current === composerSnapshot) clearComposer();
       if (isCoordinator) {

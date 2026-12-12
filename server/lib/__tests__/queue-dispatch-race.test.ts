@@ -17,6 +17,7 @@ import { enqueue, getQueuePause, listQueue, pauseQueue } from "../session-queue.
 import {
   claimSessionRunStart,
   getSessionRuntime,
+  hasLiveSessionRunLease,
   releaseSessionRunLease,
   releaseSessionRunStart,
 } from "../session-runtime.js";
@@ -80,6 +81,13 @@ printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}","timestamp":"
 
   const app = express();
   app.use(express.json());
+  app.use((req, res, next) => {
+    // Simulate disconnect precisely when the route has accepted the POST.
+    if (req.get("x-drop-receipt")) {
+      res.json = () => { res.destroy(); return res; };
+    }
+    next();
+  });
   app.use("/api/sessions", sendBySessionIdRouter);
   app.use("/api/projects", sessionsRouter);
   const server = http.createServer(app);
@@ -393,8 +401,8 @@ test("a malformed queue does not keep a completed stream open", async () => {
   });
 });
 
-for (const timing of ["before", "during", "at publication of", "after"] as const) {
-  test(`coordinator Send ${timing} verification notification processes both turns once`, async () => {
+for (const timing of ["before", "during", "at publication of", "after", "with lost receipt during"] as const) {
+  test(`coordinator Send ${timing} verification notification processes both turns once`, async (t) => {
     await withDispatchEnv(async ({ projectId, worktreeId, projectPath, sessionId, startsFile, baseUrl }) => {
       await run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
         "commit", "--allow-empty", "-m", "initial"], { cwd: projectPath });
@@ -422,12 +430,16 @@ echo '{"type":"assistant.text.delta","text":"'"$reply"'"}'
 echo '{"type":"run.completed","sessionId":"${sessionId}"}'
 `);
       const url = `${baseUrl}/api/projects/${projectId}/sessions`;
-      const send = async () => {
+      const send = async (dropReceipt = false) => {
         const response = await fetch(`${url}/${sessionId}/queue`, {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ origin: "user", provider: "anita", model: "", text: "My question" }),
+          method: "POST",
+          headers: { "content-type": "application/json", ...(dropReceipt ? { "x-drop-receipt": "1" } : {}) },
+          body: JSON.stringify({
+            origin: "user", provider: "anita", model: "", text: "My question", submissionId: "send-original",
+          }),
         });
         assert.equal(response.status, 200);
+        return (await response.json()).message;
       };
       const waitUntil = async (condition: () => Promise<boolean>) => {
         const deadline = Date.now() + 5000;
@@ -447,19 +459,40 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
         assert.deepEqual((await (await fetch(`${url}/${sessionId}/queue`)).json()).queue, []);
         await send();
       }
+      if (timing === "with lost receipt during") {
+        await assert.rejects(send(true), /fetch failed/);
+        assert.equal(await send(), null, "retry while waiting must acknowledge the existing submission");
+        assert.equal((await listQueue(sessionId)).filter((item) => item.origin === "user").length, 1);
+      }
       if (timing === "at publication of") {
-        // Start the POST synchronously with publication, before the
-        // notification receipt is removed and the run lease released.
-        let submitted: Promise<void> | undefined;
+        // Publication is synchronous. Block the owner's lease cleanup until
+        // the HTTP handler has acknowledged the POST, even on slow machines.
+        const releaseFile = path.join(await fs.realpath(sessionQueuesDir()), sessionId + ".run.lock.json");
+        const remove = fs.rm;
+        let published = false;
+        let releasing = false;
+        let resumeRelease!: () => void;
+        const accepted = new Promise<void>((resolve) => { resumeRelease = resolve; });
         const unsubscribe = subscribeProjectEvents((event) => {
-          if (event.type === "session_updated" && event.sessionId === sessionId) submitted ??= send();
+          if (event.type === "session_updated" && event.sessionId === sessionId) published = true;
+        });
+        t.after(unsubscribe);
+        t.mock.method(fs, "rm", async (file: Parameters<typeof remove>[0], options?: Parameters<typeof remove>[1]) => {
+          if (file === releaseFile) {
+            releasing = true;
+            await accepted;
+          }
+          return remove(file, options);
         });
         try {
           await fs.writeFile(gate, "");
-          await waitUntil(async () => !!submitted);
-          await submitted;
+          await waitUntil(async () => releasing);
+          assert.ok(published);
+          assert.ok(await send());
+          assert.equal(await hasLiveSessionRunLease(sessionId), true);
+          assert.deepEqual((await listQueue(sessionId)).map((item) => item.text), ["My question"]);
         } finally {
-          unsubscribe();
+          resumeRelease();
         }
       } else {
         await fs.writeFile(gate, "");
@@ -471,6 +504,10 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
       await waitUntil(async () => !getSessionRuntime(sessionId).active &&
         !(await listQueue(sessionId)).length && (await getEvents(projectPath, sessionId))
           .filter((event) => event.type === "assistant_response").length === 2);
+      if (timing === "with lost receipt during") {
+        assert.equal(await send(), null, "reloading the draft after drain must not dispatch a second turn");
+        assert.deepEqual(await listQueue(sessionId), []);
+      }
       assert.deepEqual((await fs.readFile(startsFile, "utf8")).trim().split("\n"),
         timing === "before" ? ["Answered", "Verified"] : ["Verified", "Answered"]);
       for (const suffix of ["", "&limit=100"]) {

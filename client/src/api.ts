@@ -735,6 +735,7 @@ export interface QueuedMessage {
 }
 
 export interface QueuedMessageInput extends Omit<QueuedMessage, "id" | "createdAt"> {
+  submissionId?: string;
   /**
    * File/directory mentions from the composer's `@` picker (issue #312).
    * The orchestrator snapshots the chip stack at enqueue time and the
@@ -776,7 +777,7 @@ export async function enqueueSessionMessage(
   projectId: string,
   sessionId: string,
   input: QueuedMessageInput
-): Promise<QueuedMessage> {
+): Promise<QueuedMessage | null> {
   const res = await fetch(
     `${BASE}/projects/${projectId}/sessions/${sessionId}/queue`,
     {
@@ -786,7 +787,8 @@ export async function enqueueSessionMessage(
     }
   );
   await throwIfNotOk(res, "Failed to enqueue message");
-  const body = (await res.json()) as { message: QueuedMessage };
+  // Null acknowledges an already accepted submission without re-adding a queue row.
+  const body = (await res.json()) as { message: QueuedMessage | null };
   return body.message;
 }
 

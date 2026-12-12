@@ -3733,13 +3733,19 @@ sessionsRouter.post(
           res.status(404).json({ error: "Coordinator worktree unavailable" });
           return;
         }
+        const { submissionId } = req.body;
+        if (submissionId !== undefined && (typeof submissionId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))) {
+          res.status(400).json({ error: "Invalid submission ID" });
+          return;
+        }
         const message = await withSessionQueueTransaction(sessionId, async (queue) => {
+          if (submissionId && await queue.hasSubmission(submissionId)) return null;
           const session = await getSession(main.path, sessionId);
           if (!session || session.status === "archived") throw new Error("Coordinator unavailable");
           await queue.clearPause();
-          return queue.enqueue(input);
+          return queue.enqueue({ ...input, submissionId });
         });
-        void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
+        if (message) void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
         res.json({ message });
         return;
       }

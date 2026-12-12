@@ -234,3 +234,22 @@ test("legacy autonomous entries remain inert when a user message arrives", async
     assert.equal((await listQueue("s1")).length, 2);
   });
 });
+
+test("coordinator receipts survive provider handoff and are scoped to a session and submission", async () => {
+  await withTempHome(async () => {
+    const seen = (session: string, id: string) =>
+      withSessionQueueTransaction(session, (queue) => queue.hasSubmission(id));
+    const message = await enqueue("s1", { ...input("again"), provider: "codex", submissionId: "first" });
+    assert.equal(await seen("s1", "first"), true);
+    await dequeueFirst("s1", { retainCodex: true });
+    await removeFromQueue("s1", message.id);
+    assert.equal(await seen("s1", "first"), true);
+    assert.equal(await seen("s2", "first"), false);
+    assert.equal(await seen("s1", "second"), false);
+    await enqueue("s1", { ...input("again"), submissionId: "second" });
+    assert.equal((await dequeueFirst("s1"))?.submissionId, "second");
+    assert.equal(await seen("s1", "second"), true);
+    await clearQueue("s1");
+    assert.equal(await seen("s1", "first"), false);
+  });
+});
