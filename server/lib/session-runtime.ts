@@ -21,6 +21,7 @@ export interface SessionRuntimeState {
   active: boolean;
   provider?: string;
   child?: ChildProcess;
+  submissionId?: string;
   metadata?: SessionRuntimeMetadata;
   /**
    * Tool approvals awaiting the user's decision on the live process, keyed by
@@ -157,6 +158,7 @@ export function markSessionInactive(sessionId: string) {
       ...runtime,
       active: false,
       child: undefined,
+      submissionId: undefined,
       pendingApprovals: undefined,
     });
     if (runtime.active && runtime.metadata?.isCoordinator) {

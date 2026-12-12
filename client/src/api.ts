@@ -680,12 +680,13 @@ export async function stopSession(
   projectId: string,
   sessionId: string,
   worktreeId?: string
-): Promise<void> {
+): Promise<{ submissionId?: string }> {
   const res = await fetch(
     `${BASE}/projects/${projectId}/sessions/${sessionId}/stop${withWorktree(worktreeId)}`,
     { method: "POST" }
   );
   await throwIfNotOk(res, "Failed to stop session");
+  return res.json();
 }
 
 type SteerSessionResult =

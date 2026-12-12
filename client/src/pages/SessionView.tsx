@@ -146,7 +146,7 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
-import { getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
+import { CoordinatorPrompts, getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3836,6 +3836,7 @@ export function SessionView({
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
+  const coordinatorPrompts = useMemo(() => new CoordinatorPrompts(), [projectId, worktreeId, sessionId]);
   const stoppedPromptRef = useRef<StoppedPrompt | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
@@ -6722,6 +6723,7 @@ export function SessionView({
       } else {
         void refreshQueue();
       }
+      if (id) coordinatorPrompts.remember(id, text, { projectId, worktreeId, sessionId: targetSessionId });
       // Never erase edits made while awaiting the durable receipt.
       if (latestComposer.current === composerSnapshot) clearComposer();
       if (isCoordinator) {
@@ -6765,7 +6767,14 @@ export function SessionView({
       const stopContext = targetMatchesStreamContext(sendContextRef.current, {
         projectId, worktreeId, sessionId: targetSessionId,
       }) ? sendContextRef.current : null;
-      await stopSession(projectId, targetSessionId, worktreeId);
+      const generation = streamGenerationRef.current;
+      const stopped = await stopSession(projectId, targetSessionId, worktreeId);
+      if (isCoordinator) {
+        const text = coordinatorPrompts.restore(stopped.submissionId, generation,
+          streamGenerationRef.current, currentViewRef.current, composerHasDraftRef.current);
+        if (text !== null) setMessage((draft) => draft || text);
+        return;
+      }
       const restoredText = getStoppedPromptText(
         prompt,
         streamGenerationRef.current,
@@ -6965,7 +6974,7 @@ export function SessionView({
     // steer can't race the stop+resume.
     steerInProgressRef.current = true;
     setSteerInProgress(true);
-    const stopRequest = stopSession(projectId, targetSessionId, worktreeId);
+    const stopRequest = stopSession(projectId, targetSessionId, worktreeId).then(() => undefined);
     pendingSteerRef.current = {
       projectId,
       sessionId: targetSessionId,

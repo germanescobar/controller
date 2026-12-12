@@ -451,6 +451,7 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
       if (timing === "before") await send();
       else await dispatchTaskVerification(task.id);
       await waitUntil(async () => fs.stat(startsFile).then(() => true, () => false));
+      assert.equal(getSessionRuntime(sessionId).submissionId, timing === "before" ? "send-original" : undefined);
       if (timing === "before") await dispatchTaskVerification(task.id);
       if (timing === "during") {
         // An idle client that has not polled the runtime yet used to lose this send.
@@ -521,3 +522,37 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
     });
   });
 }
+
+test("Stop identifies the active coordinator submission even with another send waiting", async () => {
+  await withDispatchEnv(async ({ projectId, worktreeId, sessionId, baseUrl, startsFile, projectPath }) => {
+    await setProjectCoordinator(projectId, sessionId);
+    const url = `${baseUrl}/api/projects/${projectId}/sessions/${sessionId}`;
+    await fs.writeFile(path.join(path.dirname(startsFile), "bin", "anita"), `#!/bin/bash
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+exec sleep 10
+`);
+    const send = async (submissionId: string) => {
+      const response = await fetch(url + "/queue", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ origin: "user", provider: "anita", model: "", text: "same", submissionId }),
+      });
+      assert.equal(response.status, 200);
+    };
+    await send("running");
+    const deadline = Date.now() + 5000;
+    while (!(await getEvents(projectPath, sessionId)).some(event => event.type === "user_message")) {
+      if (Date.now() > deadline) assert.fail("provider did not start");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await send("waiting");
+    await pauseQueue(sessionId, "cancelled");
+    const response = await fetch(url + "/stop?worktreeId=" + worktreeId, { method: "POST" });
+    assert.deepEqual(await response.json(), { ok: true, submissionId: "running" });
+    assert.equal(getSessionRuntime(sessionId).submissionId, undefined);
+    assert.deepEqual((await listQueue(sessionId)).map(item => item.submissionId), ["waiting"]);
+    while (await hasLiveSessionRunLease(sessionId)) {
+      if (Date.now() > deadline) assert.fail("stop did not release lease");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+});
