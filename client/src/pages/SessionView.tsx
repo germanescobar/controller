@@ -146,7 +146,7 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
-import { CoordinatorPrompts, getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
+import { historyDirection, moveHistory, sentMessages, type HistoryCursor } from "../lib/composer-history.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3789,7 +3789,13 @@ export function SessionView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
-  const [message, setMessage] = useState(initialComposerDraft.text);
+  const [draftText, setDraftText] = useState(initialComposerDraft.text);
+  const [history, setHistory] = useState<HistoryCursor | null>(null);
+  const message = history ? history.messages[history.index] : draftText;
+  const setMessage = (text: string) => {
+    setHistory(null);
+    setDraftText(text);
+  };
   const [composerHasFocus, setComposerHasFocus] = useState(false);
   const [isMobileComposerViewport, setIsMobileComposerViewport] = useState(
     () =>
@@ -3836,8 +3842,6 @@ export function SessionView({
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
-  const coordinatorPrompts = useMemo(() => new CoordinatorPrompts(), [projectId, worktreeId, sessionId]);
-  const stoppedPromptRef = useRef<StoppedPrompt | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -4223,20 +4227,20 @@ export function SessionView({
   const submissionId = useRef(initialComposerDraft.submissionId);
   const submissionKey = useRef(composerDraftKey);
   const latestComposer = useRef(composerSnapshot);
+  const previousHistory = useRef(history);
   useLayoutEffect(() => {
     if (submissionKey.current !== composerDraftKey) {
       submissionKey.current = composerDraftKey;
       submissionId.current = loadComposerDraft(composerDraftKey).submissionId;
-    } else if (latestComposer.current !== composerSnapshot) {
-      submissionId.current = undefined;
+    } else if (latestComposer.current !== composerSnapshot || previousHistory.current !== history) {
+      // Browsing must not consume the retry ID of an unchanged draft.
+      submissionId.current = !history && previousHistory.current?.draftText === message
+        ? previousHistory.current.submissionId
+        : undefined;
     }
+    previousHistory.current = history;
     latestComposer.current = composerSnapshot;
-  }, [composerDraftKey, composerSnapshot]);
-  const composerHasDraftRef = useRef(false);
-  composerHasDraftRef.current = Boolean(
-    message || composerAttachments.length || activeSkills.length ||
-    activeMentions.length || activeSelections.length
-  );
+  }, [composerDraftKey, composerSnapshot, history, message]);
   const preferredProviderAvailable = agentProviders.some(
     (provider) => provider.id === preferredProvider
   );
@@ -4637,12 +4641,13 @@ export function SessionView({
   }, [composerLayout.maxLines, message]);
 
   // Mirror the composer draft (text + skill chips) to localStorage on change.
+  // A history preview leaves the original draft intact until edited or sent.
   // Skip while a steer is in flight: the composer is disabled and `message` is
   // forced to "" during that transition, which would otherwise clobber the
   // draft we're about to send. Clearing on a real send/steer is done
   // explicitly via clearComposerDraft.
   useEffect(() => {
-    if (steerInProgress) return;
+    if (steerInProgress || history) return;
     if (message.length === 0 && activeSkills.length === 0) {
       clearComposerDraft(composerDraftKey);
       return;
@@ -4664,6 +4669,7 @@ export function SessionView({
     message,
     activeSkills,
     composerSnapshot,
+    history,
     composerDraftKey,
     steerInProgress,
     sessionId,
@@ -5939,7 +5945,7 @@ export function SessionView({
     textareaRef.current.selectionStart = pos;
     textareaRef.current.selectionEnd = pos;
     setCaretPos(pos);
-  }, [message]);
+  }, [message, history]);
 
   // Submit-after-chip effect: when the user adds a skill via an exact
   // `/<skill>` match (or Shift+Enter), the keyboard handler adds the skill to
@@ -6644,7 +6650,6 @@ export function SessionView({
           selections,
         )
       ) {
-        stoppedPromptRef.current = { generation: streamGenerationRef.current, text: baseText };
         clearComposer();
         // The user's first turn just left the composer (issue
         // #364 + #381 P2). The server clears `unstarted` on the
@@ -6723,7 +6728,6 @@ export function SessionView({
       } else {
         void refreshQueue();
       }
-      if (id) coordinatorPrompts.remember(id, text, { projectId, worktreeId, sessionId: targetSessionId });
       // Never erase edits made while awaiting the durable receipt.
       if (latestComposer.current === composerSnapshot) clearComposer();
       if (isCoordinator) {
@@ -6762,30 +6766,7 @@ export function SessionView({
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     try {
-      const prompt = stoppedPromptRef.current;
-      // SSE completion may clear the live context before the HTTP response.
-      const stopContext = targetMatchesStreamContext(sendContextRef.current, {
-        projectId, worktreeId, sessionId: targetSessionId,
-      }) ? sendContextRef.current : null;
-      const generation = streamGenerationRef.current;
-      const stopped = await stopSession(projectId, targetSessionId, worktreeId);
-      if (isCoordinator) {
-        const text = coordinatorPrompts.restore(stopped.submissionId, generation,
-          streamGenerationRef.current, currentViewRef.current, composerHasDraftRef.current);
-        if (text !== null) setMessage((draft) => draft || text);
-        return;
-      }
-      const restoredText = getStoppedPromptText(
-        prompt,
-        streamGenerationRef.current,
-        stopContext,
-        currentViewRef.current,
-        composerHasDraftRef.current,
-      );
-      if (stoppedPromptRef.current === prompt) {
-        stoppedPromptRef.current = null;
-        if (restoredText !== null) setMessage((draft) => draft || restoredText);
-      }
+      await stopSession(projectId, targetSessionId, worktreeId);
     } catch (err) {
       setStreamItems((prev) => [
         ...prev,
@@ -7011,7 +6992,7 @@ export function SessionView({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && e.shiftKey) return;
     if (skillPopoverOpen && filteredSkills.length > 0) {
       if (e.key === "ArrowDown") {
@@ -7119,6 +7100,33 @@ export function SessionView({
     if (steerInProgress) {
       // Composer is locked during a stop->resume steer transition.
       if (e.key === "Enter") e.preventDefault();
+      return;
+    }
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      if (e.defaultPrevented || skillPopoverOpen || mentionPopoverOpen ||
+          showModelPicker || showProviderPicker || showReasoningEffortPicker) return;
+      const input = e.currentTarget;
+      const style = getComputedStyle(input);
+      const multiline = message.includes("\n") || input.scrollHeight >
+        parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + 1;
+      const direction = historyDirection(
+        e.nativeEvent, input.selectionStart, input.selectionEnd, message.length, multiline,
+      );
+      if (!direction) return;
+      const next = moveHistory(history, direction, () => {
+        const pendingUserTurn = showPendingMessage && activeStreamSessionId === (sessionId ?? null) &&
+          !(pendingMessage === "Answered agent request" && pendingSentMessageRef.current !== pendingMessage);
+        return {
+          messages: sentMessages(eventRenderItems, pendingUserTurn ? pendingMessage : null, visibleStreamItems),
+          draftCaret: input.selectionStart,
+          draftText,
+          submissionId: submissionId.current,
+        };
+      });
+      if (next === undefined) return;
+      e.preventDefault();
+      pendingCaretRef.current = next ? next.messages[next.index].length : history!.draftCaret;
+      setHistory(next);
       return;
     }
     const isSteerChord =

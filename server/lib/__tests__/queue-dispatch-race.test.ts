@@ -158,6 +158,7 @@ test("send starts behind a pending wake and leaves the wake scheduled", async ()
     assert.deepEqual((await listQueue(env.sessionId)).map((item) => item.id), [wake.id]);
     const messages = (await getEvents(env.projectPath, env.sessionId)).filter((event) => event.type === "user_message");
     assert.equal(messages.length, 1);
+    assert.equal(messages[0].data.origin, "send");
   });
 });
 
@@ -544,6 +545,8 @@ exec sleep 10
       if (Date.now() > deadline) assert.fail("provider did not start");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    const turn = (await getEvents(projectPath, sessionId)).find(event => event.type === "user_message");
+    assert.equal(turn?.data.origin, "user");
     await send("waiting");
     await pauseQueue(sessionId, "cancelled");
     const response = await fetch(url + "/stop?worktreeId=" + worktreeId, { method: "POST" });

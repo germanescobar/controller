@@ -2091,6 +2091,7 @@ async function launchSessionStream(
         timestamp: new Date().toISOString(),
         type: "user_message",
         data: {
+          origin: verification?.message.origin ?? queuedTurns.get(req)?.message.origin ?? "user",
           text: historyText,
           ...(skillMarker ? { skillName: skillMarker.skillName } : {}),
           attachments: attachments.map((attachment) =>
@@ -3125,6 +3126,7 @@ async function streamCodexPlanSession(
         timestamp: new Date().toISOString(),
         type: "user_message",
         data: {
+          origin: verification?.message.origin ?? queuedTurns.get(req)?.message.origin ?? "user",
           text: historyText,
           ...(skillMarker ? { skillName: skillMarker.skillName } : {}),
           attachments: attachments.map((attachment) =>
