@@ -154,16 +154,15 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
         : { error: "No close match in the Controller skill catalog. Tell the user and ask for another name or whether to continue without a skill." };
     }
     const [skillName] = skillMatches;
-    const title = `Send a follow-up to ${label}${skillName ? ` referencing skill “${skillName}”` : ""}`;
-    const followUp = skillName ? `Skill reference only (do not invoke): ${skillName}\n\n${message}` : message;
-    return preview(title, followUp, async () => {
+    const title = `Send a follow-up to ${label}${skillName ? ` with skill “${skillName}”` : ""}`;
+    return preview(title, message, async () => {
       const current = await readTask(task.id);
       const target = await locateSessionById(sessionId);
       if (current?.primarySessionId !== sessionId || !target || target.projectId !== task.projectId ||
           target.worktreeId !== task.worktreeId || target.session.status === "archived") {
         throw new Error("The task’s primary session is unavailable.");
       }
-      await actions.enqueueExternalFollowUp(target, followUp, "send");
+      await actions.enqueueExternalFollowUp(target, message, "send", skillName);
       return { message: `Queued the follow-up for ${label}.` };
     }, skillName);
   }

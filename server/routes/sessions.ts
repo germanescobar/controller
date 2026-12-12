@@ -3992,7 +3992,8 @@ type FollowUpTarget = {
 export async function enqueueExternalFollowUp(
   target: FollowUpTarget,
   text: string,
-  origin: "send" | "monitor"
+  origin: "send" | "monitor",
+  skillName?: string
 ): Promise<QueuedMessage> {
   const { session, projectId, worktreeId } = target;
   const message = await withSessionQueueTransaction(session.id, async (queue) => {
@@ -4005,7 +4006,8 @@ export async function enqueueExternalFollowUp(
     if (origin === "send") await queue.clearPause();
     return queue.enqueue({
       text,
-      visibleText: text,
+      visibleText: skillName ? buildSkillHistoryMessage(skillName, text) : text,
+      ...(skillName ? { skillName } : {}),
       origin,
       provider: current.session.provider ?? "claude",
       model: current.session.model,

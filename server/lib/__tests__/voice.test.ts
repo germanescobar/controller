@@ -39,7 +39,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.ok(session.tools[0].parameters.properties.kind.enum.includes("transcript"));
     assert.ok(session.tools[0].parameters.properties.kind.enum.includes("skills"));
     assert.ok(session.tools[0].parameters.properties.kind.enum.includes("schedules"));
-    assert.match(session.instructions, /Skills and schedules are retrieve-only/);
+    assert.match(session.instructions, /Skill and schedule lookup is read-only/);
     assert.equal(session.tools[1].name, "prepare_controller_action");
     assert.match(session.instructions, /as follow-ups for that task’s primary session/);
     assert.match(session.instructions, /check Needs attention first and also include In Review/);
@@ -187,11 +187,10 @@ test("voice actions require a separate confirmation and retries share one operat
         messageLog.push("create");
         return { task: { ...target, title: request.title }, sessionId: "new", url: "controller://new" };
       },
-      async enqueueExternalFollowUp(session, text, origin, ...extra) {
+      async enqueueExternalFollowUp(session, text, origin, skillName) {
         assert.equal(session.session.id, target.primarySessionId);
         assert.equal(origin, "send");
-        assert.deepEqual(extra, []);
-        messageLog.push(text);
+        messageLog.push(skillName ? `${skillName}: ${text}` : text);
         return {} as Awaited<ReturnType<NonNullable<Parameters<typeof prepareVoiceAction>[1]>["enqueueExternalFollowUp"]>>;
       },
     };
@@ -217,7 +216,7 @@ test("voice actions require a separate confirmation and retries share one operat
     await confirmVoiceAction(follow);
     await confirmVoiceAction(matched.confirmation!.id);
     await confirmVoiceAction(done);
-    assert.deepEqual(messageLog, ["create", "Check the patch", "Skill reference only (do not invoke): review-changes\n\nCheck the patch"]);
+    assert.deepEqual(messageLog, ["create", "Check the patch", "review-changes: Check the patch"]);
     assert.ok((await readTask(target.id))?.doneAt);
 
     const original = await preparedId(skillFollowUp, actions);
@@ -229,12 +228,12 @@ test("voice actions require a separate confirmation and retries share one operat
       ...skillFollowUp, message: "Check the revised patch", skill: "review tasks",
       replacePending: true, pendingId: original,
     }, actions);
-    assert.equal(revised.confirmation?.detail, "Skill reference only (do not invoke): review-tasks\n\nCheck the revised patch");
+    assert.equal(revised.confirmation?.detail, "Check the revised patch");
     assert.equal(revised.confirmation?.skillName, "review-tasks");
     await assert.rejects(confirmVoiceAction(original), /expired/);
     assert.equal(messageLog.length, 3);
     await confirmVoiceAction(revised.confirmation!.id);
-    assert.equal(messageLog.at(-1), "Skill reference only (do not invoke): review-tasks\n\nCheck the revised patch");
+    assert.equal(messageLog.at(-1), "review-tasks: Check the revised patch");
     const canceled = await preparedId(skillFollowUp, actions);
     const cancel = await prepareVoiceAction({ action: "cancel_pending", pendingId: canceled });
     assert.match(cancel.message ?? "", /Canceled/);
@@ -245,6 +244,22 @@ test("voice actions require a separate confirmation and retries share one operat
     });
     assert.match(afterConfirm.error ?? "", /already been confirmed/);
 
+
+    const { markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+    const { listQueue } = await import("../session-queue.js");
+    const sessionId = target.primarySessionId!;
+    markSessionActive(sessionId);
+    try {
+      const queued = await preparedId({ ...skillFollowUp, skill: "review changez" });
+      assert.deepEqual(await listQueue(sessionId), []);
+      await confirmVoiceAction(queued);
+      const [turn] = await listQueue(sessionId);
+      assert.equal(turn.skillName, "review-changes");
+      assert.equal(turn.text, "Check the patch");
+      assert.equal(turn.visibleText, "[/skill: review-changes] Check the patch");
+    } finally {
+      clearSessionRuntime(sessionId);
+    }
 
     const remember = (preference: string) => preparedId({
       action: "remember", project: "Demo", scope: "project", key: "briefs", preference,
