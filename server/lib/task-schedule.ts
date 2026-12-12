@@ -1,3 +1,4 @@
+import { buildTaskPrompt } from "./task-create.js";
 import { getWorktree } from "./worktrees.js";
 import { createTask, deleteTask, TASK_TITLE_MAX_LENGTH } from "./tasks.js";
 import { startSessionInProcess } from "./session-start.js";
@@ -30,7 +31,7 @@ export async function startScheduledRun(
     createdBy: { kind: "schedule", scheduleId: params.scheduleId },
   });
   try {
-    return await startSession({ ...params, worktreeId: worktree.id, title, taskId: task.id });
+    return await startSession({ ...params, prompt: buildTaskPrompt(task), worktreeId: worktree.id, title, taskId: task.id });
   } catch (error) {
     await deleteTask(task.id);
     throw error;

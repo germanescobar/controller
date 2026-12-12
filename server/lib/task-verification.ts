@@ -96,25 +96,25 @@ async function dispatch(task: Task, work: TaskVerification, cwd: string): Promis
   const provider = coordinator?.provider ?? implementation?.provider ?? "codex";
   const model = coordinator?.model ?? "";
   const taskLink = taskSessionUri(task, task.primarySessionId);
-  const context = `Task: ${task.title}\n${taskLink}\nOriginal requirements: ${task.description}\nImplementation evidence: ${work.evidence}\n${task.prUrl ?? ""}`;
+  const context = `Task: ${task.id}\nImplementation evidence: ${work.evidence}\n${task.prUrl ?? ""}`;
   const report = `${cli} tasks verify self ACTION ${work.attempt} "evidence or findings"`;
   const notify = work.stage === "approved" || work.stage === "blocked";
   let target = work.verifierId;
   let prompt: string;
   switch (work.stage) {
     case "verify":
-      prompt = `Act as the coordinator's verifier. Inspect the current work in this task's worktree and check each original requirement against the reported evidence. If a PR is supplied, reconcile its head with the work under review. Record checks and results on the task with tasks comment self. Use ${report} with ACTION approve if fully verified, revise if evidence is missing or checks fail, review if evidence is inconclusive or regression risk warrants independent review, or blocked only for a genuine user decision. Leave the changes and task status alone.\n${context}`;
+      prompt = `Act as the coordinator's verifier. Inspect the current work in this task's worktree and check each current requirement against the reported evidence. If a PR is supplied, reconcile its head with the work under review. Record checks and results on the task with tasks comment self. Use ${report} with ACTION approve if fully verified, revise if evidence is missing or checks fail, review if evidence is inconclusive or regression risk warrants independent review, or blocked only for a genuine user decision. Leave the changes and task status alone.\n${context}`;
       break;
     case "review":
       target = work.reviewerId!;
-      prompt = `Independently review this change on the existing task and worktree. Do not edit or merge. Check the original requirements and regression risks. If a PR is supplied, reconcile its head with the work under review. Record findings and test outputs on the task and use ${report} with ACTION pass or fail.\nReview focus: ${work.findings}\n${context}`;
+      prompt = `Independently review this change on the existing task and worktree. Do not edit or merge. Check the current requirements and regression risks. If a PR is supplied, reconcile its head with the work under review. Record findings and test outputs on the task and use ${report} with ACTION pass or fail.\nReview focus: ${work.findings}\n${context}`;
       break;
     case "recheck":
-      prompt = `Independent review reported ${work.review?.passed ? "pass" : "fail"}: ${work.review?.findings}. Reconcile the findings with your own checks. Use ${report} with ACTION approve only after verified acceptance and a passing review, revise for implementation/evidence gaps, or blocked for a genuine user decision.\n${context}`;
+      prompt = `Independent review reported ${work.review?.passed ? "pass" : "fail"}: ${work.review?.findings}. Reconcile the findings with your own checks. Use ${report} with ACTION approve only after verified acceptance and a passing review, revise for implementation/evidence gaps, or blocked for a genuine user decision.\nTask: ${task.id}`;
       break;
     case "revise":
       target = task.primarySessionId;
-      prompt = `Verification needs changes or stronger evidence. Address these findings on this same task, record checks in the task, then use ${cli} tasks ready self "current verification evidence".\n${work.findings}\n${context}`;
+      prompt = `Verification needs changes or stronger evidence. Address these findings on this same task, record checks in the task, then use ${cli} tasks ready self "current verification evidence".\n${work.findings}\nTask: ${task.id}`;
       break;
     case "approved":
     case "blocked":

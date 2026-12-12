@@ -166,8 +166,8 @@ export async function createTaskWithSession(
 }
 
 /** The first message of a task's primary session. */
-export function buildTaskPrompt(task: Pick<Task, "title" | "description">): string {
-  return `# ${task.title}\n\n${task.description.trim()}`;
+export function buildTaskPrompt(task: Pick<Task, "id">): string {
+  return `Start task ${task.id} using the current task brief.`;
 }
 
 /** Turn a title into a valid worktree name: lowercase, dashes, bounded length. */

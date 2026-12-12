@@ -217,14 +217,14 @@ test("comments preserve the brief and concurrent session appends survive disk re
   await withTaskFixture(WORKTREES, async () => {
     const task = await newTask({ sessionIds: ["s1"] });
     assert.deepEqual(await readTaskComments(task.id), []);
-    await Promise.all(Array.from({ length: 12 }, (_, i) => appendTaskComment(task.id, `Evidence ${i}`, "s1")));
+    await Promise.all(Array.from({ length: 12 }, (_, i) => appendTaskComment(task.id, `Evidence ${i}`, { sessionId: "s1" })));
     const comments = await readTaskComments(task.id);
     assert.equal(comments.length, 12);
     assert.equal(new Set(comments.map((comment) => comment.id)).size, 12);
     assert.ok(comments.every((comment) => comment.sessionId === "s1"));
     assert.equal((await readTask(task.id))?.description, task.description);
-    await assert.rejects(appendTaskComment(task.id, " "), TaskValidationError);
-    await assert.rejects(appendTaskComment(task.id, "x".repeat(20001)), TaskValidationError);
-    await assert.rejects(appendTaskComment(task.id, "text", "foreign"), TaskValidationError);
+    await assert.rejects(appendTaskComment(task.id, " ", {}), TaskValidationError);
+    await assert.rejects(appendTaskComment(task.id, "x".repeat(20001), {}), TaskValidationError);
+    await assert.rejects(appendTaskComment(task.id, "text", { sessionId: "foreign" }), TaskValidationError);
   });
 });
