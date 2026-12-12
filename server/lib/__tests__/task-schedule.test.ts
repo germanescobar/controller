@@ -11,8 +11,8 @@ const WORKTREES = [
 
 test("a scheduled run on the main worktree gets its own task created by the schedule", async () => {
   await withTaskFixture(WORKTREES, async (fixture) => {
-    const starts: Array<{ taskId?: string; title?: string }> = [];
-    const startSession = async (params: { taskId?: string; title?: string }) => {
+    const starts: Array<{ prompt: string; taskId?: string; title?: string }> = [];
+    const startSession = async (params: { prompt: string; taskId?: string; title?: string }) => {
       starts.push(params);
       // The real pipeline attaches the new session to the requested task.
       if (params.taskId) await attachSession(params.taskId, "run-1");
@@ -27,6 +27,8 @@ test("a scheduled run on the main worktree gets its own task created by the sche
     assert.deepEqual(task.createdBy, { kind: "schedule", scheduleId: "sch-1" });
     assert.equal(task.primarySessionId, "run-1");
     assert.equal(starts[0].taskId, task.id);
+    assert.ok(starts[0].prompt.includes(task.id));
+    assert.doesNotMatch(starts[0].prompt, /Check everything/);
 
     await startScheduledRun(params, startSession);
     assert.equal((await listTasks()).length, 2, "every run is its own task");

@@ -79,7 +79,7 @@ export interface ControllerPreambleOptions {
 
 export type PreambleRole =
   | { kind: "coordinator" }
-  | { kind: "task"; task: Pick<Task, "id" | "title"> };
+  | { kind: "task"; task: Pick<Task, "id" | "title" | "description"> };
 
 // Some providers (Codex) sanitize or rebuild env vars before spawning user
 // commands, so the bare `controller` command is not guaranteed to resolve on
@@ -433,6 +433,8 @@ function browserOutputIntro(): string {
   ].join("\n");
 }
 
+const taskFollowUp = "Task sessions receive the current brief on every turn. For follow-ups and revisions, send only the task ID and new instructions, findings or changes. Do not repeat the description. Update the task record for intentional scope changes.";
+
 /* The `controller tasks` surface, available to every conversation. */
 function tasksIntro(): string {
   const cli = controllerCliShellPath();
@@ -463,6 +465,7 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
       "Create a new task only when fulfilling the user's request requires a code change or when the user explicitly asks you to create or delegate a task for any kind of work.",
       "For requests that do not meet either condition, answer questions, discuss designs, troubleshoot or investigate read-only, summarize findings, and check status directly in this conversation. Treat questions about possible changes and how-to requests as discussion unless the user asks for implementation.",
       `Track existing tasks with ${cli} tasks list --project ${projectId}, read details with tasks show <taskId>, and send follow-up work to the existing task's primary session with sessions send.`,
+      taskFollowUp,
       `When creating a task, use ${cli} tasks create --project ${projectId} --title "<short title>" --description "<complete task context>". It creates the worktree and starts the task's agent.`,
       "Ask implementation agents to report ready with evidence. Controller runs verification in the task and resumes this conversation for the final notification.",
       "Report the task title and the controller:// link printed by tasks create. Leave implementation to the task's agent and end your turn after the hand-off.",
@@ -470,7 +473,10 @@ function roleIntro(role: PreambleRole, projectId = "<projectId>"): string {
   }
   return [
     `This conversation belongs to the task "${role.task.title}" (id ${role.task.id}).`,
-    `Read the full task description with ${cli} tasks show self.`,
+    "Use this current task brief in place of earlier copies in the conversation. Follow your assigned role for this turn, including verification or read-only review.",
+    "<task_description>",
+    role.task.description,
+    "</task_description>",
     `Keep the description as the task brief; edit it only for intentional scope changes: ${cli} tasks update self --description <d|@file>. Post concise progress, verification, blockers, completion evidence and artifact links with ${cli} tasks comment self <message>. Read comments with ${cli} tasks show self. When you open a pull request, record it with ${cli} tasks update self --pr-url <url>.`,
     `If you are the primary implementation agent for a coordinator-delegated task, explicitly report ready after completing the work with ${cli} tasks ready self "requirements checked, commands and results, and evidence links". An ordinary final reply does not request verification.`,
     `On startup and follow-up turns, reconcile the current request with the full task description and each acceptance criterion. Treat status questions and corrections as steering unless the user explicitly pauses or replaces the task.`,
@@ -517,6 +523,7 @@ function worktreeIntro(worktree: PreambleWorktree, projectId = "<projectId>", ro
     "  2. Tell the user where the work went: the task title and the controller:// link that tasks create printed. Then end your turn.",
     "",
     `After the hand-off, do not implement the change yourself, here or in that worktree. If the user asks for status, check it with tasks list --project ${projectId} or tasks show <taskId>; send follow-up work to the task's primary session with sessions send.`,
+    taskFollowUp,
   ].join("\n");
 }
 

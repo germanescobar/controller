@@ -44,18 +44,26 @@ test("independent failure stays on task, stale approval is discarded, and the du
     const { verifierId, attempt } = work;
     await dispatch();
     assert.equal((await getSession(cwd, verifierId))?.worktreeId, "feature");
-    assert.match((await listQueue(verifierId))[0].text, /Use the full result/);
+    const verify = (await listQueue(verifierId))[0];
+    assert.match(verify.text, /Observed partial result/);
+    assert.doesNotMatch(verify.text, /Use the full result/);
     work = (await report("review", "Check the behavior independently", verifierId, attempt)).verification!;
     const reviewerId = work.reviewerId!;
     assert.notEqual(reviewerId, verifierId);
     await dispatch();
     assert.ok((await readTask(task.id))?.sessionIds.includes(reviewerId));
     assert.equal((await getSession(cwd, reviewerId))?.worktreeId, "feature");
+    const review = (await listQueue(reviewerId))[0];
+    assert.match(review.text, /Check the behavior independently/);
+    assert.doesNotMatch(review.text, /Use the full result/);
     await report("fail", "Only the partial result is present", reviewerId, attempt);
     await assert.rejects(report("approve", "Pass", verifierId, attempt), /Independent review failed/);
     await report("revise", "Write the full result", verifierId, attempt);
     await dispatch();
-    assert.match((await listQueue("implementation"))[0].text, /Write the full result/);
+    const revision = (await listQueue("implementation"))[0];
+    assert.match(revision.text, /Write the full result/);
+    assert.ok(revision.text.includes(task.id));
+    assert.doesNotMatch(revision.text, /Use the full result|Observed partial result/);
     assert.deepEqual(await listQueue(coordinator.sessionId), []);
     assert.equal((await coordinatorActivity(project)).coordinatorUnread, false);
 

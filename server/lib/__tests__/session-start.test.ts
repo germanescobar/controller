@@ -75,12 +75,13 @@ async function withSessionStartEnv<T>(
 
   // Stand up the real router so the new endpoint shares the same validation,
   // skill resolution, and persistence pipeline as the SSE handler.
-  const { sessionsRouter } = await import("../../routes/sessions.js");
+  const { sessionsRouter, sendBySessionIdRouter } = await import("../../routes/sessions.js");
   const { controllerHomeId } = await import("../paths.js");
   const app = express();
   app.get("/api/instance", (_req, res) => { res.json({ homeId: controllerHomeId() }); });
   app.use(express.json({ limit: "50mb" }));
   app.use("/api/projects", sessionsRouter);
+  app.use("/api/sessions", sendBySessionIdRouter);
   app.use("/api", (await import("../../routes/tasks.js")).tasksRouter);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -327,10 +328,11 @@ test("POST /api/projects/:projectId/sessions returns 404 for unknown project", a
   clearCommandResolverCache();
   let server: http.Server | null = null;
   try {
-    const { sessionsRouter } = await import("../../routes/sessions.js");
+    const { sessionsRouter, sendBySessionIdRouter } = await import("../../routes/sessions.js");
     const app = express();
     app.use(express.json({ limit: "50mb" }));
     app.use("/api/projects", sessionsRouter);
+  app.use("/api/sessions", sendBySessionIdRouter);
     server = http.createServer(app);
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as { port: number }).port;
@@ -1642,7 +1644,156 @@ test("queued Codex pre-start conflicts retain the original wake and transcript u
   });
 });
 
-test("task startup and resumed turns deliver guidance and attribute agent CLI comments", async () => {
+test("implicit feature session pins its active task before provider startup", () => checkImplicitStartup(true));
+test("implicit startup reserves a new task and discards a failed launch before retry", () => checkImplicitStartup(false));
+
+async function checkImplicitStartup(active: boolean) {
+  const sessionId = "implicit-task-session";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/usr/bin/env bash
+set -e
+printf '%s\\n' "$CONTROLLER_TASK_ID" "$*" > "${homeDir}/launch"
+if test -f "${homeDir}/fail"; then exit 1; fi
+for i in {1..500}; do
+  if test -f "${homeDir}/continue"; then break; fi
+  sleep 0.02
+done
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+`, { mode: 0o755 });
+  }, async ({ projectId, projectPath, homeDir, baseUrl }) => {
+    const { addWorktree } = await import("../worktrees.js");
+    const { createTask, readTask } = await import("../tasks.js");
+    const { getEvents } = await import("../sessions.js");
+    const cwd = path.join(homeDir, "feature");
+    await runGit(projectPath, ["worktree", "add", "-b", "feature", cwd]);
+    const tree = await addWorktree({ projectId, name: "feature", path: cwd, isMain: false });
+    const base = { projectId, worktreeId: tree.id, createdBy: { kind: "user" as const } };
+    const owner = active ? await createTask({
+      ...base, title: "Active task", description: "Private active brief", primarySessionId: "primary",
+      createdAt: "2026-01-01T00:00:00Z",
+    }) : null;
+    await createTask({
+      ...base, title: "Done task", description: "Private done brief",
+      createdAt: "2026-01-02T00:00:00Z", doneAt: "2026-01-03T00:00:00Z",
+    });
+    const message = "Check the latest changes.";
+    const launch = path.join(homeDir, "launch");
+    let failedId: string | undefined;
+    if (!active) {
+      const fail = path.join(homeDir, "fail");
+      await fs.writeFile(fail, "");
+      const failed = await fetch(`${baseUrl}/sessions`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ worktreeId: tree.id, provider: "anita", message: "Failed brief" }),
+      });
+      assert.equal(failed.status, 500, await failed.text());
+      failedId = (await fs.readFile(launch, "utf8")).split("\n")[0];
+      assert.ok(failedId);
+      assert.equal(await readTask(failedId), null);
+      await fs.unlink(fail);
+      await fs.unlink(launch);
+    }
+    const started = fetch(`${baseUrl}/sessions`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ worktreeId: tree.id, provider: "anita", message }),
+    });
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !await fs.stat(launch).catch(() => null)) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const newer = await createTask({ ...base, title: "New task", description: "New brief" });
+    await fs.writeFile(path.join(homeDir, "continue"), "");
+    const response = await started;
+    assert.equal(response.status, 200, await response.text());
+    const args = await fs.readFile(launch, "utf8");
+    const id = args.split("\n")[0];
+    assert.ok(id);
+    assert.notEqual(id, failedId);
+    const attached = await readTask(id);
+    assert.ok(attached);
+    assert.equal(attached.title, owner?.title ?? message);
+    assert.equal(attached.description, owner?.description ?? message);
+    assert.ok(args.includes(`"${attached.title}" (id ${id})`));
+    assert.ok(args.includes(`<task_description>\n${attached.description}\n</task_description>`));
+    assert.doesNotMatch(args, /Private done brief|New brief|Failed brief/);
+    if (owner) assert.equal(id, owner.id);
+    assert.equal(attached.primarySessionId, owner?.primarySessionId ?? sessionId);
+    assert.deepEqual(attached.sessionIds, [...(owner?.sessionIds ?? []), sessionId]);
+    assert.deepEqual((await readTask(newer.id))?.sessionIds, []);
+    const events = await getEvents(cwd, sessionId);
+    assert.deepEqual(events.filter(e => e.type === "user_message").map(e => e.data.text), [message]);
+  });
+}
+
+test("task creation, coordinator follow-up and queued revision use the live brief only in provider context", async () => {
+  const sessionId = "task-context-session";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await installFakeCodex(binDir, {
+      sessionId, argvFile: path.join(homeDir, "argv"), turnStartParamsFile: path.join(homeDir, "turn"),
+    });
+  }, async ({ projectId, projectPath, homeDir, baseUrl }) => {
+    const { ensureCoordinator } = await import("../coordinators.js");
+    const { addWorktree } = await import("../worktrees.js");
+    const { createTaskWithSession } = await import("../task-create.js");
+    const { updateTaskFields, createTask } = await import("../tasks.js");
+    const { getEvents } = await import("../sessions.js");
+    const { getSessionRuntime } = await import("../session-runtime.js");
+    const { dispatchTaskVerification, reportVerification } = await import("../task-verification.js");
+    const { advanceSessionQueueFromConsumer } = await import("../../routes/sessions.js");
+    const coordinator = await ensureCoordinator(projectId);
+    const cwd = path.join(homeDir, "feature");
+    await runGit(projectPath, ["worktree", "add", "-b", "feature", cwd]);
+    const tree = await addWorktree({ projectId, name: "feature", path: cwd, isMain: false });
+    const { task } = await createTaskWithSession({
+      projectId, worktreeId: tree.id, provider: "codex", callerSessionId: coordinator.sessionId,
+      title: "Validate input", description: "Check the original input rules.",
+    }, () => {});
+    assert.equal(task.primarySessionId, sessionId);
+    assert.equal(task.createdBy.kind, "coordinator");
+
+    async function checkTurn(count: number, title: string, description: string) {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const events = (await getEvents(cwd, sessionId)).filter(e => e.type === "user_message");
+        if (events.length === count && !getSessionRuntime(sessionId).active) {
+          const prompt = JSON.parse(await fs.readFile(path.join(homeDir, "turn"), "utf8")).input[0].text;
+          assert.ok(prompt.includes(`"${title}" (id ${task.id})`));
+          assert.equal(prompt.split(description).length, 2);
+          assert.doesNotMatch(prompt, /Unrelated brief/);
+          if (count > 1) assert.doesNotMatch(prompt, /original input rules/);
+          if (count === 3) assert.doesNotMatch(prompt, /revised input rules/);
+          const visible = String(events.at(-1)!.data.text);
+          assert.ok(visible.includes(task.id));
+          assert.ok(prompt.endsWith(visible));
+          assert.doesNotMatch(visible, /task_description|input rules|Controller environment|previous evidence/);
+          return visible;
+        }
+        assert.ok(Date.now() < deadline, `timed out waiting for turn ${count}`);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+    await checkTurn(1, task.title, task.description);
+    await createTask({ projectId, worktreeId: tree.id, title: "Other", description: "Unrelated brief", createdBy: { kind: "user" } });
+    const edited = await updateTaskFields(task.id, { title: "Validate forms", description: "Check revised input rules." });
+    const response = await fetch(new URL(`/api/sessions/${sessionId}/send-from`, baseUrl), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fromSessionId: coordinator.sessionId, message: `Task ${task.id}: Include empty fields.` }),
+    });
+    assert.equal(response.status, 201, await response.text());
+    assert.match(await checkTurn(2, edited.title, edited.description), /\[\/from: Coordinator\].*Include empty fields/);
+
+    const ready = await reportVerification(task.id, "ready", "previous evidence", sessionId);
+    const { verifierId, attempt } = ready.verification!;
+    await reportVerification(task.id, "revise", "Cover whitespace.", verifierId, attempt);
+    await dispatchTaskVerification(task.id, async () => {});
+    const latest = await updateTaskFields(task.id, { description: "Check final input rules." });
+    await advanceSessionQueueFromConsumer(projectId, tree.id, sessionId);
+    assert.match(await checkTurn(3, latest.title, latest.description), /Cover whitespace/);
+  });
+});
+
+test("legacy task transcripts receive the edited brief on resume and retain agent CLI attribution", async () => {
   const sessionId = "task-guidance-session";
   const cli = path.resolve("cli/controller");
   await withSessionStartEnv(
@@ -1656,12 +1807,11 @@ printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}"}'
 exit 0
 `, { mode: 0o755 });
     },
-    async ({ baseUrl, projectId, worktreeId, homeDir }) => {
-      const { createTask, readTaskComments } = await import("../tasks.js");
+    async ({ baseUrl, projectId, worktreeId, homeDir, projectPath }) => {
+      const { createTask, readTaskComments, updateTaskFields } = await import("../tasks.js");
       const serverUrl = new URL(baseUrl).origin;
       await fs.writeFile(path.join(homeDir, "comment-test-url.txt"), serverUrl);
       await fs.writeFile(path.join(homeDir, "controller-runtime.json"), JSON.stringify({ serverUrl }));
-      const { buildTaskPrompt } = await import("../task-create.js");
       const task = await createTask({
         id: "guidance-task", projectId, worktreeId,
         title: "Review a two-requirement change",
@@ -1676,11 +1826,12 @@ exit 0
             await new Promise((resolve) => setTimeout(resolve, 20));
           }
           assert.equal(getSessionRuntime(sessionId).active, false, "fixture run must finish before resume");
+          await updateTaskFields(task.id, { description: "Check the revised validation rules." });
         }
         const response = await fetch(`${baseUrl}/sessions`, {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ worktreeId, provider: "anita",
-            message: resumed ? "Continue verification." : buildTaskPrompt(task),
+            message: resumed ? "Continue verification." : `# ${task.title}\n\n${task.description}`,
             ...(resumed ? { resumeSessionId: sessionId } : { taskId: task.id }),
           }),
         });
@@ -1697,6 +1848,13 @@ exit 0
         const argv = await fs.readFile(path.join(homeDir, "task-args.txt"), "utf-8");
         assert.match(argv, /--system-prompt/);
         assert.match(argv, /belongs to the task "Review a two-requirement change"/);
+        if (resumed) {
+          assert.match(argv, /Check the revised validation rules/);
+          assert.doesNotMatch(argv, /Verify invalid input/);
+          const { getEvents } = await import("../sessions.js");
+          const history = (await getEvents(projectPath, sessionId)).filter(e => e.type === "user_message");
+          assert.deepEqual(history.map(e => e.data.text), [`# ${task.title}\n\n${task.description}`, "Continue verification."]);
+        }
         assert.match(argv, /each acceptance criterion/);
         assert.match(argv, /Continue all available in-scope work/);
         assert.match(argv, /Only the user marks tasks Done/);

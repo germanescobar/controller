@@ -583,6 +583,8 @@ test("coordinator preamble limits new tasks to code changes and explicit delegat
     assert.match(preamble, /For requests that do not meet either condition, answer questions, discuss designs, troubleshoot or investigate read-only, summarize findings, and check status directly in this conversation/);
     assert.match(preamble, /Treat questions about possible changes and how-to requests as discussion unless the user asks for implementation/);
     assert.match(preamble, /Track existing tasks with .* tasks list --project proj-42, read details with tasks show <taskId>, and send follow-up work to the existing task's primary session with sessions send/);
+    assert.match(preamble, /send only the task ID and new instructions, findings or changes. Do not repeat the description/);
+    assert.doesNotMatch(preamble, /<task_description>/);
     assert.match(preamble, /When creating a task, use .* tasks create --project proj-42/);
     assert.match(preamble, /Ask implementation agents to report ready with evidence\. Controller runs verification in the task and resumes this conversation for the final notification\./);
     assert.match(preamble, /Report the task title and the controller:\/\/ link printed by tasks create/);
@@ -595,9 +597,10 @@ test("task session preamble names the task and explains self-service commands", 
   await withTempHome(async () => {
     const preamble = await buildControllerPreamble({
       worktree: { id: "wt-a", name: "fix-login", path: "/repo/wt/fix-login", isMain: false, portOffset: 3 },
-      role: { kind: "task", task: { id: "task-1", title: "Fix login" } },
+      role: { kind: "task", task: { id: "task-1", title: "Fix login", description: "Test login with MFA." } },
     });
     assert.match(preamble, /belongs to the task "Fix login" \(id task-1\)/);
+    assert.ok(preamble.includes("<task_description>\nTest login with MFA.\n</task_description>"));
     assert.match(preamble, /tasks show self/);
     assert.match(preamble, /tasks update self --description/);
     assert.match(preamble, /tasks update self --pr-url <url>/);
@@ -619,7 +622,7 @@ test("task sessions require approval only for unrequested separate tasks", async
     ]) {
       const preamble = await buildControllerPreamble({
         worktree,
-        role: { kind: "task", task: { id: "task-1", title: "Fix login" } },
+        role: { kind: "task", task: { id: "task-1", title: "Fix login", description: "Test login with MFA." } },
       });
       assert.match(preamble, /explicitly asks you to start or delegate a new task, create it without asking again/);
       assert.match(preamble, /Otherwise, briefly explain the proposed task, ask the user for approval, and wait for their approval before calling .* tasks create/);

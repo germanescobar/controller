@@ -13,6 +13,7 @@ import {
   markTaskSeen,
   readTask,
   reopenTask,
+  reserveWorktreeTask,
   TaskValidationError,
   updateTaskFields,
 } from "../tasks.js";
@@ -82,6 +83,22 @@ test("field updates validate the title and clear the PR link with an empty strin
   });
 });
 
+test("one failed launch does not discard a concurrent session's task reservation", async () => {
+  await withTaskFixture(WORKTREES, async ({ projectId }) => {
+    const reserve = () => reserveWorktreeTask(projectId, "wt-b", async () => ({
+      projectId, worktreeId: "wt-b", title: "Shared", description: "First brief", createdBy: { kind: "user" },
+    }));
+    const [failed, started] = await Promise.all([reserve(), reserve()]);
+    assert.equal(failed.task.id, started.task.id);
+    failed.release?.();
+    assert.deepEqual(await listTasks(), []);
+    const task = await attachSession(started.task.id, "started");
+    started.release?.();
+    assert.equal(task.primarySessionId, "started");
+    assert.deepEqual((await listTasks()).map(t => t.id), [started.task.id]);
+  });
+});
+
 test("concurrent sessions in one worktree share a single task", async () => {
   await withTaskFixture(WORKTREES, async () => {
     const input = async () => ({
@@ -92,8 +109,8 @@ test("concurrent sessions in one worktree share a single task", async () => {
       createdBy: { kind: "user" as const },
     });
     await Promise.all([
-      attachSessionToWorktreeTask("s1", "wt-b", input),
-      attachSessionToWorktreeTask("s2", "wt-b", input),
+      attachSessionToWorktreeTask("s1", "project-1", "wt-b", input),
+      attachSessionToWorktreeTask("s2", "project-1", "wt-b", input),
     ]);
     const tasks = (await listTasks()).filter((task) => task.worktreeId === "wt-b");
     assert.equal(tasks.length, 1);
@@ -217,14 +234,14 @@ test("comments preserve the brief and concurrent session appends survive disk re
   await withTaskFixture(WORKTREES, async () => {
     const task = await newTask({ sessionIds: ["s1"] });
     assert.deepEqual(await readTaskComments(task.id), []);
-    await Promise.all(Array.from({ length: 12 }, (_, i) => appendTaskComment(task.id, `Evidence ${i}`, "s1")));
+    await Promise.all(Array.from({ length: 12 }, (_, i) => appendTaskComment(task.id, `Evidence ${i}`, { sessionId: "s1" })));
     const comments = await readTaskComments(task.id);
     assert.equal(comments.length, 12);
     assert.equal(new Set(comments.map((comment) => comment.id)).size, 12);
     assert.ok(comments.every((comment) => comment.sessionId === "s1"));
     assert.equal((await readTask(task.id))?.description, task.description);
-    await assert.rejects(appendTaskComment(task.id, " "), TaskValidationError);
-    await assert.rejects(appendTaskComment(task.id, "x".repeat(20001)), TaskValidationError);
-    await assert.rejects(appendTaskComment(task.id, "text", "foreign"), TaskValidationError);
+    await assert.rejects(appendTaskComment(task.id, " ", {}), TaskValidationError);
+    await assert.rejects(appendTaskComment(task.id, "x".repeat(20001), {}), TaskValidationError);
+    await assert.rejects(appendTaskComment(task.id, "text", { sessionId: "foreign" }), TaskValidationError);
   });
 });
