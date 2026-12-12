@@ -147,7 +147,8 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
-import { CoordinatorPrompts, getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
+import { useComposerSubmission } from "../lib/useComposerSubmission.ts";
+import { historyDirection, moveHistory, sentMessages } from "../lib/composer-history.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3790,7 +3791,6 @@ export function SessionView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
-  const [message, setMessage] = useState(initialComposerDraft.text);
   const [composerHasFocus, setComposerHasFocus] = useState(false);
   const [isMobileComposerViewport, setIsMobileComposerViewport] = useState(
     () =>
@@ -3837,8 +3837,6 @@ export function SessionView({
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
-  const coordinatorPrompts = useMemo(() => new CoordinatorPrompts(), [projectId, worktreeId, sessionId]);
-  const stoppedPromptRef = useRef<StoppedPrompt | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
@@ -4112,22 +4110,6 @@ export function SessionView({
   const [activeSkills, setActiveSkills] = useState<AgentSkill[]>(
     initialComposerDraft.skills
   );
-  // Reset composer options before rendering the new view. SessionView stays
-  // mounted across conversation switches within a worktree.
-  const [draftViewKey, setDraftViewKey] = useState(composerDraftKey);
-  if (draftViewKey !== composerDraftKey) {
-    const draft = loadComposerDraft(composerDraftKey);
-    setDraftViewKey(composerDraftKey);
-    setMessage(draft.text);
-    setActiveSkills(draft.skills);
-    setProviderResolved(!sessionId);
-    setPreferredProvider(draft.provider ?? "anita");
-    setPreferredModel(sessionId ? "" : draft.model ?? "");
-    setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
-    setSelectedServiceTier(draft.serviceTier ?? "flex");
-    setShowProviderPicker(false);
-    setShowModelPicker(false);
-  }
   const [skillPopoverOpen, setSkillPopoverOpen] = useState(false);
   const [skillHighlightIndex, setSkillHighlightIndex] = useState(0);
   // Ref to the highlighted skill option so keyboard navigation can scroll it
@@ -4153,6 +4135,30 @@ export function SessionView({
   const [activeSelections, setActiveSelections] = useState<SelectionMention[]>(
     []
   );
+  const composerContext = useMemo(
+    () => ({ composerAttachments, activeSkills, activeMentions, activeSelections }),
+    [composerAttachments, activeSkills, activeMentions, activeSelections],
+  );
+  const {
+    textDraft, message, setMessage, history, setHistory,
+    beginSubmission, clearSubmittedText, currentSubmission,
+  } = useComposerSubmission(composerDraftKey, initialComposerDraft, composerContext);
+  // Reset composer options before rendering the new view. SessionView stays
+  // mounted across conversation switches within a worktree.
+  const [draftViewKey, setDraftViewKey] = useState(composerDraftKey);
+  if (draftViewKey !== composerDraftKey) {
+    const draft = loadComposerDraft(composerDraftKey);
+    setDraftViewKey(composerDraftKey);
+    setMessage(draft.text);
+    setActiveSkills(draft.skills);
+    setProviderResolved(!sessionId);
+    setPreferredProvider(draft.provider ?? "anita");
+    setPreferredModel(sessionId ? "" : draft.model ?? "");
+    setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
+    setSelectedServiceTier(draft.serviceTier ?? "flex");
+    setShowProviderPicker(false);
+    setShowModelPicker(false);
+  }
   const [mentionPopoverOpen, setMentionPopoverOpen] = useState(false);
   const [mentionHighlightIndex, setMentionHighlightIndex] = useState(0);
   const [mentionCandidates, setMentionCandidates] = useState<
@@ -4215,29 +4221,6 @@ export function SessionView({
   const hasComposerContext = activeSkills.length > 0 || composerAttachments.length > 0;
   const hasComposerContent = Boolean(message.trim()) || hasComposerContext;
   const enqueueInFlight = useRef(false);
-  const composerSnapshot = useMemo(
-    () => ({ message, composerAttachments, activeSkills, activeMentions, activeSelections }),
-    [message, composerAttachments, activeSkills, activeMentions, activeSelections],
-  );
-  // An unchanged draft can be retried after a lost POST response. Editing
-  // or clearing it starts a new submission, even for identical later text.
-  const submissionId = useRef(initialComposerDraft.submissionId);
-  const submissionKey = useRef(composerDraftKey);
-  const latestComposer = useRef(composerSnapshot);
-  useLayoutEffect(() => {
-    if (submissionKey.current !== composerDraftKey) {
-      submissionKey.current = composerDraftKey;
-      submissionId.current = loadComposerDraft(composerDraftKey).submissionId;
-    } else if (latestComposer.current !== composerSnapshot) {
-      submissionId.current = undefined;
-    }
-    latestComposer.current = composerSnapshot;
-  }, [composerDraftKey, composerSnapshot]);
-  const composerHasDraftRef = useRef(false);
-  composerHasDraftRef.current = Boolean(
-    message || composerAttachments.length || activeSkills.length ||
-    activeMentions.length || activeSelections.length
-  );
   const preferredProviderAvailable = agentProviders.some(
     (provider) => provider.id === preferredProvider
   );
@@ -4647,17 +4630,18 @@ export function SessionView({
   }, [composerLayout.maxLines, message]);
 
   // Mirror the composer draft (text + skill chips) to localStorage on change.
+  // A history preview leaves the original draft intact until edited or sent.
   // Skip while a steer is in flight: the composer is disabled and `message` is
   // forced to "" during that transition, which would otherwise clobber the
   // draft we're about to send. Clearing on a real send/steer is done
   // explicitly via clearComposerDraft.
   useEffect(() => {
     if (steerInProgress) return;
-    if (message.length === 0 && activeSkills.length === 0) {
+    if (textDraft.text.length === 0 && activeSkills.length === 0) {
       clearComposerDraft(composerDraftKey);
       return;
     }
-    const draft: ComposerDraft = { text: message, skills: activeSkills, submissionId: submissionId.current };
+    const draft: ComposerDraft = { text: textDraft.text, skills: activeSkills, submissionId: currentSubmission.current.id };
     // The agent + run options are only user-chosen (and thus worth restoring)
     // on the new-session view. For existing sessions these come from the
     // persisted session, so we don't mirror them into the draft.
@@ -4671,9 +4655,9 @@ export function SessionView({
     }
     saveComposerDraft(composerDraftKey, draft);
   }, [
-    message,
+    textDraft,
     activeSkills,
-    composerSnapshot,
+    composerContext,
     composerDraftKey,
     steerInProgress,
     sessionId,
@@ -5967,7 +5951,7 @@ export function SessionView({
     textareaRef.current.selectionStart = pos;
     textareaRef.current.selectionEnd = pos;
     setCaretPos(pos);
-  }, [message]);
+  }, [message, history]);
 
   // Submit-after-chip effect: when the user adds a skill via an exact
   // `/<skill>` match (or Shift+Enter), the keyboard handler adds the skill to
@@ -6612,7 +6596,7 @@ export function SessionView({
       if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
     });
     setComposerAttachments([]);
-    setMessage("");
+    clearSubmittedText();
     setActiveSkills([]);
     setActiveMentions([]);
     // Drop the selection chip stack at send time too (issue #416).
@@ -6672,7 +6656,6 @@ export function SessionView({
           selections,
         )
       ) {
-        stoppedPromptRef.current = { generation: streamGenerationRef.current, text: baseText };
         clearComposer();
         // The user's first turn just left the composer (issue
         // #364 + #381 P2). The server clears `unstarted` on the
@@ -6707,7 +6690,7 @@ export function SessionView({
     if (!targetSessionId || enqueueInFlight.current) return;
     if (!validateComposerAttachments()) return;
     enqueueInFlight.current = true;
-    const id = isCoordinator ? (submissionId.current ??= makeClientId("send")) : undefined;
+    const { id, isCurrent } = beginSubmission(text, isCoordinator ? () => makeClientId("send") : undefined);
     if (id) saveComposerDraft(composerDraftKey, { text, skills: activeSkills, submissionId: id });
     setAttachmentError(null);
     const rawText = text.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
@@ -6764,9 +6747,8 @@ export function SessionView({
       } else {
         void refreshQueue();
       }
-      if (id) coordinatorPrompts.remember(id, text, { projectId, worktreeId, sessionId: targetSessionId });
       // Never erase edits made while awaiting the durable receipt.
-      if (latestComposer.current === composerSnapshot) clearComposer();
+      if (isCurrent()) clearComposer();
       if (isCoordinator) {
         // Even a short run that starts and ends between runtime polls
         // needs a transcript refresh. Invalidate any pre-acceptance poll.
@@ -6804,30 +6786,7 @@ export function SessionView({
     const targetSessionId = activeStreamSessionId ?? sessionId;
     if (!targetSessionId) return;
     try {
-      const prompt = stoppedPromptRef.current;
-      // SSE completion may clear the live context before the HTTP response.
-      const stopContext = targetMatchesStreamContext(sendContextRef.current, {
-        projectId, worktreeId, sessionId: targetSessionId,
-      }) ? sendContextRef.current : null;
-      const generation = streamGenerationRef.current;
-      const stopped = await stopSession(projectId, targetSessionId, worktreeId);
-      if (isCoordinator) {
-        const text = coordinatorPrompts.restore(stopped.submissionId, generation,
-          streamGenerationRef.current, currentViewRef.current, composerHasDraftRef.current);
-        if (text !== null) setMessage((draft) => draft || text);
-        return;
-      }
-      const restoredText = getStoppedPromptText(
-        prompt,
-        streamGenerationRef.current,
-        stopContext,
-        currentViewRef.current,
-        composerHasDraftRef.current,
-      );
-      if (stoppedPromptRef.current === prompt) {
-        stoppedPromptRef.current = null;
-        if (restoredText !== null) setMessage((draft) => draft || restoredText);
-      }
+      await stopSession(projectId, targetSessionId, worktreeId);
     } catch (err) {
       setStreamItems((prev) => [
         ...prev,
@@ -7053,7 +7012,7 @@ export function SessionView({
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && e.shiftKey) return;
     if (skillPopoverOpen && filteredSkills.length > 0) {
       if (e.key === "ArrowDown") {
@@ -7161,6 +7120,31 @@ export function SessionView({
     if (steerInProgress) {
       // Composer is locked during a stop->resume steer transition.
       if (e.key === "Enter") e.preventDefault();
+      return;
+    }
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      if (e.defaultPrevented || skillPopoverOpen || mentionPopoverOpen ||
+          showModelPicker || showProviderPicker || showReasoningEffortPicker) return;
+      const input = e.currentTarget;
+      const style = getComputedStyle(input);
+      const multiline = message.includes("\n") || input.scrollHeight >
+        parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + 1;
+      const direction = historyDirection(
+        e.nativeEvent, input.selectionStart, input.selectionEnd, message.length, multiline,
+      );
+      if (!direction) return;
+      const next = moveHistory(history, direction, () => {
+        const pendingUserTurn = showPendingMessage && activeStreamSessionId === (sessionId ?? null) &&
+          !(pendingMessage === "Answered agent request" && pendingSentMessageRef.current !== pendingMessage);
+        return {
+          messages: sentMessages(eventRenderItems, pendingUserTurn ? pendingMessage : null, visibleStreamItems),
+          draftCaret: input.selectionStart,
+        };
+      });
+      if (next === undefined) return;
+      e.preventDefault();
+      pendingCaretRef.current = next ? next.messages[next.index].length : history!.draftCaret;
+      setHistory(next);
       return;
     }
     const isSteerChord =
