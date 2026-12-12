@@ -146,7 +146,8 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
-import { historyDirection, moveHistory, sentMessages, type HistoryCursor } from "../lib/composer-history.ts";
+import { useComposerSubmission } from "../lib/useComposerSubmission.ts";
+import { historyDirection, moveHistory, sentMessages } from "../lib/composer-history.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3789,13 +3790,6 @@ export function SessionView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
-  const [draftText, setDraftText] = useState(initialComposerDraft.text);
-  const [history, setHistory] = useState<HistoryCursor | null>(null);
-  const message = history ? history.messages[history.index] : draftText;
-  const setMessage = (text: string) => {
-    setHistory(null);
-    setDraftText(text);
-  };
   const [composerHasFocus, setComposerHasFocus] = useState(false);
   const [isMobileComposerViewport, setIsMobileComposerViewport] = useState(
     () =>
@@ -4115,22 +4109,6 @@ export function SessionView({
   const [activeSkills, setActiveSkills] = useState<AgentSkill[]>(
     initialComposerDraft.skills
   );
-  // Reset composer options before rendering the new view. SessionView stays
-  // mounted across conversation switches within a worktree.
-  const [draftViewKey, setDraftViewKey] = useState(composerDraftKey);
-  if (draftViewKey !== composerDraftKey) {
-    const draft = loadComposerDraft(composerDraftKey);
-    setDraftViewKey(composerDraftKey);
-    setMessage(draft.text);
-    setActiveSkills(draft.skills);
-    setProviderResolved(!sessionId);
-    setPreferredProvider(draft.provider ?? "anita");
-    setPreferredModel(sessionId ? "" : draft.model ?? "");
-    setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
-    setSelectedServiceTier(draft.serviceTier ?? "flex");
-    setShowProviderPicker(false);
-    setShowModelPicker(false);
-  }
   const [skillPopoverOpen, setSkillPopoverOpen] = useState(false);
   const [skillHighlightIndex, setSkillHighlightIndex] = useState(0);
   // Ref to the highlighted skill option so keyboard navigation can scroll it
@@ -4156,6 +4134,30 @@ export function SessionView({
   const [activeSelections, setActiveSelections] = useState<SelectionMention[]>(
     []
   );
+  const composerContext = useMemo(
+    () => ({ composerAttachments, activeSkills, activeMentions, activeSelections }),
+    [composerAttachments, activeSkills, activeMentions, activeSelections],
+  );
+  const {
+    textDraft, message, setMessage, history, setHistory,
+    beginSubmission, clearSubmittedText, currentSubmission,
+  } = useComposerSubmission(composerDraftKey, initialComposerDraft, composerContext);
+  // Reset composer options before rendering the new view. SessionView stays
+  // mounted across conversation switches within a worktree.
+  const [draftViewKey, setDraftViewKey] = useState(composerDraftKey);
+  if (draftViewKey !== composerDraftKey) {
+    const draft = loadComposerDraft(composerDraftKey);
+    setDraftViewKey(composerDraftKey);
+    setMessage(draft.text);
+    setActiveSkills(draft.skills);
+    setProviderResolved(!sessionId);
+    setPreferredProvider(draft.provider ?? "anita");
+    setPreferredModel(sessionId ? "" : draft.model ?? "");
+    setSelectedReasoningEffort(draft.reasoningEffort ?? "medium");
+    setSelectedServiceTier(draft.serviceTier ?? "flex");
+    setShowProviderPicker(false);
+    setShowModelPicker(false);
+  }
   const [mentionPopoverOpen, setMentionPopoverOpen] = useState(false);
   const [mentionHighlightIndex, setMentionHighlightIndex] = useState(0);
   const [mentionCandidates, setMentionCandidates] = useState<
@@ -4218,29 +4220,6 @@ export function SessionView({
   const hasComposerContext = activeSkills.length > 0 || composerAttachments.length > 0;
   const hasComposerContent = Boolean(message.trim()) || hasComposerContext;
   const enqueueInFlight = useRef(false);
-  const composerSnapshot = useMemo(
-    () => ({ message, composerAttachments, activeSkills, activeMentions, activeSelections }),
-    [message, composerAttachments, activeSkills, activeMentions, activeSelections],
-  );
-  // An unchanged draft can be retried after a lost POST response. Editing
-  // or clearing it starts a new submission, even for identical later text.
-  const submissionId = useRef(initialComposerDraft.submissionId);
-  const submissionKey = useRef(composerDraftKey);
-  const latestComposer = useRef(composerSnapshot);
-  const previousHistory = useRef(history);
-  useLayoutEffect(() => {
-    if (submissionKey.current !== composerDraftKey) {
-      submissionKey.current = composerDraftKey;
-      submissionId.current = loadComposerDraft(composerDraftKey).submissionId;
-    } else if (latestComposer.current !== composerSnapshot || previousHistory.current !== history) {
-      // Browsing must not consume the retry ID of an unchanged draft.
-      submissionId.current = !history && previousHistory.current?.draftText === message
-        ? previousHistory.current.submissionId
-        : undefined;
-    }
-    previousHistory.current = history;
-    latestComposer.current = composerSnapshot;
-  }, [composerDraftKey, composerSnapshot, history, message]);
   const preferredProviderAvailable = agentProviders.some(
     (provider) => provider.id === preferredProvider
   );
@@ -4647,12 +4626,12 @@ export function SessionView({
   // draft we're about to send. Clearing on a real send/steer is done
   // explicitly via clearComposerDraft.
   useEffect(() => {
-    if (steerInProgress || history) return;
-    if (message.length === 0 && activeSkills.length === 0) {
+    if (steerInProgress) return;
+    if (textDraft.text.length === 0 && activeSkills.length === 0) {
       clearComposerDraft(composerDraftKey);
       return;
     }
-    const draft: ComposerDraft = { text: message, skills: activeSkills, submissionId: submissionId.current };
+    const draft: ComposerDraft = { text: textDraft.text, skills: activeSkills, submissionId: currentSubmission.current.id };
     // The agent + run options are only user-chosen (and thus worth restoring)
     // on the new-session view. For existing sessions these come from the
     // persisted session, so we don't mirror them into the draft.
@@ -4666,10 +4645,9 @@ export function SessionView({
     }
     saveComposerDraft(composerDraftKey, draft);
   }, [
-    message,
+    textDraft,
     activeSkills,
-    composerSnapshot,
-    history,
+    composerContext,
     composerDraftKey,
     steerInProgress,
     sessionId,
@@ -6590,7 +6568,7 @@ export function SessionView({
       if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
     });
     setComposerAttachments([]);
-    setMessage("");
+    clearSubmittedText();
     setActiveSkills([]);
     setActiveMentions([]);
     // Drop the selection chip stack at send time too (issue #416).
@@ -6684,7 +6662,7 @@ export function SessionView({
     if (!targetSessionId || enqueueInFlight.current) return;
     if (!validateComposerAttachments()) return;
     enqueueInFlight.current = true;
-    const id = isCoordinator ? (submissionId.current ??= makeClientId("send")) : undefined;
+    const { id, isCurrent } = beginSubmission(text, isCoordinator ? () => makeClientId("send") : undefined);
     if (id) saveComposerDraft(composerDraftKey, { text, skills: activeSkills, submissionId: id });
     setAttachmentError(null);
     const rawText = text.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
@@ -6729,7 +6707,7 @@ export function SessionView({
         void refreshQueue();
       }
       // Never erase edits made while awaiting the durable receipt.
-      if (latestComposer.current === composerSnapshot) clearComposer();
+      if (isCurrent()) clearComposer();
       if (isCoordinator) {
         // Even a short run that starts and ends between runtime polls
         // needs a transcript refresh. Invalidate any pre-acceptance poll.
@@ -7119,8 +7097,6 @@ export function SessionView({
         return {
           messages: sentMessages(eventRenderItems, pendingUserTurn ? pendingMessage : null, visibleStreamItems),
           draftCaret: input.selectionStart,
-          draftText,
-          submissionId: submissionId.current,
         };
       });
       if (next === undefined) return;

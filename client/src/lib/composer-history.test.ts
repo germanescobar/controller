@@ -58,7 +58,7 @@ test("ordinary arrows browse single lines but preserve vertical caret movement a
 
 test("Up snapshots newest first, Down returns to the untouched draft, and neither end wraps", () => {
   const start = () => ({
-    messages: ["last", "first"], draftText: "  my draft\n", draftCaret: 2, submissionId: "retry",
+    messages: ["last", "first"], draftCaret: 2,
   });
   const unexpected = (): never => assert.fail("history should not refresh while browsing");
   assert.equal(moveHistory(null, -1, unexpected), undefined);

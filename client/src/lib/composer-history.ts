@@ -37,8 +37,6 @@ export interface HistoryCursor {
   messages: string[];
   index: number;
   draftCaret: number;
-  draftText: string;
-  submissionId?: string;
 }
 
 // Keep a stable snapshot while polling appends or reconciles transcript turns.
