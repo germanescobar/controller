@@ -18,12 +18,13 @@ const pending = new Map<string, Pending>();
 const memoryPrefix = "voice-preference-";
 const defaultActions = { enqueueExternalFollowUp };
 
-function preview(title: string, detail: string, execute: Pending["execute"], skillName?: string) {
+function preview(title: string, detail: string, execute: Pending["execute"], metadata: { skillName?: string; doneTaskId?: string; followUpTaskId?: string } = {}) {
   for (const [id, entry] of pending) if (entry.expires <= Date.now() && !entry.result) pending.delete(id);
   if (pending.size >= 256) return { error: "Too many pending actions. Try again shortly." };
   const id = randomUUID();
-  pending.set(id, { expires: Date.now() + 2 * 60_000, execute });
-  return { confirmation: { id, title, detail, skillName } };
+  const expiresAt = Date.now() + 2 * 60_000;
+  pending.set(id, { expires: expiresAt, execute });
+  return { confirmation: { id, confirmationRef: randomUUID(), title, detail, expiresAt, ...metadata } };
 }
 
 export async function confirmVoiceAction(id: string): Promise<ActionResult> {
@@ -85,12 +86,20 @@ export async function prepareVoiceAction(value: unknown, actions = defaultAction
   }
 
   if (fields.replacePending !== true) return { error: "Specify how to change the pending confirmation." };
-  if (!existing) return { error: "That confirmation expired. Cancel the card and ask Voice to prepare it again." };
+  if (!existing || existing.expires <= Date.now()) return { error: "That confirmation expired. Cancel the card and ask Voice to prepare it again." };
   const replacement = await prepareAction(fields, actions);
   if (!("confirmation" in replacement) || !replacement.confirmation) {
     return replacement.error ? replacement : { error: "Specify a revised action to confirm." };
   }
-  if (pending.get(pendingId) !== existing || existing.result) {
+  // Validate the resolved task before retiring the original preview. A title
+  // or alias in the revision may resolve to a task already in the panel.
+  const others = fields.otherDoneTaskIds;
+  if (Array.isArray(others) && others.length &&
+      (!replacement.confirmation.doneTaskId || others.includes(replacement.confirmation.doneTaskId))) {
+    pending.delete(replacement.confirmation.id);
+    return { error: "Choose a distinct task completion for this queue. The original confirmation is unchanged." };
+  }
+  if (pending.get(pendingId) !== existing || existing.result || existing.expires <= Date.now()) {
     pending.delete(replacement.confirmation.id);
     return { error: "The pending action changed before the revision was ready." };
   }
@@ -147,10 +156,10 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
     const label = `“${task.title}” in ${named.get(task.projectId)}`;
     if (action === "done") {
       if (task.doneAt) return { message: `${label} is already Done.` };
-      return preview(`Mark ${label} Done`, "", async () => {
-        await markTaskDone(task.id);
+      return preview(`Mark ${label} Done`, `Task ID: ${task.id}`, async () => {
+        await markTaskDone(task.id, undefined, task);
         return { message: `Marked ${label} Done.` };
-      });
+      }, { doneTaskId: task.id });
     }
     const message = get("message");
     if (!message || message.length > 10_000) return { error: "Ask for a follow-up message of at most 10,000 characters." };
@@ -174,7 +183,7 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
       }
       await actions.enqueueExternalFollowUp(target, message, "send", skillName);
       return { message: `Queued the follow-up for ${label}.` };
-    }, skillName);
+    }, { skillName, followUpTaskId: task.id });
   }
   if (!memoryAction) return { error: "Unknown action." };
   const scope: MemoryScope = requestedScope === "project" || project ? "project" : "global";
