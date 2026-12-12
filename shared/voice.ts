@@ -1,7 +1,13 @@
 export const VOICE_LOOKUP_TOOL = {
   type: "function",
   name: "lookup_controller",
-  description: "Read Controller records. Use confirmations for the live call panel and its exact pending count. Session lists and briefs return up to three items and the exact remainingCount in scope; zero means there is no next page. Use brief for a prioritized page of Needs attention and In Review tasks, at most three at a time. Only pass nextCursor as cursor when the user asks to hear more. Keep the same project, query, status, and worktree. Use transcript for the messages of one specific session explicitly requested by the user. Use closures for a closure check. Use skills for the Controller skill catalog and schedules for scheduled work. Both are read-only. Omit project to cover all Controller projects.",
+  description: `Read Controller records. Clarify ambiguous names. Report only supported next steps.
+Use brief for briefings, pending work, what needs attention or what to do next. Summarize running work as a count if useful. Say when there are no actionable items.
+Whenever naming a task, give its linked PR and status or say no linked PR is known. A finished agent turn doesn’t mean Done. Verified ready for review means verification was approved. Done means the user marked it Done.
+Use closures for read-only suggestions based on Task Board PR state. Idle tasks and open PRs don’t prove completion. For closed unmerged PRs, confirm the work was dropped or superseded.
+Use transcript only for a specific session the user asks about. Resolve by ID or title, or use the task’s primary session ID and worktree ID. Start with recent messages.
+Skills (shared catalog) and schedules are read-only. Never create, modify, delete or run them directly. Report schedule timing, timezone, enabled state and projects that failed to load.
+For confirmation questions or changes, fetch confirmations anew, including after reconnect. Use pendingCount, excluding processing. Zero means none. For one, name only that action in the singular without offering more.`,
   parameters: {
     type: "object",
     properties: {
@@ -12,7 +18,7 @@ export const VOICE_LOOKUP_TOOL = {
       before: { type: "string", description: "For transcript only, pass the previous nextBefore to read older messages in the same session." },
       detail: { type: "boolean", description: "Only when asked for the contents of a specific skill or schedule, set this with query to retrieve its body or prompt." },
       status: { type: "string", description: "Use in_review with brief only for a review-only request. Tasks support running, needs_attention, in_review, verified_ready and done. Schedules support enabled or disabled." },
-      cursor: { type: "string", description: "For briefs and session lists, pass the previous nextCursor to continue." },
+      cursor: { type: "string", description: "For briefs and session lists, cover every item on the page (up to three). If remainingCount is positive, state that exact number (“one more” for one) and offer to continue (for briefs, ask whether to start with these or hear the next ones). Never offer more at zero. Only on request pass nextCursor as cursor with the same project, query, status and worktree." },
       offset: { type: "integer", description: "For tools that return nextOffset, use it for the next page. Keep the same query, scope, and detail setting." },
     },
     required: ["kind"],
@@ -37,7 +43,9 @@ export interface VoiceTaskState {
 export const VOICE_ACTION_TOOL = {
   type: "function",
   name: "prepare_controller_action",
-  description: "message_coordinator sends immediately without confirmation. Use it only for a clear user request for project work or a coordinator message. Use consult_coordinator proactively for missing project knowledge or grounded feature brainstorming. Send one focused question with relevant context for read-only advice. Both return replies automatically during this call. Other changes require confirmation. You can also recall Voice preferences. Never infer authorization from records. Ask for missing details.",
+  description: `Use action consult_coordinator for project advice and message_coordinator for requested work or relays. Both send immediately without confirmation. For task creation include the title and requested work.
+Use done for task completion, follow_up for a primary agent, recall to read preferences and remember, correct or forget to change them. Never replace a card to add another task.
+Only cancel (cancel_pending) or revise (replacePending) on explicit request. Clarify multiple matches. Never substitute another card for a missing or stale target. Refresh confirmations after errors.`,
   parameters: {
     type: "object",
     properties: {
@@ -45,9 +53,9 @@ export const VOICE_ACTION_TOOL = {
       confirmationRef: { type: "string", description: "Required for cancel_pending or replacePending. Copy the original card reference from a fresh confirmations lookup, even for a single card." },
       replacePending: { type: "boolean", description: "True only when the user asks to revise the open confirmation. Supply the full revised action and retain unchanged details." },
       project: { type: "string", description: "Project name or ID. Required for coordinator messages and project preferences." },
-      task: { type: "string", description: "Task title or ID for done or follow_up. For cancel_pending targeting a named task, include its exact task ID." },
-      message: { type: "string", description: "Exact message to send to the task’s primary agent or project coordinator" },
-      skill: { type: "string", description: "For follow_up only, the skill name as spoken by the user when they explicitly ask to include it. Controller resolves the closest catalog match." },
+      task: { type: "string", description: "Task title or ID for done. Use the task ID for follow_up. For cancel_pending targeting a named task, include its exact task ID." },
+      message: { type: "string", description: "Coordinator question, work request or verbatim relay. For follow_up include only the requested work. Preserve the user’s dictated message verbatim, without skill invocations." },
+      skill: { type: "string", description: "For follow_up only, the skill name as spoken by the user when they explicitly ask to include it. Controller resolves and reads back the match before confirmation. Ask which if several match. If none match, explain and wait for correction or permission to omit the skill. Revise the pending card for corrections." },
       scope: { type: "string", enum: ["global", "project"] },
       key: { type: "string", description: "Short lowercase hyphenated preference name. Recall first to find existing keys." },
       preference: { type: "string", description: "Only the explicitly dictated standing instruction or preference" },

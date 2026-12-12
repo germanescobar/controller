@@ -55,35 +55,50 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.equal((init?.body as FormData).get("sdp"), "v=0 mock offer");
     const session = JSON.parse(String((init?.body as FormData).get("session")));
     assert.equal(session.type, "realtime");
-    assert.equal(session.tools[0].name, "lookup_controller");
-    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("transcript"));
-    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("skills"));
-    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("schedules"));
-    assert.match(session.instructions, /Skill and schedule lookup is read-only/);
-    assert.ok(session.tools[0].parameters.properties.kind.enum.includes("confirmations"));
-    assert.ok(session.tools[1].parameters.properties.confirmationRef);
-    assert.match(session.instructions, /pendingCount is 1, use singular wording.*never suggest there are others/);
-    assert.equal(session.tools[1].name, "prepare_controller_action");
-    assert.ok(session.tools[1].parameters.properties.action.enum.includes("message_coordinator"));
-    assert.ok(session.tools[1].parameters.properties.action.enum.includes("consult_coordinator"));
-    assert.match(session.instructions, /proactively.*consult_coordinator.*feature brainstorming.*focused question.*read-only investigation/);
-    assert.match(session.instructions, /Incorporate the reply.*task notification is never a reply/);
-    assert.match(session.instructions, /project work.*?action message_coordinator/);
-    assert.match(session.instructions, /‘fix that’ about a known task both go to the project coordinator/);
-    assert.match(session.instructions, /Ask which project only if the target remains ambiguous/);
-    assert.match(session.instructions, /Do not message anyone for a lookup/);
-    assert.match(session.instructions, /explicit requests.*?follow_up with task ID and message/);
-    assert.match(session.instructions, /An investigation alone does not authorize a fix/);
-    assert.match(session.tools[1].description, /message_coordinator sends immediately without confirmation/);
-    assert.match(session.instructions, /message_coordinator sends immediately without confirmation/);
-    assert.match(session.instructions, /These actions still require call panel confirmation/);
-    assert.match(session.instructions, /Only after Controller confirms queueing, say only ‘Request queued/);
-    assert.match(session.instructions, /coordinator is unavailable.*?stop without rerouting/);
-    assert.match(session.instructions, /check Needs attention first and also include In Review/);
-    assert.match(session.instructions, /ask whether to start with these or hear the next ones/);
-    assert.match(session.instructions, /use remainingCount as the exact number/);
-    assert.match(session.instructions, /never offer another page when remainingCount is zero/);
-    assert.match(session.instructions, /ask a brief clarifying question before preparing anything/);
+    const { instructions, tools: [lookup, action] } = session;
+    assert.deepEqual(instructions.match(/^# .+$/gm), [
+      "# Role and preferences",
+      "# Look up facts",
+      "# Ask the coordinator",
+      "# Send project work",
+      "# Report back during the call",
+      "# Get approval for direct actions",
+    ]);
+    assert.match(instructions, /recall for global preferences before your first answer.*project preferences/);
+    assert.match(instructions, /Preferences .*never authorize action/);
+    assert.match(instructions, /lookup_controller.*across projects unless scoped.*Don’t contact anyone/);
+    assert.match(instructions, /Needs attention.*In Review.*up to three ranked items/);
+    assert.match(instructions, /proactively.*consult_coordinator.*brainstorming.*focused question.*read-only investigation/);
+    assert.match(instructions, /message_coordinator only for requested project work.*fix that.*explicit relays/);
+    assert.match(instructions, /investigation alone does not authorize a fix/);
+    assert.match(instructions, /resolve the project.*Ask only if still ambiguous/);
+    assert.match(instructions, /send immediately without confirmation.*Never retry automatically/);
+    assert.ok(instructions.includes("Acknowledge only after Controller confirms queueing. For message_coordinator say exactly “Request queued for the [project name] coordinator.”"));
+    assert.match(instructions, /On failure.*stop without rerouting/);
+    assert.match(instructions, /Replies arrive automatically.*actual reply.*task notification is never a reply/);
+    assert.match(instructions, /explicit requests.*primary agents.*Clarify.*separate cards per task.*tap Confirm/);
+    assert.match(instructions, /skill argument.*current confirmations.*matching confirmationRef/);
+
+    assert.equal(lookup.name, "lookup_controller");
+    const fields = lookup.parameters.properties;
+    for (const kind of ["brief", "closures", "transcript", "skills", "schedules", "confirmations"]) {
+      assert.ok(fields.kind.enum.includes(kind));
+    }
+    assert.match(lookup.description, /linked PR and status.*no linked PR/);
+    assert.match(lookup.description, /closed unmerged PRs.*dropped or superseded/);
+    assert.match(lookup.description, /Skills .*schedules are read-only/);
+    assert.match(lookup.description, /pendingCount.*singular without offering more/);
+    assert.match(fields.cursor.description, /remainingCount.*exact number.*Never offer more at zero.*nextCursor/);
+    assert.equal(action.name, "prepare_controller_action");
+    const actions = action.parameters.properties;
+    assert.ok(actions.action.enum.includes("message_coordinator"));
+    assert.ok(actions.action.enum.includes("consult_coordinator"));
+    assert.match(action.description, /Both send immediately without confirmation/);
+    assert.match(action.description, /cancel_pending.*replacePending.*explicit request.*stale target/);
+    assert.match(actions.confirmationRef.description, /original card reference.*fresh confirmations/);
+    assert.match(actions.replacePending.description, /full revised action.*retain unchanged details/);
+    assert.match(actions.message.description, /For follow_up.*dictated message verbatim.*without skill invocations/);
+    assert.match(actions.skill.description, /several match.*permission to omit.*Revise the pending card/);
     return denied ? new Response(replacement, { status: 401 }) : new Response("v=0 mock answer", { status: 201 });
   });
   const put = (key: string, origin?: string) => realFetch(`${base}/key`, {
