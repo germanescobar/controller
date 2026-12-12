@@ -1,3 +1,4 @@
+import { coordinatorMessageRemoved, coordinatorTurn } from "../lib/voice-replies.js";
 import { verificationIsCurrent, publishTaskNotification } from "../lib/task-verification.js";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { randomUUID } from "node:crypto";
@@ -1564,6 +1565,7 @@ async function launchSessionStream(
   }
 
   const verification = verificationTurns.get(req);
+  const reply = queuedTurns.get(req)?.reply;
   const notification = verification?.message.verification?.notify ? verification : undefined;
   const message = typeof req.query.message === "string" ? req.query.message : "";
   // `historyText` overrides the text the persistence layer records
@@ -2052,6 +2054,7 @@ async function launchSessionStream(
    * separately as `providerThreadId` before this rewrite happens.
    */
   function sendAgentEvent(event: AgentStreamEvent) {
+    reply?.observe(event);
     sseSend({
       type: "anita_event",
       event:
@@ -2624,11 +2627,13 @@ async function launchSessionStream(
           }).catch(() => {});
         }
 
+        reply?.finish(code === 0 && !runFailed && !runCancelled && !pausedForClaudeUserInput);
         sseSend({ type: "done", exitCode: effectiveExitCode });
         if (clientConnected) res.end();
 
       })
       .catch((error: unknown) => {
+        reply?.finish(false);
         console.error(`[session] run finalization failed (session=${streamSessionId}):`, error);
       })
       .finally(() => {
@@ -2646,6 +2651,7 @@ async function launchSessionStream(
           console.error(`[session] failed to release run lease (session=${streamSessionId}):`, error);
         });
     }
+    reply?.finish(false);
     sseSend({ type: "error", text: err.message });
     if (clientConnected) res.end();
   });
@@ -2705,7 +2711,7 @@ async function finishVerificationTurn(turn: VerificationTurn, projectId: string,
   }
 }
 
-const queuedTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage }>();
+const queuedTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage; reply?: ReturnType<typeof coordinatorTurn> }>();
 
 function activeSubmissionId(req: Request) {
   const message = queuedTurns.get(req)?.message;
@@ -2764,11 +2770,13 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
     }
     verificationTurns.set(request, verification);
   }
-  if (!verification) queuedTurns.set(request, { sessionId, message: next });
+  const reply = !verification ? coordinatorTurn(sessionId, next.id, next.provider) : undefined;
+  if (!verification) queuedTurns.set(request, { sessionId, message: next, reply });
   try {
     await startSessionStream(request, sink.res);
   } catch (error) {
     if (error instanceof CodexWriterConflictError && next.provider === "codex") {
+      reply?.deferred();
       await deferQueuedMessage(sessionId, next.id, new Date(Date.now() + 5_000).toISOString());
       return;
     }
@@ -2792,6 +2800,7 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
   // If the replay actually started a run, that run's own completion handler
   // advances the queue again — nothing more to do here.
   if (sink.didStart() && !threw) return;
+  reply?.finish(false);
 
   // The replay never started (failed preflight — e.g. a deleted skill, a
   // missing attachment, or an unavailable provider — or threw). A single
@@ -3076,6 +3085,7 @@ async function streamCodexPlanSession(
   });
 
   const verification = verificationTurns.get(req);
+  const reply = queuedTurns.get(req)?.reply;
   const notification = verification?.message.verification?.notify ? verification : undefined;
   let clientConnected = true;
   // Keyed by the Controller id, not the provider thread id — they
@@ -3112,6 +3122,7 @@ async function streamCodexPlanSession(
     } catch (error) {
       console.error(`[session] failed to touch session (session=${streamSessionId}):`, error);
     }
+    reply?.finish(exitCode === 0);
     sseSend({ type: "done", exitCode });
     if (clientConnected) res.end();
 
@@ -3121,6 +3132,7 @@ async function streamCodexPlanSession(
    *  for why the provider's own thread id must not reach the client
    *  on a branched session (issue #382). */
   function sendAgentEvent(event: AgentStreamEvent) {
+    reply?.observe(event);
     sseSend({
       type: "anita_event",
       event:
@@ -3876,6 +3888,7 @@ sessionsRouter.delete(
         res.status(404).json({ error: "Queued message not found" });
         return;
       }
+      coordinatorMessageRemoved(req.params.sessionId, req.params.messageId);
       res.json({ ok: true });
     } catch (error) {
       res.status(400).json({
@@ -3914,6 +3927,7 @@ queueBySessionIdRouter.delete("/:sessionId/queue/:messageId", async (req, res) =
       res.status(404).json({ error: "Queued message not found" });
       return;
     }
+    coordinatorMessageRemoved(req.params.sessionId, req.params.messageId);
     res.json({ ok: true });
   } catch (error) {
     res.status(400).json({
@@ -4124,7 +4138,8 @@ export async function enqueueExternalFollowUp(
   target: FollowUpTarget,
   text: string,
   origin: "send" | "monitor",
-  skillName?: string
+  skillName?: string,
+  onQueued?: (message: QueuedMessage) => void
 ): Promise<QueuedMessage> {
   const { session, projectId, worktreeId } = target;
   const message = await withSessionQueueTransaction(session.id, async (queue) => {
@@ -4135,7 +4150,7 @@ export async function enqueueExternalFollowUp(
       throw new Error(`Session ${session.id} is archived`);
     }
     if (origin === "send") await queue.clearPause();
-    return queue.enqueue({
+    const queued = await queue.enqueue({
       text,
       visibleText: skillName ? buildSkillHistoryMessage(skillName, text) : text,
       ...(skillName ? { skillName } : {}),
@@ -4147,6 +4162,9 @@ export async function enqueueExternalFollowUp(
       mode: current.session.mode === "plan" ? "plan" : "default",
       attachmentIds: [],
     });
+    // Install the observer before a concurrent drain can acquire the queue lock.
+    onQueued?.(queued);
+    return queued;
   });
   if (!getSessionRuntime(session.id).active) {
     void scheduleSessionQueueAdvance(projectId, worktreeId, session.id);

@@ -2011,3 +2011,92 @@ for (const providerThreadId of ["codex-thread", undefined]) {
     );
   });
 }
+
+test("Voice follows only the dispatched coordinator turns through a busy Codex queue", async (t) => {
+  const sessionId = "voice-busy-coordinator";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await installFakeCodex(binDir, { argvFile: path.join(homeDir, "argv"), sessionId });
+  }, async ({ projectId, projectPath, worktreeId }) => {
+    const { saveSession } = await import("../sessions.js");
+    const { setProjectCoordinator } = await import("../projects.js");
+    const { markSessionActive, markSessionInactive } = await import("../session-runtime.js");
+    const { enqueue, listQueue } = await import("../session-queue.js");
+    const { prepareVoiceAction, confirmVoiceAction } = await import("../voice-actions.js");
+    const { readCoordinatorReply, stopWatchingCoordinator } = await import("../voice-replies.js");
+    const { advanceSessionQueueFromConsumer } = await import("../../routes/sessions.js");
+    const { codexAppServerManager } = await import("../codex-app-server.js");
+    const timestamp = new Date().toISOString();
+    await saveSession(projectPath, {
+      id: sessionId, workingDirectory: projectPath, worktreeId, provider: "codex",
+      model: "", mode: "default", status: "active", messages: [], createdAt: timestamp, lastActiveAt: timestamp,
+    });
+    await setProjectCoordinator(projectId, sessionId);
+    markSessionActive(sessionId);
+    const dispatch = async (action: string, message: string) => {
+      const prepared = await prepareVoiceAction({ action, project: "demo", message });
+      assert.ok(prepared.confirmation);
+      const result = await confirmVoiceAction(prepared.confirmation.id);
+      assert.ok(result.coordinator?.token);
+      const token = result.coordinator.token;
+      t.after(() => stopWatchingCoordinator(token));
+      return token;
+    };
+    await enqueue(sessionId, {
+      text: "unrelated", visibleText: "unrelated", provider: "codex", model: "",
+      mode: "default", attachmentIds: [], origin: "send",
+    });
+    const first = await dispatch("message_coordinator", "Check login");
+    const second = await dispatch("consult_coordinator", "How would offline drafts fit our editor?");
+    const third = await dispatch("message_coordinator", "Check login");
+    const queue = await listQueue(sessionId);
+    assert.equal(queue[1].text, "Check login");
+    assert.match(queue[2].text, /read-only.*Do not implement.*offline drafts/s);
+    assert.notEqual(first, third);
+    let index = 0;
+    t.mock.method(codexAppServerManager, "startPlanTurn", async (options, emit) => {
+      assert.ok(options.message.includes(queue[index].text));
+      const answer = ["wrong turn", "login fixed yesterday", "use local storage", "partial"][index++];
+      emit({ type: "run.started", sessionId, timestamp, model: "", workingDirectory: projectPath });
+      emit({ type: "assistant.text", text: "working" });
+      emit({ type: "assistant.text", text: answer });
+      emit(index === 4 ? { type: "run.failed", sessionId, timestamp, error: "failed" }
+        : { type: "run.completed", sessionId, timestamp, status: "completed", stopReason: "completed" });
+      return { sessionId, done: Promise.resolve() };
+    });
+    markSessionInactive(sessionId);
+    await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    for (let i = 0; i < 200 && readCoordinatorReply(third).status === "pending"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(readCoordinatorReply(first), { status: "answered", text: "login fixed yesterday", clipped: false });
+    assert.deepEqual(readCoordinatorReply(second), { status: "answered", text: "use local storage", clipped: false });
+    assert.equal(readCoordinatorReply(third).status, "error");
+    assert.equal(index, 4);
+  });
+});
+
+test("Voice captures a streamed coordinator answer on an idle session", async (t) => {
+  const sessionId = "voice-idle-coordinator";
+  await withSessionStartEnv(async ({ binDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/usr/bin/env bash
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"assistant.text.delta","text":"Two "}'
+echo '{"type":"assistant.text.delta","text":"options."}'
+echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+`, { mode: 0o755 });
+  }, async ({ projectPath, projectId }) => {
+    await plantParentSession(projectPath, sessionId, "anita");
+    const { setProjectCoordinator } = await import("../projects.js");
+    const { prepareVoiceAction, confirmVoiceAction } = await import("../voice-actions.js");
+    const { readCoordinatorReply, stopWatchingCoordinator } = await import("../voice-replies.js");
+    await setProjectCoordinator(projectId, sessionId);
+    const preview = await prepareVoiceAction({ action: "message_coordinator", project: "demo", message: "What are our options?" });
+    const result = await confirmVoiceAction(preview.confirmation!.id);
+    const token = result.coordinator!.token;
+    t.after(() => stopWatchingCoordinator(token));
+    for (let i = 0; i < 200 && readCoordinatorReply(token).status === "pending"; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(readCoordinatorReply(token), { status: "answered", text: "Two options.", clipped: false });
+  });
+});
