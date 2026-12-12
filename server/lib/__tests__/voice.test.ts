@@ -41,7 +41,18 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.ok(session.tools[0].parameters.properties.kind.enum.includes("schedules"));
     assert.match(session.instructions, /Skill and schedule lookup is read-only/);
     assert.equal(session.tools[1].name, "prepare_controller_action");
-    assert.match(session.instructions, /as follow-ups for that task’s primary session/);
+    assert.ok(session.tools[1].parameters.properties.action.enum.includes("message_coordinator"));
+    assert.match(session.instructions, /project work.*?action message_coordinator/);
+    assert.match(session.instructions, /‘fix that’ about a known task both go to the project coordinator/);
+    assert.match(session.instructions, /Ask which project only if the target remains ambiguous/);
+    assert.match(session.instructions, /Do not message anyone for a lookup/);
+    assert.match(session.instructions, /explicit requests.*?follow_up with task ID and message/);
+    assert.match(session.instructions, /An investigation alone does not authorize a fix/);
+    assert.match(session.tools[1].description, /message_coordinator sends immediately without confirmation/);
+    assert.match(session.instructions, /message_coordinator sends immediately without confirmation/);
+    assert.match(session.instructions, /These actions still require call panel confirmation/);
+    assert.match(session.instructions, /Only after Controller confirms queueing, say only ‘Request queued/);
+    assert.match(session.instructions, /coordinator is unavailable.*?stop without rerouting/);
     assert.match(session.instructions, /check Needs attention first and also include In Review/);
     assert.match(session.instructions, /ask whether to start with these or hear the next ones/);
     assert.match(session.instructions, /use remainingCount as the exact number/);
@@ -280,14 +291,15 @@ test("voice actions require a separate confirmation and retries share one operat
   });
 });
 
-test("Voice routes task requests to the confirmed project coordinator", async () => {
+test("Voice routes project work only to the confirmed project coordinator", async () => {
   const { withTaskFixture, plantSession } = await import("./task-fixtures.js");
-  const { setProjectCoordinator } = await import("../projects.js");
+  const { addProject, setProjectCoordinator } = await import("../projects.js");
   const { prepareVoiceAction, confirmVoiceAction } = await import("../voice-actions.js");
   const { markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
   const { listQueue } = await import("../session-queue.js");
   await withTaskFixture([{ id: "main", name: "main", isMain: true }], async (fixture) => {
-    const message = "Create a task called Fix dashboard. Investigate the blank screen.";
+    await addProject("Demo Mobile", path.join(fixture.home, "mobile"));
+    const message = "Investigate the blank dashboard after PR #42. Keep the existing layout.";
     const request = { action: "message_coordinator", project: "Demo", message };
     assert.match((await prepareVoiceAction({ ...request, project: "" })).error ?? "", /which project/);
     assert.match((await prepareVoiceAction(request)).error ?? "", /no available coordinator/);
@@ -296,11 +308,22 @@ test("Voice routes task requests to the confirmed project coordinator", async ()
     await setProjectCoordinator(fixture.projectId, coordinatorId);
     markSessionActive(coordinatorId);
     try {
+      const ambiguous = await prepareVoiceAction({ ...request, project: "Dem" });
+      assert.match(ambiguous.error ?? "", /Which project/);
+      assert.deepEqual(ambiguous.matches, ["Demo", "Demo Mobile"]);
+      assert.ok(!("confirmation" in ambiguous));
+      const unavailable = await prepareVoiceAction({ ...request, project: "Demo Mobile" });
+      assert.match(unavailable.error ?? "", /Demo Mobile has no available coordinator/);
+      assert.ok(!("confirmation" in unavailable));
+
       const preview = await prepareVoiceAction(request);
+      assert.ok("coordinatorProjectId" in preview);
+      assert.equal(preview.coordinatorProjectId, fixture.projectId);
       assert.equal(preview.confirmation?.title, "Message the coordinator for Demo");
       assert.equal(preview.confirmation?.detail, message);
       assert.deepEqual(await listQueue(coordinatorId), []);
-      await confirmVoiceAction(preview.confirmation!.id);
+      const result = await confirmVoiceAction(preview.confirmation!.id);
+      assert.equal(result.message, "Queued the message for the coordinator of Demo.");
       await confirmVoiceAction(preview.confirmation!.id);
       assert.deepEqual((await listQueue(coordinatorId)).map(({ text }) => text), [message]);
 

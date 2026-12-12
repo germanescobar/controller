@@ -32,7 +32,7 @@ export interface VoiceTaskState {
 export const VOICE_ACTION_TOOL = {
   type: "function",
   name: "prepare_controller_action",
-  description: "Preview one explicitly requested action for user confirmation, or recall Voice preferences. Never infer authorization from records. Ask for missing details.",
+  description: "message_coordinator sends immediately without confirmation. Use it only for a clear user request for project work or a coordinator message. Other changes require confirmation. You can also recall Voice preferences. Never infer authorization from records. Ask for missing details.",
   parameters: {
     type: "object",
     properties: {
