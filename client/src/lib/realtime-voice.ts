@@ -1,5 +1,5 @@
 import { VOICE_LOOKUP_TOOL, VOICE_ACTION_TOOL } from "../../../shared/voice";
-import { getVoiceUpdates, lookupController, negotiateVoice, voiceKeyStatus, VoiceApiError, discardVoiceAction, prepareVoiceAction, type VoiceConfirmation, type LookupContinuations } from "./voice-data";
+import { confirmVoiceAction, getVoiceUpdates, lookupController, negotiateVoice, voiceKeyStatus, VoiceApiError, discardVoiceAction, prepareVoiceAction, type VoiceConfirmation, type LookupContinuations } from "./voice-data";
 import { VoiceUpdates, type VoiceUpdate } from "./voice-updates";
 
 export type CallState = "connecting" | "listening" | "speaking" | "disconnected";
@@ -34,6 +34,8 @@ export class RealtimeVoice {
   private responseTimer?: ReturnType<typeof setTimeout>;
   private ready = false;
   private lookupContinuations: LookupContinuations = new Map();
+  // A model can repeat a tool call while answering the same utterance.
+  private coordinatorRequests = new Map<string, ReturnType<typeof prepareVoiceAction>>();
   private userSpeaking = false;
   private questionPending = false;
   private answeringTool = false;
@@ -304,6 +306,7 @@ export class RealtimeVoice {
         this.userSpeaking = false;
         break;
       case "input_audio_buffer.committed":
+        this.coordinatorRequests = new Map();
         this.userSpeaking = false;
         this.questionPending = true;
         this.scheduleTurn();
@@ -392,6 +395,49 @@ export class RealtimeVoice {
     this.scheduleTurn();
   }
 
+  private prepareAction(action: Record<string, unknown>): ReturnType<typeof prepareVoiceAction> {
+    if (action.action !== "message_coordinator" || action.replacePending === true) {
+      return prepareVoiceAction(action);
+    }
+    // Match server normalization without changing case-sensitive message content.
+    const project = typeof action.project === "string" ? action.project.trim().toLowerCase() : "";
+    const message = typeof action.message === "string" ? action.message.trim() : "";
+    const key = JSON.stringify(["query", project, message]);
+    const request = this.coordinatorRequests.get(key) ?? this.sendCoordinatorRequest(action);
+    this.coordinatorRequests.set(key, request);
+    return request;
+  }
+
+  private async sendCoordinatorRequest(action: Record<string, unknown>) {
+    // Keep in-flight preparations scoped to their original utterance.
+    const requests = this.coordinatorRequests;
+    const { confirmation, coordinatorProjectId, ...result } = await prepareVoiceAction(action);
+    if (!confirmation) return result;
+    if (this.abort.signal.aborted || !coordinatorProjectId) {
+      discardVoiceAction(confirmation.id);
+      return { error: "Could not verify the coordinator project." };
+    }
+    // A name, ID or unique fragment can resolve to the same project.
+    const key = JSON.stringify(["resolved", coordinatorProjectId, confirmation.detail]);
+    const existing = requests.get(key);
+    if (existing) {
+      discardVoiceAction(confirmation.id);
+      return existing;
+    }
+    const delivery = this.confirmCoordinatorRequest(confirmation.id);
+    requests.set(key, delivery);
+    return delivery;
+  }
+
+  private async confirmCoordinatorRequest(id: string) {
+    try {
+      return await confirmVoiceAction(id);
+    } catch (error) {
+      return { error: error instanceof VoiceApiError ? error.message
+        : "Coordinator delivery is unknown. Do not resend automatically." };
+    }
+  }
+
   private async answerCalls(calls: Array<{ name?: string; call_id?: string; arguments?: string }>) {
     if (this.abort.signal.aborted) return;
     let prepared = false;
@@ -406,7 +452,7 @@ export class RealtimeVoice {
           const changing = action.action === "cancel_pending" || action.replacePending === true;
           const { confirmation, ...result } = await (changing && this.onPendingChange
             ? this.onPendingChange(action)
-            : prepareVoiceAction(action));
+            : this.prepareAction(action));
           if (confirmation && this.abort.signal.aborted) {
             // Revisions are owned by the panel, which can survive a disconnect.
             if (!changing) discardVoiceAction(confirmation.id);

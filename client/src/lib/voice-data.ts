@@ -378,6 +378,7 @@ function voiceActionRequest(path: string, body: unknown, keepalive = false) {
 
 export async function prepareVoiceAction(args: unknown): Promise<{
   confirmation?: VoiceConfirmation;
+  coordinatorProjectId?: string;
   message?: string;
   error?: string;
   matches?: unknown[];

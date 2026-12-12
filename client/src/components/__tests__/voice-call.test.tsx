@@ -43,6 +43,12 @@ test("Voice scopes each decision to its card and retires previews across calls",
   let finishApproval!: () => void;
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     const args = JSON.parse(String(init.body));
+    if (args.action === "message_coordinator") {
+      return Response.json({
+        coordinatorProjectId: "demo",
+        confirmation: { id: "handoff", title: "Message Demo", detail: args.message },
+      });
+    }
     if (args.id) {
       confirmed.push(args.id);
       if (args.id === "8") await new Promise<void>(resolve => { finishApproval = resolve; });
@@ -137,7 +143,14 @@ test("Voice scopes each decision to its card and retires previews across calls",
   assert.deepEqual(titles(), []);
   assert.equal(canceled.at(-1), "9");
   await act(() => request("Alpha", "Beta"));
-  const [alpha, beta] = (await lookup()).pending;
+  const queued = await lookup();
+  const [alpha, beta] = queued.pending;
+  // A hands-free handoff must only confirm its own preview, even with pending tasks.
+  await spokenChange({
+    action: "message_coordinator", project: "Demo", message: "Investigate login", pendingId: "10",
+  });
+  assert.deepEqual(confirmed, ["1", "8", "handoff"]);
+  assert.deepEqual(await lookup(), queued);
   await spokenChange({ action: "done", replacePending: true, confirmationRef: beta.confirmationRef, task: "Gamma" });
   const revised = await lookup();
   assert.deepEqual(titles(), ["Alpha", "Gamma"]);
@@ -149,5 +162,5 @@ test("Voice scopes each decision to its card and retires previews across calls",
   assert.deepEqual(titles(), ["Gamma"]);
   await spokenChange({ action: "cancel_pending", confirmationRef: revised.pending[1].confirmationRef });
   assert.equal((await lookup()).pendingCount, 0);
-  assert.deepEqual(confirmed, ["1", "8"]);
+  assert.deepEqual(confirmed, ["1", "8", "handoff"]);
 });

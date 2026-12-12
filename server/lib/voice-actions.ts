@@ -130,7 +130,7 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
         target.worktreePath !== project.path || target.session.status === "archived") {
       return { error: `${project.name} has no available coordinator. Open its Coordinator in Controller first.` };
     }
-    return preview(`Message the coordinator for ${project.name}`, message, () =>
+    const prepared = preview(`Message the coordinator for ${project.name}`, message, () =>
       withLock(`coordinator:${project.id}`, async () => {
         const current = await getProject(project.id);
         if (current?.coordinatorSessionId !== sessionId) {
@@ -139,6 +139,7 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
         await actions.enqueueExternalFollowUp(target, message, "send");
         return { message: `Queued the message for the coordinator of ${project.name}.` };
       }));
+    return { ...prepared, coordinatorProjectId: project.id };
   }
   if (action === "done" || action === "follow_up") {
     if (!get("task")) return { error: "Ask which task." };

@@ -50,14 +50,35 @@ test("voice reads both projects, yields to speech, announces each status once an
     else Reflect.deleteProperty(globalThis, "navigator");
   });
   let previewSkill: string | undefined;
-  t.mock.method(globalThis, "fetch", async (path: string) => {
+  const confirmations: unknown[] = [];
+  const coordinatorPrepares: string[] = [];
+  const discarded: string[] = [];
+  const previews: string[] = [];
+  t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
     switch (path) {
       case "/api/voice/key": return Response.json({ configured: true });
       case "/api/voice/updates": return Response.json(tasks);
       case "/api/voice/call": return new Response("v=0 mock answer");
-      case "/api/voice/actions/prepare": return Response.json({
-        confirmation: { id: "approval", title: "Follow up on Draft PR", detail: "", skillName: previewSkill },
-      });
+      case "/api/voice/actions/confirm":
+        confirmations.push(JSON.parse(String(init?.body)));
+        return Response.json({ message: "Queued the message for the coordinator of Alfa." });
+      case "/api/voice/actions/prepare": {
+        const action = JSON.parse(String(init?.body));
+        if (action.action === "cancel_pending") {
+          discarded.push(action.pendingId);
+          return Response.json({ message: "Canceled" });
+        }
+        if (action.action === "message_coordinator") {
+          coordinatorPrepares.push(action.project);
+          if (action.project === "Bravo") return Response.json({ error: "Bravo has no available coordinator." });
+          return Response.json({ coordinatorProjectId: "a", confirmation: {
+            id: "fresh-" + coordinatorPrepares.length, title: "Message the coordinator for Alfa", detail: action.message.trim(),
+          } });
+        }
+        return Response.json({
+          confirmation: { id: "approval", title: "Follow up on Draft PR", detail: "", skillName: previewSkill },
+        });
+      }
       case "/api/projects": return Response.json([{ id: "a", name: "Alfa" }, { id: "b", name: "Bravo" }]);
       case "/api/runtimes": return Response.json({
         sessions: [{ sessionId: "b2", projectId: "b", worktreeId: "b-main", active: true }],
@@ -76,7 +97,7 @@ test("voice reads both projects, yields to speech, announces each status once an
   const updates = new VoiceUpdates();
   const audio = { srcObject: null, muted: false } as HTMLAudioElement;
   const connect = async () => {
-    const call = new RealtimeVoice(audio, updates, (state) => states.push(state), () => {}, () => true);
+    const call = new RealtimeVoice(audio, updates, (state) => states.push(state), () => {}, ({ id }) => { previews.push(id); return true; });
     await call.start();
     await flush();
     return call;
@@ -152,6 +173,44 @@ test("voice reads both projects, yields to speech, announces each status once an
     t.mock.timers.tick(1200);
     assert.equal(sent.filter((event) => event.response?.conversation === "none").length, 1);
 
+    const handoff = (project: string, id: string, message = "Investigate login") => ({
+      type: "function_call", name: "prepare_controller_action", call_id: id, status: "completed",
+      arguments: JSON.stringify({ action: "message_coordinator", project, message, pendingId: "unrelated" }),
+    });
+    for (const project of ["Alfa", "Bravo"]) {
+      receive({ type: "input_audio_buffer.committed" });
+      created("request");
+      const calls = [handoff(project, "send"), handoff(project, "duplicate")];
+      if (project === "Alfa") {
+        calls.push(handoff("  aLFa ", "variant", " Investigate login  "), handoff("a", "by-id"));
+      }
+      done("request", calls);
+      await flush();
+      assert.deepEqual(confirmations, [{ id: "fresh-1" }]);
+      assert.deepEqual(discarded, ["fresh-2"]);
+      assert.deepEqual(previews, []);
+      assert.equal(sent.at(-1)?.type, "response.create");
+      assert.equal(sent.at(-1)?.response?.instructions, undefined);
+      const expected = project === "Alfa" ? { message: "Queued the message for the coordinator of Alfa." }
+        : { error: "Bravo has no available coordinator." };
+      for (const event of sent.slice(-calls.length - 1, -1)) assert.deepEqual(JSON.parse(event.item.output), expected);
+      created("ack");
+      buffer("started", "ack");
+      done("ack");
+      buffer("stopped", "ack");
+    }
+
+    assert.deepEqual(coordinatorPrepares, ["Alfa", "a", "Bravo"]);
+    // A fresh utterance may repeat the same work or ask for different work in the same project.
+    receive({ type: "input_audio_buffer.committed" });
+    created("more");
+    done("more", [handoff("Alfa", "repeat"), handoff("Alfa", "distinct", "Check checkout")]);
+    await flush();
+    created("more-ack");
+    buffer("started", "more-ack");
+    done("more-ack");
+    buffer("stopped", "more-ack");
+
     for (const early of [true, false]) {
       previewSkill = early ? undefined : "review-changes";
       receive({ type: "input_audio_buffer.committed" });
@@ -189,6 +248,8 @@ test("voice reads both projects, yields to speech, announces each status once an
       done("result");
       buffer("stopped", "result");
     }
+    assert.deepEqual(previews, ["approval", "approval"]);
+    assert.deepEqual(confirmations, [{ id: "fresh-1" }, { id: "fresh-4" }, { id: "fresh-5" }]);
     t.mock.timers.tick(3100);
     await flush();
     t.mock.timers.tick(1200);
@@ -444,4 +505,24 @@ test("session listings count current unmentioned matches even when activity chan
   assert.deepEqual(singleton.records.map(({ id }) => id), ["session-0"]);
   assert.equal(singleton.remainingCount, 0);
   assert.equal(singleton.nextCursor, undefined);
+});
+
+test("Voice resolves a task status without preparing a coordinator message", async (t) => {
+  const projects = [{ id: "demo", name: "Demo" }, { id: "mobile", name: "Demo Mobile" }];
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    assert.equal(init?.method ?? "GET", "GET");
+    if (url === "/api/projects") return Response.json(projects);
+    if (url === "/api/tasks?projectId=demo") return Response.json([
+      { id: "login", projectId: "demo", title: "Login fix", description: "", status: "running" },
+    ]);
+    throw new Error(`Unexpected request ${url}`);
+  });
+  const ambiguous = await lookupController({ kind: "projects", project: "Dem" });
+  assert.deepEqual(ambiguous, { error: "Multiple projects match. Ask which project.", projects });
+  const result = await lookupController({ kind: "tasks", project: "Demo", query: "login" }) as {
+    records: { project: string; status: string }[];
+  };
+  assert.equal(result.records.length, 1);
+  assert.equal(result.records[0].project, "Demo");
+  assert.equal(result.records[0].status, "running");
 });
