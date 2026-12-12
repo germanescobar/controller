@@ -3067,11 +3067,6 @@ async function streamCodexPlanSession(
     startOptions: { providerThreadId?: string } = {}
   ) {
     streamSessionId = sessionId;
-    const queued = queuedCodexTurns.get(req);
-    if (queued) {
-      await removeFromQueue(queued.sessionId, queued.message.id);
-      queuedCodexTurns.delete(req);
-    }
     if (controllerSessionId) await clearQueuePause(sessionId);
     markSessionActive(sessionId, {
       provider: providerId,
@@ -3093,6 +3088,14 @@ async function streamCodexPlanSession(
           ),
         },
       });
+    }
+
+    // A client observing the queue drain must already be able to replay
+    // the accepted user turn, even while the provider is still running.
+    const queued = queuedCodexTurns.get(req);
+    if (queued) {
+      await removeFromQueue(queued.sessionId, queued.message.id);
+      queuedCodexTurns.delete(req);
     }
 
     // Apply the requested title only to a brand-new session. Existing titles,
@@ -3720,7 +3723,27 @@ sessionsRouter.post(
       return;
     }
     try {
-      const message = await enqueueMessage(req.params.sessionId, input);
+      const { sessionId } = req.params;
+      // Coordinator sends share the notification queue even if the client
+      // hasn't observed a running turn yet. A late POST can also miss the
+      // finishing turn's drain, so give every send its own dispatch trigger.
+      if (project.coordinatorSessionId === sessionId && input.origin === "user") {
+        const main = await resolveWorktree(project.id);
+        if (!main) {
+          res.status(404).json({ error: "Coordinator worktree unavailable" });
+          return;
+        }
+        const message = await withSessionQueueTransaction(sessionId, async (queue) => {
+          const session = await getSession(main.path, sessionId);
+          if (!session || session.status === "archived") throw new Error("Coordinator unavailable");
+          await queue.clearPause();
+          return queue.enqueue(input);
+        });
+        void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
+        res.json({ message });
+        return;
+      }
+      const message = await enqueueMessage(sessionId, input);
       res.json({ message });
     } catch (error) {
       res.status(400).json({
@@ -4451,7 +4474,7 @@ function parseQueuedMessageInput(body: unknown): QueuedMessageInput | null {
   const raw = body as Record<string, unknown>;
   const text = typeof raw.text === "string" ? raw.text : "";
   if (typeof raw.provider !== "string" || !raw.provider) return null;
-  if (typeof raw.model !== "string" || !raw.model) return null;
+  if (typeof raw.model !== "string") return null; // Empty selects the provider default.
 
   const mode = raw.mode === "plan" ? "plan" : "default";
   const attachmentIds = Array.isArray(raw.attachmentIds)

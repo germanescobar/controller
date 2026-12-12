@@ -4212,6 +4212,13 @@ export function SessionView({
   };
   const hasComposerContext = activeSkills.length > 0 || composerAttachments.length > 0;
   const hasComposerContent = Boolean(message.trim()) || hasComposerContext;
+  const enqueueInFlight = useRef(false);
+  const composerSnapshot = useMemo(
+    () => ({ message, composerAttachments, activeSkills, activeMentions, activeSelections }),
+    [message, composerAttachments, activeSkills, activeMentions, activeSelections],
+  );
+  const latestComposer = useRef(composerSnapshot);
+  latestComposer.current = composerSnapshot;
   const composerHasDraftRef = useRef(false);
   composerHasDraftRef.current = Boolean(
     message || composerAttachments.length || activeSkills.length ||
@@ -5034,9 +5041,13 @@ export function SessionView({
       inFlight = true;
       const streamGeneration = streamGenerationRef.current;
       try {
+        // Read the coordinator transcript after sampling runtime. Otherwise
+        // a final idle sample can stop polling with a pre-completion history.
+        const runtimeRequest = fetchActiveRuntimes();
+        if (isCoordinator) await runtimeRequest;
         const [evts, runtimes] = await Promise.all([
           fetchEvents(projectId, sessionId, worktreeId),
-          fetchActiveRuntimes(),
+          runtimeRequest,
         ]);
         if (cancelled || streamGeneration !== streamGenerationRef.current) return;
         commitEvents(sessionId, evts);
@@ -5098,7 +5109,7 @@ export function SessionView({
           }
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !isCoordinator && streamGeneration === streamGenerationRef.current) {
           setStreaming(false);
         }
       } finally {
@@ -5113,7 +5124,7 @@ export function SessionView({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady]);
+  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady, isCoordinator]);
 
   // Track current session and manage stream visibility on session switch
   useLayoutEffect(() => {
@@ -6581,6 +6592,9 @@ export function SessionView({
   // `/<token>` from without depending on `message` state timing.
   const sendComposerMessage = async (textOverride?: string): Promise<void> => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
+    // Runtime polling can lag a verification turn. Opening an EventSource
+    // isn't acceptance: a competing start can still reject it with 409.
+    if (isCoordinator) return handleEnqueue(textOverride);
     const baseText = textOverride ?? message;
     if (!composerReady || (!baseText.trim() && !hasComposerContext)) return;
     if (!validateComposerAttachments()) return;
@@ -6647,9 +6661,10 @@ export function SessionView({
   const handleEnqueue = async (text = message) => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
     if ((!text.trim() && !hasComposerContext) || !composerReady) return;
-    const targetSessionId = activeStreamSessionId ?? sessionId;
-    if (!targetSessionId) return;
+    const targetSessionId = sessionId ?? activeStreamSessionId;
+    if (!targetSessionId || enqueueInFlight.current) return;
     if (!validateComposerAttachments()) return;
+    enqueueInFlight.current = true;
     setAttachmentError(null);
     const rawText = text.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
     const skillNames = activeSkills.map((s) => s.name);
@@ -6686,12 +6701,24 @@ export function SessionView({
       };
       const queued = await enqueueSessionMessage(projectId, targetSessionId, input);
       if (composerScopeRef.current !== catalog.scope) return;
-      setQueue((prev) => [...prev, queued]);
-      clearComposer();
+      setQueue((prev) => prev.some((item) => item.id === queued.id) ? prev : [...prev, queued]);
+      // Never erase edits made while awaiting the durable receipt.
+      if (latestComposer.current === composerSnapshot) clearComposer();
+      if (isCoordinator) {
+        // Even a short run that starts and ends between runtime polls
+        // needs a transcript refresh. Invalidate any pre-acceptance poll.
+        streamGenerationRef.current += 1;
+        setStreaming(true);
+        setUnstarted(false);
+        if (!streaming) onFocusAdvanceAfterSend?.(targetSessionId);
+      }
     } catch (error) {
+      if (composerScopeRef.current !== catalog.scope) return;
       setAttachmentError(
         error instanceof Error ? error.message : "Failed to enqueue message"
       );
+    } finally {
+      enqueueInFlight.current = false;
     }
   };
 
