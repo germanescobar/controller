@@ -147,9 +147,12 @@ export async function readSecretJson<T>(file: string, fallback: T): Promise<T> {
 }
 
 /** Encrypt (when possible) and atomically persist a JSON value as a 0600 file. */
-export async function writeSecretJson(file: string, value: unknown): Promise<void> {
+export async function writeSecretJson(
+  file: string, value: unknown, options: { backup?: boolean } = {},
+): Promise<void> {
   await writeJsonRegistry(file, await buildEnvelope(file, value), {
     validate: validateEnvelope,
+    backup: options.backup,
   });
 }
 

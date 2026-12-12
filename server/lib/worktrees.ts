@@ -411,9 +411,10 @@ export async function reconcileGitWorktrees(project: Project): Promise<Worktree[
 
 export async function getWorktree(
   projectId: string,
-  worktreeId: string
+  worktreeId: string,
+  options?: { includeRemoved?: boolean },
 ): Promise<Worktree | null> {
-  const worktrees = await getProjectWorktrees(projectId);
+  const worktrees = await getProjectWorktrees(projectId, options);
   if (worktreeId === MAIN_WORKTREE_NAME) {
     return worktrees.find((w) => w.isMain) ?? null;
   }
@@ -454,7 +455,8 @@ export async function findWorktreeByPath(
  */
 export async function resolveWorktree(
   projectId: string,
-  worktreeIdParam?: string | string[]
+  worktreeIdParam?: string | string[],
+  options?: { includeRemoved?: boolean },
 ): Promise<Worktree | null> {
   const project = await getProject(projectId);
   if (!project) return null;
@@ -464,7 +466,7 @@ export async function resolveWorktree(
   if (!id || id === MAIN_WORKTREE_NAME) {
     return ensureMainWorktree(project);
   }
-  return getWorktree(projectId, id);
+  return getWorktree(projectId, id, options);
 }
 
 /**

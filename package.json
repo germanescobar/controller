@@ -38,6 +38,9 @@
     ],
     "mac": {
       "icon": "build/icon.icns",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Controller uses your microphone during voice calls."
+      },
       "target": [
         "dmg",
         "zip"

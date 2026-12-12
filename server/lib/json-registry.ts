@@ -220,7 +220,7 @@ async function readBackup<T>(
 export async function writeJsonRegistry<T>(
   file: string,
   value: T,
-  options: { validate?: (v: unknown) => unknown } = {}
+  options: { validate?: (v: unknown) => unknown; backup?: boolean } = {}
 ): Promise<void> {
   const dir = path.dirname(file);
   await activeFs.mkdir(dir, { recursive: true });
@@ -246,7 +246,7 @@ export async function writeJsonRegistry<T>(
     await handle.close();
   }
 
-  await mirrorToBackup(file, backup, options.validate);
+  if (options.backup !== false) await mirrorToBackup(file, backup, options.validate);
   await activeFs.rename(tmp, file);
 }
 

@@ -427,9 +427,11 @@ export async function fetchSessions(
 
 /** Fresh summaries for every registered worktree in a project. */
 export async function fetchProjectSessionSummaries(
-  projectId: string
+  projectId: string,
+  options?: { includeRemoved?: boolean },
 ): Promise<Record<string, SessionSummary[]>> {
-  const res = await fetch(`${BASE}/projects/${projectId}/sidebar-sessions`);
+  const query = options?.includeRemoved ? "?includeRemoved=true" : "";
+  const res = await fetch(`${BASE}/projects/${projectId}/sidebar-sessions${query}`);
   await throwIfNotOk(res, "Failed to fetch project sessions");
   return res.json();
 }
@@ -659,12 +661,13 @@ export async function fetchEvents(
 export async function fetchEventsPage(
   projectId: string,
   sessionId: string,
-  options: { limit: number; before?: string; worktreeId?: string }
+  options: { limit: number; before?: string; worktreeId?: string; includeRemoved?: boolean }
 ): Promise<AgentEvent[]> {
   const params = new URLSearchParams();
   params.set("limit", String(options.limit));
   if (options.before) params.set("before", options.before);
   if (options.worktreeId) params.set("worktreeId", options.worktreeId);
+  if (options.includeRemoved) params.set("includeRemoved", "true");
   const qs = params.toString();
   const url = `${BASE}/projects/${projectId}/sessions/${sessionId}/events?${qs}`;
   const res = await fetch(url);
@@ -2517,9 +2520,10 @@ export async function fetchSchedules(
  * incomplete list that looks healthy. Issue #303 P2 review.
  */
 export async function fetchAllSchedules(
-  includeDisabled = true
+  includeDisabled = true,
+  scope?: readonly Pick<Project, "id" | "name">[],
 ): Promise<AllSchedulesResult> {
-  const projects = await fetchProjects();
+  const projects = scope ?? await fetchProjects();
   const settled = await Promise.all(
     projects.map(async (project) => {
       try {

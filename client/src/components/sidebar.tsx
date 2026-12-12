@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { MessageSquare, FolderPlus, Settings, Trash2, Pencil, Loader2, HelpCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCS_URL } from "@/lib/links";
@@ -23,6 +23,7 @@ interface SidebarProps {
   onBeforeRemove?: (target: { projectId: string; worktreeId?: string }) => boolean;
   /* Active tasks for the queue (design §4). */
   tasks: TaskView[];
+  callAction: ReactNode;
   boardOpen: boolean;
   onOpenBoard: () => void;
   onOpenTask: (task: TaskView) => void;
@@ -33,7 +34,7 @@ interface SidebarProps {
 
 }
 
-export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProject, onEditProject, onProjectsChanged, onSettings, onBeforeRemove, tasks, boardOpen, onOpenBoard, onOpenTask, onMarkTaskDone, onOpenTaskPullRequest, onOpenCoordinator }: SidebarProps) {
+export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProject, onEditProject, onProjectsChanged, onSettings, onBeforeRemove, tasks, callAction, boardOpen, onOpenBoard, onOpenTask, onMarkTaskDone, onOpenTaskPullRequest, onOpenCoordinator }: SidebarProps) {
   const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
   const confirmDeleteProject = async () => {
@@ -55,6 +56,7 @@ export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProje
       <ScrollArea className="flex-1 overflow-hidden px-3">
         <TaskQueue
           tasks={tasks}
+          callAction={callAction}
           activeSessionId={activeSessionId}
           boardOpen={boardOpen}
           onOpenBoard={onOpenBoard}

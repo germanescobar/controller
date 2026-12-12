@@ -237,12 +237,30 @@ export async function deleteTask(taskId: string): Promise<void> {
   });
 }
 
+/** Keep transition receipts in the same atomic record as task status. */
+export function taskStatusTransitions(task: Task): NonNullable<Task["statusTransitions"]> {
+  const transitions = [...(task.statusTransitions ?? [])];
+  const current: typeof transitions = [];
+  if (task.verification?.stage === "approved") current.push({ kind: "ready", id: task.verification.attempt });
+  if (task.doneAt) current.push({ kind: "done", id: task.doneAt });
+  for (const entry of current) {
+    if (!transitions.some(({ kind, id }) => kind === entry.kind && id === entry.id)) transitions.push(entry);
+  }
+  return transitions;
+}
+
 /* Read and mutate under the task lock. Return false to skip an unchanged write. */
 export async function mutateTask(taskId: string, mutate: (task: Task) => void | false | Promise<void | false>): Promise<Task> {
   return withLock(taskFile(taskId), async () => {
     const task = await readTask(taskId);
     if (!task) throw new TaskNotFoundError(taskId);
-    if (await mutate(task) !== false) await writeTask(task);
+    const previous = taskStatusTransitions(task);
+    if (await mutate(task) !== false) {
+      if (previous.length) task.statusTransitions = previous;
+      const transitions = taskStatusTransitions(task);
+      if (transitions.length) task.statusTransitions = transitions;
+      await writeTask(task);
+    }
     return task;
   });
 }

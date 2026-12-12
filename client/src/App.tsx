@@ -37,6 +37,7 @@ import { StatusBar } from "./components/StatusBar.tsx";
 import { ProjectSetup } from "./pages/ProjectSetup.tsx";
 import { EditProject } from "./pages/EditProject.tsx";
 import { SessionView } from "./pages/SessionView.tsx";
+import { VoiceCall } from "./components/voice-call";
 import { SettingsPage, type SettingsSection } from "./pages/Settings.tsx";
 import { ArchivedWorktrees } from "./pages/ArchivedWorktrees.tsx";
 import { useResizablePanel } from "./lib/useResizablePanel.ts";
@@ -785,6 +786,11 @@ function AppBody() {
             return confirmDiscardSourceEdits();
           }}
           tasks={tasksStore.tasks}
+          callAction={<VoiceCall onStart={closeSidebar} onOpenSettings={() => {
+            if (!setView({ page: "settings", section: "voice" })) return false;
+            closeSidebar();
+            return true;
+          }} />}
           boardOpen={activeView.page === "board"}
           onOpenBoard={handleOpenBoard}
           onOpenTask={(task) => openTask(task)}
@@ -807,6 +813,9 @@ function AppBody() {
       <main className="flex flex-1 flex-col min-h-0 min-w-0">
         <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-background px-3 md:hidden">
           <button
+            type="button"
+            aria-label={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+            aria-expanded={sidebarOpen}
             onClick={() => {
               setSessionSidebarOpen(false);
               setSidebarOpen(!sidebarOpen);
