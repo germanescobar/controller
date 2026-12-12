@@ -146,7 +146,7 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
-import { getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
+import { CoordinatorPrompts, getStoppedPromptText, type StoppedPrompt } from "../lib/stopped-prompt.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
   buildComposerDraftKey,
@@ -3836,6 +3836,7 @@ export function SessionView({
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
+  const coordinatorPrompts = useMemo(() => new CoordinatorPrompts(), [projectId, worktreeId, sessionId]);
   const stoppedPromptRef = useRef<StoppedPrompt | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
   const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
@@ -4212,6 +4213,25 @@ export function SessionView({
   };
   const hasComposerContext = activeSkills.length > 0 || composerAttachments.length > 0;
   const hasComposerContent = Boolean(message.trim()) || hasComposerContext;
+  const enqueueInFlight = useRef(false);
+  const composerSnapshot = useMemo(
+    () => ({ message, composerAttachments, activeSkills, activeMentions, activeSelections }),
+    [message, composerAttachments, activeSkills, activeMentions, activeSelections],
+  );
+  // An unchanged draft can be retried after a lost POST response. Editing
+  // or clearing it starts a new submission, even for identical later text.
+  const submissionId = useRef(initialComposerDraft.submissionId);
+  const submissionKey = useRef(composerDraftKey);
+  const latestComposer = useRef(composerSnapshot);
+  useLayoutEffect(() => {
+    if (submissionKey.current !== composerDraftKey) {
+      submissionKey.current = composerDraftKey;
+      submissionId.current = loadComposerDraft(composerDraftKey).submissionId;
+    } else if (latestComposer.current !== composerSnapshot) {
+      submissionId.current = undefined;
+    }
+    latestComposer.current = composerSnapshot;
+  }, [composerDraftKey, composerSnapshot]);
   const composerHasDraftRef = useRef(false);
   composerHasDraftRef.current = Boolean(
     message || composerAttachments.length || activeSkills.length ||
@@ -4627,7 +4647,7 @@ export function SessionView({
       clearComposerDraft(composerDraftKey);
       return;
     }
-    const draft: ComposerDraft = { text: message, skills: activeSkills };
+    const draft: ComposerDraft = { text: message, skills: activeSkills, submissionId: submissionId.current };
     // The agent + run options are only user-chosen (and thus worth restoring)
     // on the new-session view. For existing sessions these come from the
     // persisted session, so we don't mirror them into the draft.
@@ -4643,6 +4663,7 @@ export function SessionView({
   }, [
     message,
     activeSkills,
+    composerSnapshot,
     composerDraftKey,
     steerInProgress,
     sessionId,
@@ -4750,7 +4771,8 @@ export function SessionView({
   useEffect(() => {
     if (!providerReady) {
       setAvailableSkills([]);
-      setActiveSkills([]);
+      // The restored draft belongs to this view. Wait for its catalog
+      // before deciding whether any chips actually need removing.
       return;
     }
     const cwd = activeWorktree?.path ?? project?.path ?? "";
@@ -4761,16 +4783,15 @@ export function SessionView({
         setAvailableSkills(skills);
         // Drop any active skills that no longer exist in the new catalog
         // (provider switch, worktree switch) so we don't send a stale name.
-        setActiveSkills((current) =>
-          current.filter((skill) =>
-            skills.some((entry) => entry.name === skill.name)
-          )
-        );
+        setActiveSkills((current) => {
+          const valid = current.filter((skill) => skills.some((entry) => entry.name === skill.name));
+          return valid.length === current.length ? current : valid;
+        });
       })
       .catch(() => {
         if (cancelled) return;
         setAvailableSkills([]);
-        setActiveSkills([]);
+        setActiveSkills((current) => current.length ? [] : current);
       });
     return () => {
       cancelled = true;
@@ -5034,9 +5055,13 @@ export function SessionView({
       inFlight = true;
       const streamGeneration = streamGenerationRef.current;
       try {
+        // Read the coordinator transcript after sampling runtime. Otherwise
+        // a final idle sample can stop polling with a pre-completion history.
+        const runtimeRequest = fetchActiveRuntimes();
+        if (isCoordinator) await runtimeRequest;
         const [evts, runtimes] = await Promise.all([
           fetchEvents(projectId, sessionId, worktreeId),
-          fetchActiveRuntimes(),
+          runtimeRequest,
         ]);
         if (cancelled || streamGeneration !== streamGenerationRef.current) return;
         commitEvents(sessionId, evts);
@@ -5098,7 +5123,7 @@ export function SessionView({
           }
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !isCoordinator && streamGeneration === streamGenerationRef.current) {
           setStreaming(false);
         }
       } finally {
@@ -5113,7 +5138,7 @@ export function SessionView({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady]);
+  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady, isCoordinator]);
 
   // Track current session and manage stream visibility on session switch
   useLayoutEffect(() => {
@@ -6581,6 +6606,9 @@ export function SessionView({
   // `/<token>` from without depending on `message` state timing.
   const sendComposerMessage = async (textOverride?: string): Promise<void> => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
+    // Runtime polling can lag a verification turn. Opening an EventSource
+    // isn't acceptance: a competing start can still reject it with 409.
+    if (isCoordinator) return handleEnqueue(textOverride);
     const baseText = textOverride ?? message;
     if (!composerReady || (!baseText.trim() && !hasComposerContext)) return;
     if (!validateComposerAttachments()) return;
@@ -6647,9 +6675,12 @@ export function SessionView({
   const handleEnqueue = async (text = message) => {
     if (activeWorktree?.presence === "removed" || activeWorktree?.presence === "missing") return;
     if ((!text.trim() && !hasComposerContext) || !composerReady) return;
-    const targetSessionId = activeStreamSessionId ?? sessionId;
-    if (!targetSessionId) return;
+    const targetSessionId = sessionId ?? activeStreamSessionId;
+    if (!targetSessionId || enqueueInFlight.current) return;
     if (!validateComposerAttachments()) return;
+    enqueueInFlight.current = true;
+    const id = isCoordinator ? (submissionId.current ??= makeClientId("send")) : undefined;
+    if (id) saveComposerDraft(composerDraftKey, { text, skills: activeSkills, submissionId: id });
     setAttachmentError(null);
     const rawText = text.trim() || (activeSkills.length === 0 ? "Please use the attached files as context." : "");
     const skillNames = activeSkills.map((s) => s.name);
@@ -6661,6 +6692,7 @@ export function SessionView({
       const mentions = activeMentions.slice();
       const selections = activeSelections.slice();
       const input: QueuedMessageInput = {
+        submissionId: id,
         text: agentMessage,
         visibleText: visibleMessage,
         origin: "user",
@@ -6686,12 +6718,29 @@ export function SessionView({
       };
       const queued = await enqueueSessionMessage(projectId, targetSessionId, input);
       if (composerScopeRef.current !== catalog.scope) return;
-      setQueue((prev) => [...prev, queued]);
-      clearComposer();
+      if (queued) {
+        setQueue((prev) => prev.some((item) => item.id === queued.id) ? prev : [...prev, queued]);
+      } else {
+        void refreshQueue();
+      }
+      if (id) coordinatorPrompts.remember(id, text, { projectId, worktreeId, sessionId: targetSessionId });
+      // Never erase edits made while awaiting the durable receipt.
+      if (latestComposer.current === composerSnapshot) clearComposer();
+      if (isCoordinator) {
+        // Even a short run that starts and ends between runtime polls
+        // needs a transcript refresh. Invalidate any pre-acceptance poll.
+        streamGenerationRef.current += 1;
+        setStreaming(true);
+        setUnstarted(false);
+        if (!streaming) onFocusAdvanceAfterSend?.(targetSessionId);
+      }
     } catch (error) {
+      if (composerScopeRef.current !== catalog.scope) return;
       setAttachmentError(
         error instanceof Error ? error.message : "Failed to enqueue message"
       );
+    } finally {
+      enqueueInFlight.current = false;
     }
   };
 
@@ -6718,7 +6767,14 @@ export function SessionView({
       const stopContext = targetMatchesStreamContext(sendContextRef.current, {
         projectId, worktreeId, sessionId: targetSessionId,
       }) ? sendContextRef.current : null;
-      await stopSession(projectId, targetSessionId, worktreeId);
+      const generation = streamGenerationRef.current;
+      const stopped = await stopSession(projectId, targetSessionId, worktreeId);
+      if (isCoordinator) {
+        const text = coordinatorPrompts.restore(stopped.submissionId, generation,
+          streamGenerationRef.current, currentViewRef.current, composerHasDraftRef.current);
+        if (text !== null) setMessage((draft) => draft || text);
+        return;
+      }
       const restoredText = getStoppedPromptText(
         prompt,
         streamGenerationRef.current,
@@ -6918,7 +6974,7 @@ export function SessionView({
     // steer can't race the stop+resume.
     steerInProgressRef.current = true;
     setSteerInProgress(true);
-    const stopRequest = stopSession(projectId, targetSessionId, worktreeId);
+    const stopRequest = stopSession(projectId, targetSessionId, worktreeId).then(() => undefined);
     pendingSteerRef.current = {
       projectId,
       sessionId: targetSessionId,

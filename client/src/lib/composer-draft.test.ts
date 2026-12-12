@@ -150,3 +150,12 @@ test("drops invalid enum-typed options but keeps valid ones", () => {
   assert.equal(loaded.reasoningEffort, undefined);
   assert.equal(loaded.serviceTier, undefined);
 });
+
+test("an unacknowledged coordinator submission survives reload until the draft clears", () => {
+  const key = buildComposerDraftKey("coordinator", "project");
+  const draft = { text: "Same question", skills: [skill], submissionId: "send-original" };
+  saveComposerDraft(key, draft);
+  assert.deepEqual(loadComposerDraft(key), draft);
+  clearComposerDraft(key);
+  assert.equal(loadComposerDraft(key).submissionId, undefined);
+});

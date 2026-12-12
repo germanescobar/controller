@@ -7,12 +7,17 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { subscribeProjectEvents } from "../events.js";
+import { setProjectCoordinator } from "../projects.js";
+import { createTask } from "../tasks.js";
+import { dispatchTaskVerification, reportVerification } from "../task-verification.js";
 import { clearCommandResolverCache } from "../command-resolver.js";
 import { getEvents } from "../sessions.js";
 import { enqueue, getQueuePause, listQueue, pauseQueue } from "../session-queue.js";
 import {
   claimSessionRunStart,
   getSessionRuntime,
+  hasLiveSessionRunLease,
   releaseSessionRunLease,
   releaseSessionRunStart,
 } from "../session-runtime.js";
@@ -21,8 +26,8 @@ import { getProjectWorktrees } from "../worktrees.js";
 import { projectStoreDir, sessionQueuesDir } from "../paths.js";
 import {
   advanceSessionQueueFromConsumer,
-  handleSessionStream,
   sendBySessionIdRouter,
+  sessionsRouter,
 } from "../../routes/sessions.js";
 
 const run = promisify(execFile);
@@ -76,8 +81,15 @@ printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}","timestamp":"
 
   const app = express();
   app.use(express.json());
+  app.use((req, res, next) => {
+    // Simulate disconnect precisely when the route has accepted the POST.
+    if (req.get("x-drop-receipt")) {
+      res.json = () => { res.destroy(); return res; };
+    }
+    next();
+  });
   app.use("/api/sessions", sendBySessionIdRouter);
-  app.get("/api/projects/:projectId/sessions/stream", handleSessionStream);
+  app.use("/api/projects", sessionsRouter);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -386,5 +398,161 @@ test("a malformed queue does not keep a completed stream open", async () => {
     const stream = await response.text();
     assert.match(stream, /"type":"done"/);
     assert.equal(getSessionRuntime(env.sessionId).active, false);
+  });
+});
+
+for (const timing of ["before", "during", "at publication of", "after", "with lost receipt during"] as const) {
+  test(`coordinator Send ${timing} verification notification processes both turns once`, async (t) => {
+    await withDispatchEnv(async ({ projectId, worktreeId, projectPath, sessionId, startsFile, baseUrl }) => {
+      await run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
+        "commit", "--allow-empty", "-m", "initial"], { cwd: projectPath });
+      await setProjectCoordinator(projectId, sessionId);
+      const task = await createTask({
+        projectId, worktreeId, primarySessionId: "dispatch-parent",
+        title: "Test delivery", description: "Check the change",
+        createdBy: { kind: "coordinator", sessionId },
+      });
+      const work = (await reportVerification(task.id, "ready", "done", "dispatch-parent")).verification!;
+      await reportVerification(task.id, "approve", "verified", work.verifierId, work.attempt);
+
+      // Gate the first provider turn so the test controls publication.
+      const gate = startsFile + ".release";
+      await fs.writeFile(path.join(path.dirname(startsFile), "bin", "anita"), `#!/bin/bash
+case "$*" in
+  *"Internal delegated task event."*) reply=Verified ;;
+  *"My question"*) reply=Answered ;;
+  *) exit 1 ;;
+esac
+echo "$reply" >> '${startsFile}'
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+while [[ ! -f '${gate}' && -d '${projectPath}' ]]; do sleep 0.02; done
+echo '{"type":"assistant.text.delta","text":"'"$reply"'"}'
+echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+`);
+      const url = `${baseUrl}/api/projects/${projectId}/sessions`;
+      const send = async (dropReceipt = false) => {
+        const response = await fetch(`${url}/${sessionId}/queue`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(dropReceipt ? { "x-drop-receipt": "1" } : {}) },
+          body: JSON.stringify({
+            origin: "user", provider: "anita", model: "", text: "My question", submissionId: "send-original",
+          }),
+        });
+        assert.equal(response.status, 200);
+        return (await response.json()).message;
+      };
+      const waitUntil = async (condition: () => Promise<boolean>) => {
+        const deadline = Date.now() + 5000;
+        while (!await condition()) {
+          if (Date.now() > deadline) assert.fail("Timed out waiting for provider");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      };
+      if (timing === "before") await send();
+      else await dispatchTaskVerification(task.id);
+      await waitUntil(async () => fs.stat(startsFile).then(() => true, () => false));
+      assert.equal(getSessionRuntime(sessionId).submissionId, timing === "before" ? "send-original" : undefined);
+      if (timing === "before") await dispatchTaskVerification(task.id);
+      if (timing === "during") {
+        // An idle client that has not polled the runtime yet used to lose this send.
+        const stream = await fetch(`${url}/stream?worktreeId=${worktreeId}&resumeSessionId=${sessionId}&message=My%20question`);
+        assert.equal(stream.status, 409);
+        assert.deepEqual((await (await fetch(`${url}/${sessionId}/queue`)).json()).queue, []);
+        await send();
+      }
+      if (timing === "with lost receipt during") {
+        await assert.rejects(send(true), /fetch failed/);
+        assert.equal(await send(), null, "retry while waiting must acknowledge the existing submission");
+        assert.equal((await listQueue(sessionId)).filter((item) => item.origin === "user").length, 1);
+      }
+      if (timing === "at publication of") {
+        // Publication is synchronous. Block the owner's lease cleanup until
+        // the HTTP handler has acknowledged the POST, even on slow machines.
+        const releaseFile = path.join(await fs.realpath(sessionQueuesDir()), sessionId + ".run.lock.json");
+        const remove = fs.rm;
+        let published = false;
+        let releasing = false;
+        let resumeRelease!: () => void;
+        const accepted = new Promise<void>((resolve) => { resumeRelease = resolve; });
+        const unsubscribe = subscribeProjectEvents((event) => {
+          if (event.type === "session_updated" && event.sessionId === sessionId) published = true;
+        });
+        t.after(unsubscribe);
+        t.mock.method(fs, "rm", async (file: Parameters<typeof remove>[0], options?: Parameters<typeof remove>[1]) => {
+          if (file === releaseFile) {
+            releasing = true;
+            await accepted;
+          }
+          return remove(file, options);
+        });
+        try {
+          await fs.writeFile(gate, "");
+          await waitUntil(async () => releasing);
+          assert.ok(published);
+          assert.ok(await send());
+          assert.equal(await hasLiveSessionRunLease(sessionId), true);
+          assert.deepEqual((await listQueue(sessionId)).map((item) => item.text), ["My question"]);
+        } finally {
+          resumeRelease();
+        }
+      } else {
+        await fs.writeFile(gate, "");
+      }
+      if (timing === "after") {
+        await waitUntil(async () => !getSessionRuntime(sessionId).active && !(await listQueue(sessionId)).length);
+        await send();
+      }
+      await waitUntil(async () => !getSessionRuntime(sessionId).active &&
+        !(await listQueue(sessionId)).length && (await getEvents(projectPath, sessionId))
+          .filter((event) => event.type === "assistant_response").length === 2);
+      if (timing === "with lost receipt during") {
+        assert.equal(await send(), null, "reloading the draft after drain must not dispatch a second turn");
+        assert.deepEqual(await listQueue(sessionId), []);
+      }
+      assert.deepEqual((await fs.readFile(startsFile, "utf8")).trim().split("\n"),
+        timing === "before" ? ["Answered", "Verified"] : ["Verified", "Answered"]);
+      for (const suffix of ["", "&limit=100"]) {
+        const events = await (await fetch(`${url}/${sessionId}/events?worktreeId=${worktreeId}${suffix}`)).json();
+        assert.doesNotMatch(JSON.stringify(events), /Internal delegated task event/);
+        assert.deepEqual(events.flatMap((event: { type: string; data: { text: string; content: { text: string }[] } }) =>
+          event.type === "user_message" ? [event.data.text] :
+            event.type === "assistant_response" ? [event.data.content[0].text] : []),
+          timing === "before" ? ["My question", "Answered", "Verified"] : ["Verified", "My question", "Answered"]);
+      }
+    });
+  });
+}
+
+test("Stop identifies the active coordinator submission even with another send waiting", async () => {
+  await withDispatchEnv(async ({ projectId, worktreeId, sessionId, baseUrl, startsFile, projectPath }) => {
+    await setProjectCoordinator(projectId, sessionId);
+    const url = `${baseUrl}/api/projects/${projectId}/sessions/${sessionId}`;
+    await fs.writeFile(path.join(path.dirname(startsFile), "bin", "anita"), `#!/bin/bash
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+exec sleep 10
+`);
+    const send = async (submissionId: string) => {
+      const response = await fetch(url + "/queue", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ origin: "user", provider: "anita", model: "", text: "same", submissionId }),
+      });
+      assert.equal(response.status, 200);
+    };
+    await send("running");
+    const deadline = Date.now() + 5000;
+    while (!(await getEvents(projectPath, sessionId)).some(event => event.type === "user_message")) {
+      if (Date.now() > deadline) assert.fail("provider did not start");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await send("waiting");
+    await pauseQueue(sessionId, "cancelled");
+    const response = await fetch(url + "/stop?worktreeId=" + worktreeId, { method: "POST" });
+    assert.deepEqual(await response.json(), { ok: true, submissionId: "running" });
+    assert.equal(getSessionRuntime(sessionId).submissionId, undefined);
+    assert.deepEqual((await listQueue(sessionId)).map(item => item.submissionId), ["waiting"]);
+    while (await hasLiveSessionRunLease(sessionId)) {
+      if (Date.now() > deadline) assert.fail("stop did not release lease");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   });
 });

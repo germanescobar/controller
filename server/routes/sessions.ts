@@ -1943,6 +1943,7 @@ async function startSessionStream(
   }
   if (controllerSessionId) {
     markSessionActive(controllerSessionId, {
+      submissionId: activeSubmissionId(req),
       provider: providerId,
       child,
       metadata: {
@@ -2038,6 +2039,7 @@ async function startSessionStream(
     streamSessionId = sessionId;
     if (controllerSessionId) await clearQueuePause(sessionId);
     markSessionActive(sessionId, {
+      submissionId: activeSubmissionId(req),
       provider: providerId,
       child,
       metadata: {
@@ -2664,7 +2666,12 @@ async function finishVerificationTurn(turn: VerificationTurn, projectId: string,
   }
 }
 
-const queuedCodexTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage }>();
+const queuedTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage }>();
+
+function activeSubmissionId(req: Request) {
+  const message = queuedTurns.get(req)?.message;
+  return message?.origin === "user" ? message.submissionId : undefined;
+}
 
 async function advanceSessionQueue(
   projectId: string,
@@ -2695,7 +2702,7 @@ async function advanceSessionQueue(
     }
     verificationTurns.set(request, verification);
   }
-  if (next.provider === "codex" && !verification) queuedCodexTurns.set(request, { sessionId, message: next });
+  if (!verification) queuedTurns.set(request, { sessionId, message: next });
   try {
     await startSessionStream(request, sink.res);
   } catch (error) {
@@ -3067,13 +3074,9 @@ async function streamCodexPlanSession(
     startOptions: { providerThreadId?: string } = {}
   ) {
     streamSessionId = sessionId;
-    const queued = queuedCodexTurns.get(req);
-    if (queued) {
-      await removeFromQueue(queued.sessionId, queued.message.id);
-      queuedCodexTurns.delete(req);
-    }
     if (controllerSessionId) await clearQueuePause(sessionId);
     markSessionActive(sessionId, {
+      submissionId: activeSubmissionId(req),
       provider: providerId,
       metadata: { projectId, worktreeId, isCoordinator },
     });
@@ -3093,6 +3096,14 @@ async function streamCodexPlanSession(
           ),
         },
       });
+    }
+
+    // A client observing the queue drain must already be able to replay
+    // the accepted user turn, even while the provider is still running.
+    const queued = queuedTurns.get(req);
+    if (queued) {
+      await removeFromQueue(queued.sessionId, queued.message.id);
+      queuedTurns.delete(req);
     }
 
     // Apply the requested title only to a brand-new session. Existing titles,
@@ -3283,7 +3294,7 @@ async function streamCodexPlanSession(
     await finishStream(0);
   } catch (error) {
     await eventProcessing;
-    if (error instanceof CodexWriterConflictError && (queuedCodexTurns.has(req) || verification) && !userMessageWritten) {
+    if (error instanceof CodexWriterConflictError && (queuedTurns.has(req) || verification) && !userMessageWritten) {
       res.end();
       throw error;
     }
@@ -3437,6 +3448,9 @@ sessionsRouter.post(
     const runtime = getSessionRuntime(req.params.sessionId);
     const providerId = runtime.provider || session?.provider;
 
+    // Capture the stopped turn before the next queued run can take its place.
+    const submissionId = runtime.active && !runtime.child?.killed && runtime.child?.exitCode == null
+      ? runtime.submissionId : undefined;
     try {
       if (runtime.child) {
         await stopSessionRuntime(req.params.sessionId);
@@ -3446,7 +3460,7 @@ sessionsRouter.post(
       } else {
         await stopSessionRuntime(req.params.sessionId);
       }
-      res.json({ ok: true });
+      res.json({ ok: true, submissionId });
     } catch (error) {
       res.status(400).json({
         error: error instanceof Error ? error.message : String(error),
@@ -3720,7 +3734,33 @@ sessionsRouter.post(
       return;
     }
     try {
-      const message = await enqueueMessage(req.params.sessionId, input);
+      const { sessionId } = req.params;
+      // Coordinator sends share the notification queue even if the client
+      // hasn't observed a running turn yet. A late POST can also miss the
+      // finishing turn's drain, so give every send its own dispatch trigger.
+      if (project.coordinatorSessionId === sessionId && input.origin === "user") {
+        const main = await resolveWorktree(project.id);
+        if (!main) {
+          res.status(404).json({ error: "Coordinator worktree unavailable" });
+          return;
+        }
+        const { submissionId } = req.body;
+        if (submissionId !== undefined && (typeof submissionId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(submissionId))) {
+          res.status(400).json({ error: "Invalid submission ID" });
+          return;
+        }
+        const message = await withSessionQueueTransaction(sessionId, async (queue) => {
+          if (submissionId && await queue.hasSubmission(submissionId)) return null;
+          const session = await getSession(main.path, sessionId);
+          if (!session || session.status === "archived") throw new Error("Coordinator unavailable");
+          await queue.clearPause();
+          return queue.enqueue({ ...input, submissionId });
+        });
+        if (message) void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
+        res.json({ message });
+        return;
+      }
+      const message = await enqueueMessage(sessionId, input);
       res.json({ message });
     } catch (error) {
       res.status(400).json({
@@ -4451,7 +4491,7 @@ function parseQueuedMessageInput(body: unknown): QueuedMessageInput | null {
   const raw = body as Record<string, unknown>;
   const text = typeof raw.text === "string" ? raw.text : "";
   if (typeof raw.provider !== "string" || !raw.provider) return null;
-  if (typeof raw.model !== "string" || !raw.model) return null;
+  if (typeof raw.model !== "string") return null; // Empty selects the provider default.
 
   const mode = raw.mode === "plan" ? "plan" : "default";
   const attachmentIds = Array.isArray(raw.attachmentIds)

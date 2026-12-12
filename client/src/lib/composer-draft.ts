@@ -25,6 +25,7 @@ import type { AgentSkill, ReasoningEffort, ServiceTier } from "../api.ts";
 export interface ComposerDraft {
   text: string;
   skills: AgentSkill[];
+  submissionId?: string;
   provider?: string;
   model?: string;
   mode?: "default" | "plan";
@@ -65,6 +66,9 @@ export function loadComposerDraft(key: string): ComposerDraft {
       text: typeof parsed.text === "string" ? parsed.text : "",
       skills: normalizeDraftSkills(parsed.skills),
     };
+    if (typeof parsed.submissionId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(parsed.submissionId)) {
+      draft.submissionId = parsed.submissionId;
+    }
     // Agent + run options are optional and only present on new-session drafts.
     // Validate enum-typed fields so stale/corrupt values fall back to defaults
     // at the call site; provider/model are free-form strings validated
