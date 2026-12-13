@@ -144,7 +144,7 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
         await actions.enqueueExternalFollowUp(target, prompt, "send", undefined, (queued) => {
           token = watchCoordinator(sessionId, queued.id);
         });
-        return { message: `Queued the message for the coordinator of ${project.name}.`, coordinator: { token, project: project.name } };
+        return { message: `I sent the message to the ${project.name} coordinator. I’ll let you know when I hear back.`, coordinator: { token, project: project.name } };
       }));
     return { ...prepared, coordinatorProjectId: project.id };
   }

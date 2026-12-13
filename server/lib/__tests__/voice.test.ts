@@ -73,7 +73,8 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.match(instructions, /investigation alone does not authorize a fix/);
     assert.match(instructions, /resolve the project.*Ask only if still ambiguous/);
     assert.match(instructions, /send immediately without confirmation.*Never retry automatically/);
-    assert.ok(instructions.includes("Acknowledge only after Controller confirms queueing. For message_coordinator say exactly “Request queued for the [project name] coordinator.”"));
+    assert.match(instructions, /only after Controller confirms acceptance.*I sent the message.*hear back/);
+    assert.doesNotMatch(instructions, /Request queued/);
     assert.match(instructions, /On failure.*stop without rerouting/);
     assert.match(instructions, /Replies arrive automatically.*actual reply.*task notification is never a reply/);
     assert.match(instructions, /explicit requests.*primary agents.*Clarify.*separate cards per task.*tap Confirm/);
@@ -388,7 +389,7 @@ test("Voice routes project work only to the confirmed project coordinator", asyn
       assert.equal(preview.confirmation?.detail, message);
       assert.deepEqual(await listQueue(coordinatorId), []);
       const result = await confirmVoiceAction(preview.confirmation!.id);
-      assert.equal(result.message, "Queued the message for the coordinator of Demo.");
+      assert.equal(result.message, "I sent the message to the Demo coordinator. I’ll let you know when I hear back.");
       await confirmVoiceAction(preview.confirmation!.id);
       assert.deepEqual((await listQueue(coordinatorId)).map(({ text }) => text), [message]);
 

@@ -68,7 +68,7 @@ test("voice reads both projects, yields to speech, announces each status once an
       }
       case "/api/voice/actions/confirm":
         confirmations.push(JSON.parse(String(init?.body)));
-        return Response.json({ message: "Queued the message for the coordinator of Alfa.",
+        return Response.json({ message: "I sent the message to the Alfa coordinator. I’ll let you know when I hear back.",
           coordinator: { project: "Alfa", token: JSON.parse(String(init?.body)).id } });
       case "/api/voice/actions/prepare": {
         const action = JSON.parse(String(init?.body));
@@ -199,7 +199,7 @@ test("voice reads both projects, yields to speech, announces each status once an
       assert.deepEqual(previews, []);
       assert.equal(sent.at(-1)?.type, "response.create");
       assert.equal(sent.at(-1)?.response?.instructions, undefined);
-      const expected = project === "Alfa" ? { message: "Queued the message for the coordinator of Alfa." }
+      const expected = project === "Alfa" ? { message: "I sent the message to the Alfa coordinator. I’ll let you know when I hear back." }
         : { error: "Bravo has no available coordinator." };
       for (const event of sent.slice(-calls.length - 1, -1)) assert.deepEqual(JSON.parse(event.item.output), expected);
       created("ack");
@@ -279,7 +279,7 @@ test("voice reads both projects, yields to speech, announces each status once an
     assert.equal(sent.length, beforeReplies + 1);
     buffer("stopped", "unrelated");
     t.mock.timers.tick(1150);
-    const interrupted = sent.at(-1)?.response.instructions;
+    const interrupted = sent.at(-1)?.response.input;
     created("interrupted");
     buffer("started", "interrupted");
     receive({ type: "input_audio_buffer.speech_started" });
@@ -296,17 +296,58 @@ test("voice reads both projects, yields to speech, announces each status once an
       t.mock.timers.tick(1150);
       const response = sent.at(-1)?.response;
       assert.deepEqual(response.tools, []);
-      relays.push(response.instructions);
+      assert.equal(response.input?.length, 1, "Use only the matched result as Realtime input");
+      const text = response.input[0].content[0].text;
+      assert.ok(!response.instructions.includes(text));
+      const data = JSON.parse(text);
+      if (data.consultation) assert.match(response.instructions, /weave the advice/);
+      if (data.result.status === "error") assert.match(response.instructions, /report the project and result.error/);
+      relays.push(text);
       created(id);
       buffer("started", id);
       done(id);
       buffer("stopped", id);
     }
-    assert.equal(relays[0], interrupted);
+    assert.equal(relays[0], interrupted[0].content[0].text);
     assert.ok(relays.some(text => /Investigate login.*Login uses OAuth/.test(text)));
     assert.ok(relays.some(text => /Check checkout.*Turn failed/.test(text)));
     assert.ok(relays.some(text => /drafts offline.*"consultation":true.*Use SQLite/.test(text)));
     assert.deepEqual(stoppedReplies.sort(), ["fresh-1", "fresh-5", "fresh-6"]);
+
+    // The coordinator posts while the acceptance is still playing. No further
+    // microphone event should be needed to hear the reply.
+    receive({ type: "input_audio_buffer.committed" });
+    created("hello");
+    done("hello", [handoff("Alfa", "hello-call", "hello")]);
+    await flush();
+    created("receipt");
+    buffer("started", "receipt");
+    done("receipt");
+    const receiptLength = sent.length;
+    const answer = { status: "answered", text: "Hi! What would you like to work on?", clipped: false };
+    replies.set("fresh-7", answer);
+    t.mock.timers.tick(3100);
+    await flush();
+    t.mock.timers.tick(1200);
+    assert.equal(sent.length, receiptLength);
+    buffer("stopped", "receipt");
+    t.mock.timers.tick(1150);
+    assert.equal(sent.length, receiptLength + 1);
+    const relay = sent.at(-1)?.response;
+    assert.deepEqual(relay.tools, []);
+    assert.match(relay.instructions, /coordinator has replied.*directly/);
+    assert.equal(relay.input.length, 1);
+    assert.deepEqual(JSON.parse(relay.input[0].content[0].text), {
+      project: "Alfa", request: "hello", consultation: false, result: answer,
+    });
+    created("answer");
+    buffer("started", "answer");
+    done("answer");
+    buffer("stopped", "answer");
+    t.mock.timers.tick(3100);
+    await flush();
+    t.mock.timers.tick(1200);
+    assert.equal(sent.length, receiptLength + 1);
   } finally {
     reconnect.stop();
   }
