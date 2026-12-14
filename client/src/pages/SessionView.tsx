@@ -158,7 +158,7 @@ import {
   type ComposerDraft,
 } from "../lib/composer-draft.ts";
 import {
-  hideReplayedCodexSteers,
+  hideReplayedStreamItems,
   shouldEnqueueCodexSteer,
   type NativeSteerState,
 } from "../lib/codex-steer-state.ts";
@@ -279,7 +279,7 @@ type StreamItem = (
       reason?: "aborted" | "eof" | "error";
     }
   | { type: "thread_status"; status: string; activeFlags: string[] }
-  | { type: "error"; text: unknown }
+  | { type: "error"; text: unknown; eventId?: string; stderr?: boolean }
   | { type: "run_cancelled"; reason: string }
   // In-memory liveness ping (issue #386). Renders as a small
   // "still running" indicator so users see that the agent is
@@ -2186,9 +2186,8 @@ const EventBlock = memo(function EventBlock({
   }
 
   // error
-  if (event.type === "error") {
-    const msg =
-      (data.message as string) ?? (data.text as string) ?? JSON.stringify(data);
+  if (event.type === "error" || event.type === "run.failed") {
+    const msg = data.message ?? data.text ?? data.error ?? JSON.stringify(data);
     return <ErrorBlock text={msg} />;
   }
 
@@ -3103,7 +3102,7 @@ function ErrorBlock({ text }: { text: unknown }) {
         <Badge variant="destructive" className="shrink-0 text-[10px]">
           error
         </Badge>
-        <span className="text-xs text-destructive-foreground">{normalizedText}</span>
+        <span className="min-w-0 whitespace-pre-wrap break-words text-xs text-foreground">{normalizedText}</span>
       </div>
     </div>
   );
@@ -5128,8 +5127,8 @@ export function SessionView({
             ) === null
           ) {
             setPendingAttachments([]);
-            setStreamItems((prev) => hideReplayedCodexSteers(
-              prev.filter((item) => item.type === "user_message" && item.eventId),
+            setStreamItems((prev) => hideReplayedStreamItems(
+              prev.filter((item) => (item.type === "user_message" || item.type === "error") && item.eventId),
               evts,
             ));
           }
@@ -6153,8 +6152,8 @@ export function SessionView({
       if (data.type === "started" || data.type === "stderr") {
         if (data.type === "stderr") {
           const text = normalizeMarkdownText(data.text).trim();
-          if (text && isVisible()) {
-            setStreamItems((prev) => [...prev, { type: "error", text, at: Date.now() }]);
+          if (!runFailed && text && isVisible()) {
+            setStreamItems((prev) => [...prev, { type: "error", text, stderr: true, at: Date.now() }]);
           }
         }
       } else if (data.type === "anita_event") {
@@ -6335,8 +6334,8 @@ export function SessionView({
           runFailed = true;
           if (isVisible()) {
             setStreamItems((prev) => [
-              ...prev,
-              { type: "error", text: adaEvent.error, at: Date.now() },
+              ...prev.filter(item => item.type !== "error" || !item.stderr),
+              { type: "error", text: adaEvent.error, eventId: adaEvent.eventId, at: Date.now() },
             ]);
           }
         } else if (adaEvent.type === "run.completed") {
@@ -6421,28 +6420,12 @@ export function SessionView({
                 ) {
                   setPendingAttachments([]);
                 }
-                // Once the persisted transcript is loaded it covers the whole
-                // run — including cancelled/failed runs, which #166 now
-                // persists. Clearing the live items only on a clean exit left
-                // both lists rendering on cancel/failure, duplicating every
-                // paragraph. Drop the live items that the transcript now
-                // mirrors, but keep terminal status banners (`error`,
-                // `run_cancelled`): the server never persists run.failed /
-                // run.cancelled events, so these are the only record of the
-                // cancel/failure reason.
+                // A stale snapshot can arrive before the terminal event.
+                // Keep the banner until its exact transcript ID appears.
                 if (evts.length > 0) {
-                  setStreamItems((prev) => hideReplayedCodexSteers(
+                  setStreamItems((prev) => hideReplayedStreamItems(
                     prev.filter(
                       (item) =>
-                        // Keep only the terminal-status banners
-                        // (issue #386, codex review P2). Every
-                        // other item — including the `run_idle`
-                        // liveness ping — is mirrored by the
-                        // persisted transcript that just landed;
-                        // leaving it in `streamItems` would render
-                        // a "still running" indicator indefinitely
-                        // because stream items render even after
-                        // `streaming` flips false.
                         item.type === "error" ||
                         item.type === "run_cancelled" ||
                         // The steer write can finish after this snapshot.
@@ -7605,7 +7588,7 @@ export function SessionView({
       : !sessionId);
   // The acknowledgement and a transcript refresh can arrive in either order.
   const visibleStreamItems = useMemo(
-    () => streamBelongsToCurrentView ? hideReplayedCodexSteers(streamItems, events) : EMPTY_STREAM_ITEMS,
+    () => streamBelongsToCurrentView ? hideReplayedStreamItems(streamItems, events) : EMPTY_STREAM_ITEMS,
     [events, streamBelongsToCurrentView, streamItems],
   );
   const latestStructuredInputRequestFromStream =

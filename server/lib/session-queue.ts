@@ -20,7 +20,7 @@ import {
 export interface QueuedMessage {
   id: string;
   submissionId?: string;
-  verification?: { taskId: string; attempt: string; notify: boolean };
+  verification?: { taskId: string; attempt: string; notify: boolean; failure?: { id: string; text: string } };
   /** Backoff for a retryable pre-start provider conflict. */
   retryAfter?: string;
   /** Origin of the queued turn. Missing on entries written before this field existed. */
@@ -213,6 +213,7 @@ export async function resolveQueuedMessage<T>(
 
 /** Whether a queued message can start at the current wall-clock time. */
 export function isQueuedMessageReady(message: QueuedMessage, now = Date.now()): boolean {
+  if (message.verification?.failure) return false;
   if (message.origin === "goal") return false;
   if (message.origin === "wake" && !message.runAt) return false;
   return !message.runAt || Date.parse(message.runAt) <= now;
@@ -258,6 +259,27 @@ export function nextQueuedMessage(queue: QueuedMessage[], now = Date.now()): Que
 export function firstReadyQueuedMessage(queue: QueuedMessage[], now = Date.now()): QueuedMessage | null {
   const first = nextQueuedMessage(queue, now);
   return first && (!first.retryAfter || Date.parse(first.retryAfter) <= now) ? first : null;
+}
+
+/* Keep failed work in position without blocking other messages. Only a
+ * retry of this exact failure may release it, even across server restarts. */
+export function setVerificationFailure(
+  sessionId: string, messageId: string, failure: { id: string; text: string } | { retry: string },
+): Promise<boolean> {
+  return withLock(sessionId, async () => {
+    const queue = await readQueue(sessionId);
+    const message = queue.find(item => item.id === messageId);
+    if (!message?.verification) return false;
+    if ("retry" in failure) {
+      if (message.verification.failure?.id !== failure.retry) return false;
+      delete message.verification.failure;
+    } else {
+      message.verification.failure = failure;
+    }
+    delete message.retryAfter;
+    await writeQueue(sessionId, queue);
+    return true;
+  });
 }
 
 export function deferQueuedMessage(sessionId: string, messageId: string, retryAfter: string): Promise<void> {

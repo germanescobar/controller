@@ -2100,3 +2100,180 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
     assert.deepEqual(readCoordinatorReply(token), { status: "answered", text: "Two options.", clipped: false });
   });
 });
+
+test("provider errors have one live and durable receipt, including final lines and repeated terminal signals", async () => {
+  const cases = [
+    { provider: "anita", text: "Ollama Cloud: out of credits", newline: true },
+    { provider: "anita", text: "401: invalid API key", newline: false },
+    { provider: "anita", text: "model minimax-m3.1-flash unavailable", newline: true },
+    { provider: "claude", text: "Usage limit reached", newline: false },
+  ];
+  for (const { provider, text, newline } of cases) {
+    const sessionId = "provider-failure";
+    const start = provider === "anita" ? { type: "run.started", sessionId }
+      : { type: "system", subtype: "init", session_id: sessionId };
+    const failure = provider === "anita" ? { type: "run.failed", sessionId, error: { message: text } }
+      : { type: "result", is_error: true, result: text, session_id: sessionId };
+    await withSessionStartEnv(async ({ binDir }) => {
+      await fs.writeFile(path.join(binDir, provider), `#!/bin/sh
+printf '%s\\n' '${JSON.stringify(start)}'
+printf '%s' '${JSON.stringify(failure)}'
+${newline ? `printf '\\n%s\\n' '${JSON.stringify(failure)}'` : ""}
+exit 1
+`, { mode: 0o755 });
+    }, async ({ baseUrl, worktreeId }) => {
+      const params = new URLSearchParams({ worktreeId, provider, message: "Run checks" });
+      const response = await fetch(`${baseUrl}/sessions/stream?${params}`);
+      const live = (await readSse(response)).filter((item): item is { event: { error: string; eventId: string } } =>
+        !!item && typeof item === "object" && "event" in item && !!item.event &&
+        typeof item.event === "object" && "type" in item.event && item.event.type === "run.failed");
+      assert.deepEqual(live.map(item => item.event.error), [text]);
+      const reload = await fetch(`${baseUrl}/sessions/${sessionId}/events?worktreeId=${worktreeId}`);
+      const events: { id: string; type: string; data: { error?: string } }[] = await reload.json();
+      assert.deepEqual(events.filter(e => e.type === "run.failed").map(e => [e.id, e.data.error]),
+        [[live[0].event.eventId, text]]);
+    });
+  }
+});
+
+test("failed Anita revision survives recovery without replay and retries only the selected failure", async () => {
+  const sessionId = "implementation";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/bin/sh
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+if [ -f "${homeDir}/fixed" ]; then
+  echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+else
+  echo '{"type":"run.failed","sessionId":"${sessionId}","error":"Ollama Cloud: out of credits"}'
+fi
+`, { mode: 0o755 });
+  }, async ({ projectId, projectPath, worktreeId, baseUrl, homeDir }) => {
+    const { createTask } = await import("../tasks.js");
+    const { createUnstartedSession, getEvents } = await import("../sessions.js");
+    const { listQueue, deferQueuedMessage, firstReadyQueuedMessage } = await import("../session-queue.js");
+    const { dispatchTaskVerification, reportVerification } = await import("../task-verification.js");
+    const { advanceSessionQueueFromConsumer } = await import("../../routes/sessions.js");
+    const { runQueueRecovery } = await import("../queue-recovery.js");
+    const { getSessionRuntime } = await import("../session-runtime.js");
+    await createUnstartedSession({ id: worktreeId, path: projectPath }, "Implementation",
+      { provider: "anita", model: "ollama-cloud/minimax-m3.1-flash" }, sessionId);
+    const task = await createTask({ projectId, worktreeId, primarySessionId: sessionId, title: "Test verification",
+      description: "Check failure handling", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
+    const { attempt, verifierId } = (await reportVerification(task.id, "ready", "evidence", sessionId)).verification!;
+    await reportVerification(task.id, "revise", "Check the queue", verifierId, attempt);
+    await dispatchTaskVerification(task.id, async () => {});
+    const id = `${attempt}-revise`;
+    await deferQueuedMessage(sessionId, id, new Date(0).toISOString());
+    const url = new URL(`/api/tasks/${task.id}`, baseUrl);
+    const view = async () => (await fetch(url)).json();
+    assert.equal((await view()).status, "running");
+    await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    async function waitForTurn(count: number) {
+      for (let i = 0; i < 250; i++) {
+        const events = await getEvents(projectPath, sessionId);
+        if (!getSessionRuntime(sessionId).active && events.filter(e => e.type === "user_message").length === count) return events;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.fail("Turn did not settle");
+    }
+    const events = await waitForTurn(1);
+    assert.equal(events.filter(e => e.type === "run.failed").length, 1);
+    const failed = await view();
+    assert.equal(failed.status, "needs_attention");
+    assert.equal(failed.verificationFailure.text, "Ollama Cloud: out of credits");
+    const held = await listQueue(sessionId);
+    assert.equal(held[0].id, id);
+    assert.equal(firstReadyQueuedMessage(held, Number.MAX_SAFE_INTEGER), null);
+    let recoveries = 0;
+    await runQueueRecovery({ advanceSessionQueue: async () => { recoveries++; } });
+    assert.equal(recoveries, 0);
+    await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    assert.deepEqual(await listQueue(sessionId), held);
+    await fs.writeFile(path.join(homeDir, "fixed"), "");
+    const retry = () => fetch(`${url}/verification/retry`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ failureId: failed.verificationFailure.id }),
+    });
+    assert.equal((await retry()).status, 200);
+    assert.equal((await retry()).status, 400);
+    await waitForTurn(2);
+    assert.equal((await view()).status, "running");
+    assert.ok((await listQueue(sessionId))[0].retryAfter);
+  });
+});
+
+test("Codex failure plus rejected completion produces only one error per turn", async (t) => {
+  const sessionId = "codex-failure";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await installFakeCodex(binDir, { argvFile: path.join(homeDir, "argv"), sessionId });
+  }, async ({ baseUrl, projectPath, worktreeId }) => {
+    const { codexAppServerManager } = await import("../codex-app-server.js");
+    const { getEvents } = await import("../sessions.js");
+    const timestamp = new Date().toISOString();
+    t.mock.method(codexAppServerManager, "startPlanTurn", async (_options, emit) => {
+      emit({ type: "run.started", sessionId, timestamp, model: "", workingDirectory: projectPath });
+      emit({ type: "run.failed", sessionId, timestamp, error: "Model unavailable" });
+      throw new Error("Rejected completion");
+    });
+    for (const resumeSessionId of ["", sessionId]) {
+      const params = new URLSearchParams({ worktreeId, provider: "codex", message: "Run", resumeSessionId });
+      const stream = await (await fetch(`${baseUrl}/sessions/stream?${params}`)).text();
+      assert.equal(stream.match(/Model unavailable/g)?.length, 1);
+      assert.doesNotMatch(stream, /Rejected completion/);
+    }
+    const errors = (await getEvents(projectPath, sessionId)).filter(e => ["error", "run.failed"].includes(e.type));
+    assert.deepEqual(errors.map(e => e.data.error), ["Model unavailable", "Model unavailable"]);
+    assert.notEqual(errors[0].id, errors[1].id);
+  });
+});
+
+test("verification preflight failure preserves unrelated work and clears when superseded", async () => {
+  await withSessionStartEnv(async () => {}, async ({ projectId, projectPath, worktreeId }) => {
+    const { createTask } = await import("../tasks.js");
+    const { createUnstartedSession, getEvents } = await import("../sessions.js");
+    const { listQueue, enqueue, firstReadyQueuedMessage } = await import("../session-queue.js");
+    const { dispatchTaskVerification, reportVerification } = await import("../task-verification.js");
+    const { advanceSessionQueueFromConsumer } = await import("../../routes/sessions.js");
+    const { buildTaskViews } = await import("../task-views.js");
+    const sessionId = "preflight";
+    await createUnstartedSession({ id: worktreeId, path: projectPath }, "Implementation",
+      { provider: "missing-agent", model: "" }, sessionId);
+    const task = await createTask({ projectId, worktreeId, primarySessionId: sessionId, title: "Preflight",
+      description: "Check unavailable provider", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
+    const ready = () => reportVerification(task.id, "ready", "evidence", sessionId);
+    const { attempt, verifierId } = (await ready()).verification!;
+    const revision = await reportVerification(task.id, "revise", "Revise", verifierId, attempt);
+    await dispatchTaskVerification(task.id, async () => {});
+    await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    const [view] = await buildTaskViews([revision], [revision]);
+    assert.equal(view.status, "needs_attention");
+    assert.match(view.verificationFailure?.text ?? "", /Unknown agent provider: missing-agent/);
+    assert.equal((await getEvents(projectPath, sessionId)).length, 1);
+    const other = await enqueue(sessionId, {
+      origin: "user", text: "Next", visibleText: "Next", provider: "anita", model: "", mode: "default", attachmentIds: [],
+    });
+    assert.equal(firstReadyQueuedMessage(await listQueue(sessionId))?.id, other.id);
+    const fresh = await ready();
+    assert.deepEqual(await listQueue(sessionId), [other]);
+    assert.equal((await buildTaskViews([fresh], [fresh]))[0].status, "running");
+  });
+});
+
+test("a Codex startup rejection leaves the verification session unstarted for retry", async (t) => {
+  const sessionId = "unstarted-verifier";
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await installFakeCodex(binDir, { argvFile: path.join(homeDir, "argv"), sessionId });
+  }, async ({ baseUrl, projectPath, worktreeId }) => {
+    const { codexAppServerManager } = await import("../codex-app-server.js");
+    const { createUnstartedSession, getSession, getEvents } = await import("../sessions.js");
+    await createUnstartedSession({ id: worktreeId, path: projectPath }, "Verifier", { provider: "codex", model: "" }, sessionId);
+    t.mock.method(codexAppServerManager, "startPlanTurn", async () => {
+      throw new Error("Authentication required");
+    });
+    const params = new URLSearchParams({ worktreeId, provider: "codex", message: "Review", resumeSessionId: sessionId });
+    const stream = await (await fetch(`${baseUrl}/sessions/stream?${params}`)).text();
+    assert.equal(stream.match(/Authentication required/g)?.length, 1);
+    assert.equal((await getSession(projectPath, sessionId))?.unstarted, true);
+    assert.deepEqual((await getEvents(projectPath, sessionId)).map(event => event.type), ["user_message", "run.failed"]);
+  });
+});

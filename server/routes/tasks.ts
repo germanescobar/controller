@@ -1,4 +1,4 @@
-import { dispatchTaskVerification, reportVerification, verificationActions } from "../lib/task-verification.js";
+import { dispatchTaskVerification, reportVerification, retryVerification, verificationActions } from "../lib/task-verification.js";
 import { Router, type Response } from "express";
 import {
   appendTaskComment,
@@ -326,5 +326,15 @@ tasksRouter.post("/tasks/:taskId/verification", async (req, res) => {
     const task = await reportVerification(req.params.taskId, action, text.trim(), caller, attempt);
     void dispatchTaskVerification(task.id);
     return { status: 200, body: task.verification };
+  });
+});
+
+tasksRouter.post("/tasks/:taskId/verification/retry", async (req, res) => {
+  await respond(res, async () => {
+    const { failureId } = req.body ?? {};
+    if (typeof failureId !== "string" || !failureId) throw new TaskValidationError("A failure ID is required");
+    const task = await requireTask(req.params.taskId);
+    await retryVerification(task, failureId);
+    return { status: 200, body: await viewOf(task) };
   });
 });

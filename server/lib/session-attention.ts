@@ -215,7 +215,13 @@ async function updateCachedAttention(filePath: string): Promise<void> {
           if (!ATTENTION_EVENT_PATTERN.test(line)) continue;
           try {
             const event = JSON.parse(line) as AgentEvent;
-            applyAttentionEvent(state, event.type);
+            // A verification failure belongs to its queue item. Its hold
+            // clears on retry or supersession, even in an idle reviewer.
+            if (ERROR_TYPES.has(event.type) && event.data?.verificationId) {
+              state.pendingApproval = false;
+            } else {
+              applyAttentionEvent(state, event.type);
+            }
           } catch {
             // Ignore a malformed event and continue to the next line.
           }

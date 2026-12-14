@@ -601,3 +601,36 @@ test("coordinator receipt follows dispatch precedence and retry reports current 
     }
   });
 });
+
+test("failed coordinator notification holds only its own task and never publishes the partial reply", async () => {
+  await withDispatchEnv(async ({ projectId, worktreeId, projectPath, sessionId, startsFile }) => {
+    await run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
+      "commit", "--allow-empty", "-m", "initial"], { cwd: projectPath });
+    await setProjectCoordinator(projectId, sessionId);
+    const task = await createTask({
+      projectId, worktreeId, primarySessionId: "dispatch-parent",
+      title: "Test delivery", description: "Check the change",
+      createdBy: { kind: "coordinator", sessionId },
+    });
+    const work = (await reportVerification(task.id, "ready", "done", "dispatch-parent")).verification!;
+    const approved = await reportVerification(task.id, "approve", "verified", work.verifierId, work.attempt);
+    await fs.writeFile(path.join(path.dirname(startsFile), "bin", "anita"), `#!/bin/sh
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"assistant.text.delta","text":"partial"}'
+echo '{"type":"run.failed","sessionId":"${sessionId}","error":"Quota exhausted"}'
+`);
+    await dispatchTaskVerification(task.id, async () => {});
+    await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    for (let i = 0; i < 250 && getSessionRuntime(sessionId).active; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const { buildTaskViews } = await import("../task-views.js");
+    const [view] = await buildTaskViews([approved], [approved]);
+    assert.equal(view.status, "needs_attention");
+    assert.equal(view.verificationFailure?.text, "Quota exhausted");
+    assert.deepEqual((await getEvents(projectPath, sessionId)).map(event => event.type), ["run.failed"]);
+    const [item] = await listQueue(sessionId);
+    assert.equal(item.verification?.failure?.id, view.verificationFailure?.id);
+    assert.equal(await getQueuePause(sessionId), null);
+  });
+});

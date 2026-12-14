@@ -5,7 +5,8 @@ import { readSessionHeader, type SessionHeader } from "./sessions.js";
 import { getSessionRuntime } from "./session-runtime.js";
 import { readSessionFlags, type PersistedSessionFlags } from "./session-attention.js";
 import { projectStoreDir } from "./paths.js";
-import { getQueuePause, isQueuedMessageReady, listQueue } from "./session-queue.js";
+import { type QueuedMessage, getQueuePause, isQueuedMessageReady, listQueue } from "./session-queue.js";
+import { verificationTarget } from "./task-verification.js";
 import { listMonitors } from "./monitors.js";
 import { refreshWorktreePullRequests } from "./worktree-pull-requests.js";
 import { emitWorktreeUpdated } from "./events.js";
@@ -76,9 +77,15 @@ export async function buildTaskView(task: Task, context: TaskViewContext): Promi
   const headers = worktree ? await readHeaders(worktree.path, task.sessionIds) : [];
   // Done tasks skip the live signals: their status is stored, and the queue
   // and goal reads would be wasted on history.
+  const target = verificationTarget(task);
   const signals = await Promise.all(
     headers.map((header) => task.doneAt ? idleSignals(header) : gatherSignals(header, context.flags))
   );
+  // Notifications run on the coordinator, outside the task's session list.
+  const owner = signals.find(signal => signal.sessionId === target?.sessionId);
+  const queue = owner?.queue ?? (target ? await listQueue(target.sessionId) : []);
+  const failure = queue.find(item => item.id === target?.messageId)?.verification?.failure;
+  if (owner && failure) owner.errored = true;
   const latestActivityAt = latestTaskActivity(task, signals);
   const primary = headers.find((header) => header.id === task.primarySessionId) ?? headers[0];
   const pr = taskPullRequest(task, worktree?.linkedPr, context.allTasks);
@@ -87,7 +94,8 @@ export async function buildTaskView(task: Task, context: TaskViewContext): Promi
   )?.id;
   return {
     ...task,
-    status: deriveTaskStatus(task, signals),
+    ...(failure ? { verificationFailure: failure } : {}),
+    status: failure ? "needs_attention" : deriveTaskStatus(task, signals),
     unseen: isTaskUnseen(task, latestActivityAt),
     latestActivityAt,
     projectName: context.projects.get(task.projectId)?.name ?? "(removed project)",
@@ -151,10 +159,12 @@ async function readHeaders(worktreePath: string, sessionIds: string[]): Promise<
   );
 }
 
+type SessionSignals = SessionActivitySignals & { queue?: QueuedMessage[] };
+
 async function gatherSignals(
   header: SessionHeader,
   flags: PersistedSessionFlags
-): Promise<SessionActivitySignals> {
+): Promise<SessionSignals> {
   const runtime = getSessionRuntime(header.id);
   const [queue, pause] = await Promise.all([
     listQueue(header.id),
@@ -174,11 +184,12 @@ async function gatherSignals(
     errored: !runtime.active && flags.errored.has(header.id),
     active: runtime.active,
     queued,
+    queue,
     followUpPending: listMonitors(header.id).some((monitor) => monitor.status === "running"),
   };
 }
 
-function idleSignals(header: SessionHeader): SessionActivitySignals {
+function idleSignals(header: SessionHeader): SessionSignals {
   return {
     sessionId: header.id,
     lastActiveAt: header.lastActiveAt,
