@@ -1464,20 +1464,47 @@ export function makeSessionStartShim(
   };
 }
 
+/* Finish metadata writes before releasing the run or acknowledging completion.
+ * An immediate retry must see the current unstarted flag and provider thread. */
+async function touchSession(cwd: string, sessionId: string) {
+  try {
+    const session = await getSession(cwd, sessionId);
+    if (session) await saveSession(cwd, { ...session, lastActiveAt: new Date().toISOString() });
+  } catch (error) {
+    console.error(`[session] failed to touch session (session=${sessionId}):`, error);
+  }
+}
+
 /* A provider can report the same failure on stdout, process exit, and
  * promise rejection. Share one receipt between live and replayed output. */
-function createTurnFailureRecorder(cwd: string, send: (event: AgentStreamEvent) => void, verification?: VerificationTurn) {
+function createTurnFailureRecorder(
+  req: Request,
+  cwd: string,
+  send: (event: AgentStreamEvent) => void,
+  persistSessionStart: (id: string, options: { unstarted: true }) => Promise<void>,
+) {
+  const verification = verificationTurns.get(req);
   let failed = false;
   return {
     get failed() { return failed; },
     async record(sessionId: string, text: string) {
       if (failed) return;
       failed = true;
+      // An attached composer needs an addressable transcript even when
+      // the provider never allocated a thread. Headless starts still
+      // reject the launch without claiming a session or its reserved task.
+      if (!sessionId && req.method === "GET") {
+        sessionId = randomUUID();
+        try {
+          await persistSessionStart(sessionId, { unstarted: true });
+        } catch (error) {
+          console.error(`[session] Could not initialize failed session ${sessionId}:`, error);
+        }
+      }
       const id = randomUUID();
       const timestamp = new Date().toISOString();
       const event: AgentStreamEvent = { type: "run.failed", sessionId, error: text, timestamp, eventId: id };
-      send(event);
-      if (!sessionId) return;
+      if (!sessionId) return send(event);
       recordSessionAttentionEvent(sessionId, event);
       // Hold before close so recovery cannot replay a terminal failure if
       // the process dies before verification finalization.
@@ -1495,6 +1522,7 @@ function createTurnFailureRecorder(cwd: string, send: (event: AgentStreamEvent) 
       } catch (error) {
         console.error(`[session] Could not save failure for ${sessionId}:`, error);
       }
+      send(event);
     },
   };
 }
@@ -2036,7 +2064,7 @@ async function launchSessionStream(
   let userMessageWritten = false;
   let pausedForClaudeUserInput = false;
   let runTerminated = false;
-  const failures = createTurnFailureRecorder(worktree.path, sendAgentEvent, verification);
+  const failures = createTurnFailureRecorder(req, worktree.path, sendAgentEvent, persistSessionStart);
   // True when the most recent terminal event we streamed was
   // `run.cancelled` (i.e. Anita exited cleanly with code 130 after a
   // cooperative abort). When the child then closes with a non-zero
@@ -2105,7 +2133,7 @@ async function launchSessionStream(
   /** Write the user message + create/update session file once we know the sessionId. */
   async function persistSessionStart(
     sessionId: string,
-    options: { providerThreadId?: string } = {}
+    options: { providerThreadId?: string; unstarted?: true } = {}
   ) {
     streamSessionId = sessionId;
     if (controllerSessionId) await clearQueuePause(sessionId);
@@ -2174,6 +2202,7 @@ async function launchSessionStream(
         : {}),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
+      unstarted: options.unstarted,
       status: "active",
       // Branched-session provider-thread-id (issue #382). On a
       // branched session's first turn `sessionId` is the Controller
@@ -2574,7 +2603,7 @@ async function launchSessionStream(
           !failures.failed &&
           !runCancelled &&
           !pausedForClaudeUserInput &&
-          streamSessionId
+          (streamSessionId || req.method === "GET")
         ) {
           const errorText =
             signal
@@ -2611,13 +2640,8 @@ async function launchSessionStream(
               console.error(`[session] failed to persist run diff (session=${streamSessionId}):`, error);
             }
           }
+          await touchSession(worktreePath, streamSessionId);
           await releaseRunLeaseAndDrain(streamSessionId, !controllerSessionId);
-          getSession(worktreePath, streamSessionId).then((existing) => {
-            if (existing) {
-              existing.lastActiveAt = new Date().toISOString();
-              saveSession(worktreePath, existing);
-            }
-          }).catch(() => {});
         }
 
         reply?.finish(success);
@@ -3094,7 +3118,7 @@ async function streamCodexPlanSession(
   // differ on a branched session (issue #382).
   let streamSessionId = controllerSessionId ?? "";
   let userMessageWritten = false;
-  const failures = createTurnFailureRecorder(worktreePath, sendAgentEvent, verification);
+  const failures = createTurnFailureRecorder(req, worktreePath, sendAgentEvent, persistSessionStart);
   let finished = false;
   let eventProcessing = Promise.resolve();
 
@@ -3119,12 +3143,8 @@ async function streamCodexPlanSession(
           console.error(`[session] failed to persist run diff (session=${streamSessionId}):`, error);
         }
       }
+      await touchSession(worktreePath, streamSessionId);
       await releaseRunLeaseAndDrain(streamSessionId, !controllerSessionId);
-    }
-    try {
-      await touchSession();
-    } catch (error) {
-      console.error(`[session] failed to touch session (session=${streamSessionId}):`, error);
     }
     reply?.finish(exitCode === 0);
     sseSend({ type: "done", exitCode });
@@ -3150,7 +3170,7 @@ async function streamCodexPlanSession(
 
   async function persistSessionStart(
     sessionId: string,
-    startOptions: { providerThreadId?: string } = {}
+    startOptions: { providerThreadId?: string; unstarted?: true } = {}
   ) {
     streamSessionId = sessionId;
     if (controllerSessionId) await clearQueuePause(sessionId);
@@ -3219,6 +3239,7 @@ async function streamCodexPlanSession(
         : {}),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
+      unstarted: startOptions.unstarted,
       status: "active",
       // Branched-session provider-thread-id (issue #382); see the
       // SSE-stream variant for the full rationale. The
@@ -3283,14 +3304,6 @@ async function streamCodexPlanSession(
     if (event.type === "assistant.text" && (await getProject(projectId))?.coordinatorSessionId === streamSessionId) {
       emitProjectEvent({ type: "coordinator_activity", projectId });
     }
-  }
-
-  async function touchSession() {
-    if (!streamSessionId) return;
-    const existing = await getSession(worktreePath, streamSessionId);
-    if (!existing) return;
-    existing.lastActiveAt = new Date().toISOString();
-    await saveSession(worktreePath, existing);
   }
 
   const commentLaunch = controllerSessionId ? undefined : registerTaskCommentLaunch(requestedTaskId);

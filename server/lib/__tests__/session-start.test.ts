@@ -188,6 +188,20 @@ async function readSse(res: Response): Promise<unknown[]> {
   return out;
 }
 
+async function readLiveFailures(response: Response) {
+  const failures = [];
+  for (const item of await readSse(response)) {
+    if (!item || typeof item !== "object" || !("event" in item)) continue;
+    const event = item.event;
+    if (!event || typeof event !== "object" || !("type" in event) || event.type !== "run.failed") continue;
+    assert.ok("sessionId" in event && typeof event.sessionId === "string" && event.sessionId);
+    assert.ok("eventId" in event && typeof event.eventId === "string" && event.eventId);
+    assert.ok("error" in event && typeof event.error === "string");
+    failures.push({ sessionId: event.sessionId, eventId: event.eventId, error: event.error });
+  }
+  return failures;
+}
+
 /**
  * Stand up a fake agent binary on PATH. The script emits one
  * `run.started` line (with a deterministic sessionId) and a
@@ -2124,14 +2138,12 @@ exit 1
     }, async ({ baseUrl, worktreeId }) => {
       const params = new URLSearchParams({ worktreeId, provider, message: "Run checks" });
       const response = await fetch(`${baseUrl}/sessions/stream?${params}`);
-      const live = (await readSse(response)).filter((item): item is { event: { error: string; eventId: string } } =>
-        !!item && typeof item === "object" && "event" in item && !!item.event &&
-        typeof item.event === "object" && "type" in item.event && item.event.type === "run.failed");
-      assert.deepEqual(live.map(item => item.event.error), [text]);
+      const live = await readLiveFailures(response);
+      assert.deepEqual(live.map(item => item.error), [text]);
       const reload = await fetch(`${baseUrl}/sessions/${sessionId}/events?worktreeId=${worktreeId}`);
       const events: { id: string; type: string; data: { error?: string } }[] = await reload.json();
       assert.deepEqual(events.filter(e => e.type === "run.failed").map(e => [e.id, e.data.error]),
-        [[live[0].event.eventId, text]]);
+        [[live[0].eventId, text]]);
     });
   }
 });
@@ -2259,7 +2271,7 @@ test("verification preflight failure preserves unrelated work and clears when su
   });
 });
 
-test("a Codex startup rejection leaves the verification session unstarted for retry", async (t) => {
+test("Codex startup rejection keeps new and existing unstarted sessions available for retry", async (t) => {
   const sessionId = "unstarted-verifier";
   await withSessionStartEnv(async ({ binDir, homeDir }) => {
     await installFakeCodex(binDir, { argvFile: path.join(homeDir, "argv"), sessionId });
@@ -2271,9 +2283,56 @@ test("a Codex startup rejection leaves the verification session unstarted for re
       throw new Error("Authentication required");
     });
     const params = new URLSearchParams({ worktreeId, provider: "codex", message: "Review", resumeSessionId: sessionId });
-    const stream = await (await fetch(`${baseUrl}/sessions/stream?${params}`)).text();
-    assert.equal(stream.match(/Authentication required/g)?.length, 1);
+    for (const fresh of [false, true]) {
+      if (fresh) params.delete("resumeSessionId");
+      const failures = await readLiveFailures(await fetch(`${baseUrl}/sessions/stream?${params}`));
+      assert.equal(failures.length, 1);
+      const failure = failures[0];
+      assert.equal(failure.error, "Authentication required");
+      if (fresh) assert.notEqual(failure.sessionId, sessionId);
+      else assert.equal(failure.sessionId, sessionId);
+      assert.equal((await getSession(projectPath, failure.sessionId))?.unstarted, true);
+      const events = await getEvents(projectPath, failure.sessionId);
+      assert.deepEqual(events.map(event => event.type), ["user_message", "run.failed"]);
+      assert.equal(events[1].id, failure.eventId);
+    }
+  });
+});
+
+test("first attached failure before run.started survives reload and retries on a fresh provider thread", async () => {
+  await withSessionStartEnv(async ({ binDir, homeDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/bin/sh
+if [ ! -f "${homeDir}/retry" ]; then
+  printf '%s' '{"type":"run.failed","sessionId":"","error":"Ollama Cloud: out of credits"}'
+  exit 1
+fi
+printf '%s\\n' "$@" > "${homeDir}/args"
+echo '{"type":"run.started","sessionId":"real-thread"}'
+echo '{"type":"run.completed","sessionId":"real-thread"}'
+`, { mode: 0o755 });
+  }, async ({ baseUrl, projectPath, worktreeId, homeDir }) => {
+    const { getSession } = await import("../sessions.js");
+    const params = new URLSearchParams({ worktreeId, provider: "anita", message: "Check the release" });
+    const run = () => fetch(`${baseUrl}/sessions/stream?${params}`);
+    const failures = await readLiveFailures(await run());
+    assert.equal(failures.length, 1);
+    const { sessionId, eventId, error } = failures[0];
+    assert.equal(error, "Ollama Cloud: out of credits");
     assert.equal((await getSession(projectPath, sessionId))?.unstarted, true);
-    assert.deepEqual((await getEvents(projectPath, sessionId)).map(event => event.type), ["user_message", "run.failed"]);
+    const reload = await fetch(`${baseUrl}/sessions/${sessionId}/events?worktreeId=${worktreeId}&limit=50`);
+    const events: { id: string; type: string; data: { error?: string; text?: string } }[] = await reload.json();
+    assert.deepEqual(events.map(event => event.type), ["user_message", "run.failed"]);
+    assert.equal(events[0].data.text, "Check the release");
+    assert.equal(events[1].id, eventId);
+    assert.equal(events[1].data.error, error);
+
+    await fs.writeFile(path.join(homeDir, "retry"), "");
+    params.set("resumeSessionId", sessionId);
+    params.set("message", "Retry");
+    await readSse(await run());
+    assert.doesNotMatch(await fs.readFile(path.join(homeDir, "args"), "utf8"), /^--resume$/m);
+    const session = await getSession(projectPath, sessionId);
+    assert.equal(session?.providerThreadId, "real-thread");
+    assert.ok(!session?.unstarted);
   });
 });

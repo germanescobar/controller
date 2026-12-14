@@ -6332,6 +6332,12 @@ export function SessionView({
         } else if (adaEvent.type === "run.failed") {
           nativeSteerStateRef.current = "terminal";
           runFailed = true;
+          if (!detectedSessionId && adaEvent.sessionId) {
+            // Startup failed before run.started. Keep focus on the saved error.
+            focusAdvanceOnAttachRef.current = false;
+            detectedSessionId = adaEvent.sessionId;
+            if (isVisible()) attachToSession(detectedSessionId);
+          }
           if (isVisible()) {
             setStreamItems((prev) => [
               ...prev.filter(item => item.type !== "error" || !item.stderr),
