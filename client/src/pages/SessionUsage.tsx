@@ -17,7 +17,7 @@ const metrics = [
   ["toolCalls", "Tool calls"], ["failures", "Recorded failures"],
 ] as const;
 
-export function SessionUsagePage({ projects, onOpenSession }: Props) {
+export function SessionUsageSection({ projects, onOpenSession }: Props) {
   const [dates, setDates] = useState(lastWeek);
   const [project, setProject] = useState("");
   const [filters, setFilters] = useState(allUsage);
@@ -48,15 +48,15 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
     (rows === null ? "Loading activity…" : !report.totals.sessions ? "No recorded activity matches these filters." : "");
 
   return (
-    <div className="flex-1 overflow-auto">
-      <div className="mx-auto max-w-6xl space-y-6 p-4 md:p-8">
+    <section className="@container">
+      <div className="space-y-5">
         <div className="flex items-center justify-between">
-          <h1 className="text-xl font-semibold">Session Usage</h1>
+          <h3 className="text-sm font-medium">Filters</h3>
           <Button variant="outline" size="sm" onClick={() => refresh(revision + 1)}>
             <RotateCw /> Refresh
           </Button>
         </div>
-        <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground sm:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 text-xs text-muted-foreground @lg:grid-cols-3 @5xl:grid-cols-6">
           {(["from", "to"] as const).map(key => (
             <label key={key}>{key === "from" ? "From" : "Through"}
               <input type="date" className={field} value={dates[key]} onChange={e => {
@@ -79,7 +79,7 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
         </div>
         {status ? <p role="status" className="py-8 text-center text-sm text-muted-foreground">{status}</p> : (
           <>
-            <dl className="grid gap-3 sm:grid-cols-2">
+            <dl className="grid gap-3 @lg:grid-cols-2">
               <div className="rounded-lg border bg-card p-4">
                 <dt className="text-sm text-muted-foreground">Total tokens</dt>
                 <dd className="my-1 text-2xl font-semibold tabular-nums">
@@ -114,7 +114,7 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
           <p>Dates include both days in local time. Prompts count user messages, including steering and automated sends. Recorded failures include run and queue errors. Older history may omit errors.</p>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 

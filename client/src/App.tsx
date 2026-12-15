@@ -30,7 +30,6 @@ import {
 } from "./api.ts";
 import type { ControllerLinkTarget } from "../../shared/conversation-links.ts";
 import { Sidebar } from "./components/sidebar.tsx";
-import { SessionUsagePage } from "./pages/SessionUsage.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { useNavigationShortcuts } from "./lib/useNavigationShortcuts.ts";
@@ -80,7 +79,6 @@ export type View =
   | { page: "edit-project"; projectId: string }
   | { page: "session"; projectId: string; worktreeId?: string; sessionId?: string }
   | { page: "archived-worktrees"; projectId: string }
-  | { page: "usage" }
   | { page: "board" }
   | { page: "settings"; section: SettingsSection };
 
@@ -412,15 +410,8 @@ function AppBody() {
     handleSelectSession(target.projectId, target.sessionId, target.worktreeId);
   }, []);
 
-  /**
-   * Open a session referenced by a schedule run. The Schedules section
-   * passes the run's `projectId` (the cross-project view can show schedules
-   * from any project, not just the active one — issue #303 P2 review), and
-   * we prefer that over `activeProjectId` so deep-links land in the right
-   * project. `activeProjectId` is the fallback for callers that don't pass
-   * it. Mirrors `handleOpenConversation` but tolerates a missing `worktreeId`.
-   */
-  const handleOpenSessionFromSchedule = useCallback(
+  // Settings can link to a session in any project.
+  const handleOpenSessionFromSettings = useCallback(
     (params: {
       sessionId: string;
       worktreeId?: string;
@@ -779,7 +770,6 @@ function AppBody() {
             if (setView({ page: "edit-project", projectId })) closeSidebar();
           }}
           onProjectsChanged={loadProjects}
-          onUsage={() => { if (setView({ page: "usage" })) closeSidebar(); }}
           onSettings={() => {
             if (setView({ page: "settings", section: "agents" })) closeSidebar();
           }}
@@ -963,13 +953,9 @@ function AppBody() {
             section={activeView.section}
             onSectionChange={(section) => setView({ page: "settings", section })}
             onClose={() => setView(preSettingsViewRef.current)}
-            projectId={activeProjectId ?? undefined}
-            onOpenSession={handleOpenSessionFromSchedule}
+            projects={projects}
+            onOpenSession={handleOpenSessionFromSettings}
           />
-        )}
-
-        {activeView.page === "usage" && (
-          <SessionUsagePage projects={projects} onOpenSession={handleSelectSession} />
         )}
 
         {activeView.page === "board" && (

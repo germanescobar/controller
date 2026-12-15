@@ -220,7 +220,7 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 
 ### Session Usage
 
-Open **Session Usage** in the sidebar. The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project to see its sessions and open a session by title. Use **Refresh** for new activity.
+Open **Settings → Session Usage** (the **Usage** tab on mobile). The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project to see its sessions and open a session by title. Use **Refresh** for new activity.
 
 - A saved session counts once if it has a Controller event or a provider token measurement in range, even if it started earlier. Provider-only activity contributes tokens and cost with zero Controller prompts, tool calls and failures. Copied branch history is excluded by source session ID. If multiple worktrees store the same session, the report merges their activity by event ID and uses the preferred copy for metadata and navigation.
 - Prompts are persisted `user_message` turns after transcript echo deduplication, including confirmed steering and automated sends. Answers to input requests and approvals are separate events. Tool calls count `tool_call` entries.

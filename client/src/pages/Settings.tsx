@@ -6,6 +6,8 @@ import { SkillsSection } from "../components/skills-section.tsx";
 import { MemorySection } from "../components/memory-section.tsx";
 import { ShortcutsSection } from "../components/shortcuts-section.tsx";
 import { VoiceSettings } from "../components/voice-settings.tsx";
+import type { Project } from "../api.ts";
+import { SessionUsageSection } from "./SessionUsage.tsx";
 import { SchedulesSection } from "../components/schedules-section.tsx";
 
 export type SettingsSection =
@@ -15,7 +17,8 @@ export type SettingsSection =
   | "skills"
   | "memory"
   | "shortcuts"
-  | "schedules";
+  | "schedules"
+  | "usage";
 
 interface SectionSpec {
   id: SettingsSection;
@@ -30,6 +33,12 @@ const SECTIONS: SectionSpec[] = [
     label: "Agents & Models",
     shortLabel: "Agents",
     description: "Enable agents, set their CLI paths, and configure model-provider API keys.",
+  },
+  {
+    id: "usage",
+    label: "Session Usage",
+    shortLabel: "Usage",
+    description: "Explore tokens, estimated API costs and activity across projects and models.",
   },
   {
     id: "voice",
@@ -75,23 +84,8 @@ interface SettingsPageProps {
   section: SettingsSection;
   onSectionChange: (section: SettingsSection) => void;
   onClose: () => void;
-  /**
-   * Id of the active project. Optional — only used by sections that
-   * are project-scoped. The Schedules section is now cross-project
-   * (per review feedback) and ignores it. Kept on the page type so
-   * future project-scoped sections can opt in without another prop
-   * churn.
-   */
-  projectId?: string;
-  /**
-   * Forwarded to the Schedules section so a fired schedule's `sessionId` can
-   * navigate the main view to that session. Mirrors the `controller://`
-   * deep-link path the transcript already uses. `projectId` is required by
-   * the cross-project Schedules section to land in the right project; the
-   * signature makes it optional so other (single-project) surfaces can opt
-   * in without a breaking change.
-   */
-  onOpenSession?: (params: {
+  projects: Project[];
+  onOpenSession: (params: {
     sessionId: string;
     worktreeId?: string;
     projectId?: string;
@@ -112,6 +106,7 @@ export function SettingsPage({
   section,
   onSectionChange,
   onClose,
+  projects,
   onOpenSession,
 }: SettingsPageProps) {
   const active = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
@@ -182,7 +177,7 @@ export function SettingsPage({
       </nav>
 
       <div className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-2xl p-4 sm:p-6">
+        <div className={`mx-auto p-4 sm:p-6 ${active.id === "usage" ? "max-w-6xl" : "max-w-2xl"}`}>
           <div className="mb-5 flex items-start justify-between gap-4">
             <div className="min-w-0">
               <h2 className="text-lg font-medium">{active.label}</h2>
@@ -202,6 +197,12 @@ export function SettingsPage({
           </div>
 
           {active.id === "agents" && <AgentsSection />}
+          {active.id === "usage" && (
+            <SessionUsageSection
+              projects={projects}
+              onOpenSession={(projectId, sessionId, worktreeId) => onOpenSession({ projectId, sessionId, worktreeId })}
+            />
+          )}
           {active.id === "voice" && <VoiceSettings />}
           {active.id === "integrations" && <IntegrationsSection />}
           {active.id === "skills" && <SkillsSection />}

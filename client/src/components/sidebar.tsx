@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { ChartColumn, MessageSquare, FolderPlus, Settings, Trash2, Pencil, Loader2, HelpCircle } from "lucide-react";
+import { MessageSquare, FolderPlus, Settings, Trash2, Pencil, Loader2, HelpCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DOCS_URL } from "@/lib/links";
 import { deleteProject, type Project, type TaskView } from "../api.ts";
@@ -18,7 +18,6 @@ interface SidebarProps {
   onNewProject: () => void;
   onEditProject: (projectId: string) => void;
   onProjectsChanged: () => void;
-  onUsage: () => void;
   onSettings: () => void;
   /** Confirm before deleting the active editor's project or worktree. */
   onBeforeRemove?: (target: { projectId: string; worktreeId?: string }) => boolean;
@@ -35,7 +34,7 @@ interface SidebarProps {
 
 }
 
-export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProject, onEditProject, onProjectsChanged, onUsage, onSettings, onBeforeRemove, tasks, callAction, boardOpen, onOpenBoard, onOpenTask, onMarkTaskDone, onOpenTaskPullRequest, onOpenCoordinator }: SidebarProps) {
+export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProject, onEditProject, onProjectsChanged, onSettings, onBeforeRemove, tasks, callAction, boardOpen, onOpenBoard, onOpenTask, onMarkTaskDone, onOpenTaskPullRequest, onOpenCoordinator }: SidebarProps) {
   const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
   const confirmDeleteProject = async () => {
@@ -146,13 +145,6 @@ export function Sidebar({ projects, activeProjectId, activeSessionId, onNewProje
       </ScrollArea>
 
       <Separator />
-      <button
-        onClick={onUsage}
-        className="mx-3 mt-3 flex items-center gap-3 rounded-md px-3 py-2 text-sm text-sidebar-foreground hover:bg-sidebar-accent"
-      >
-        <ChartColumn className="h-4 w-4" />
-        Session Usage
-      </button>
       <SidebarBottomBar onSettings={onSettings} />
 
       <Dialog
