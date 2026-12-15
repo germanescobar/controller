@@ -210,7 +210,11 @@ export async function listAllCollisions(): Promise<SessionCollisionReport[]> {
  * field is always populated even for single-store copies so the
  * shape is uniform.
  */
-export function pickOwner(candidates: CollisionCandidate[]): CollisionCandidate {
+export function pickOwner<T extends {
+  session: Pick<SessionState, "lastActiveAt">;
+  eventsSize: number;
+  worktreeId: string;
+}>(candidates: T[]): T {
   if (candidates.length === 0) {
     throw new Error("pickOwner: candidates must be non-empty");
   }

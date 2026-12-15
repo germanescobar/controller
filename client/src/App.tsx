@@ -30,6 +30,7 @@ import {
 } from "./api.ts";
 import type { ControllerLinkTarget } from "../../shared/conversation-links.ts";
 import { Sidebar } from "./components/sidebar.tsx";
+import { SessionUsagePage } from "./pages/SessionUsage.tsx";
 import { TaskBoard } from "./components/TaskBoard.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { useNavigationShortcuts } from "./lib/useNavigationShortcuts.ts";
@@ -79,6 +80,7 @@ export type View =
   | { page: "edit-project"; projectId: string }
   | { page: "session"; projectId: string; worktreeId?: string; sessionId?: string }
   | { page: "archived-worktrees"; projectId: string }
+  | { page: "usage" }
   | { page: "board" }
   | { page: "settings"; section: SettingsSection };
 
@@ -777,6 +779,7 @@ function AppBody() {
             if (setView({ page: "edit-project", projectId })) closeSidebar();
           }}
           onProjectsChanged={loadProjects}
+          onUsage={() => { if (setView({ page: "usage" })) closeSidebar(); }}
           onSettings={() => {
             if (setView({ page: "settings", section: "agents" })) closeSidebar();
           }}
@@ -963,6 +966,10 @@ function AppBody() {
             projectId={activeProjectId ?? undefined}
             onOpenSession={handleOpenSessionFromSchedule}
           />
+        )}
+
+        {activeView.page === "usage" && (
+          <SessionUsagePage projects={projects} onOpenSession={handleSelectSession} />
         )}
 
         {activeView.page === "board" && (

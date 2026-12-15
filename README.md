@@ -218,6 +218,15 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 4. Watch the agent work in real time — you'll see its reasoning, tool calls, and text responses streamed into the chat.
 5. Work through the sidebar's task queue with **Next** and **Done**, or open the **Task Board** to see every task across projects.
 
+### Session Usage
+
+Open **Session Usage** in the sidebar. The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project to see its sessions and open a session by title. Use **Refresh** for new activity.
+
+- A session counts once if it has a timestamped event in range, even if it started earlier. Missing history contributes nothing. Copied branch history is excluded by source session ID.
+- Prompts are persisted `user_message` turns after transcript echo deduplication, including confirmed steering and automated sends. Answers to input requests and approvals are separate events. Tool calls count `tool_call` entries.
+- Recorded failures count `run.failed` and `error` events, including queue failures. Matching submission or verification IDs and adjacent equivalent error pairs count once. Cancellations and failed tool results do not count. Older history may omit errors.
+- Agent and model filters use the saved session values, including **Unknown** for missing values. A model change can reclassify earlier activity.
+
 ### Scheduling sessions
 
 The `controller` CLI can schedule a session to run later, optionally on a
