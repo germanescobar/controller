@@ -17,6 +17,7 @@ interface Candidate {
   worktreeId: string;
   session: SessionHeader;
   eventsSize: number;
+  eventsMtimeMs: number;
 }
 
 /** Only read registered stores. getProjectWorktrees can create a main worktree. */
@@ -26,45 +27,45 @@ export async function sessionUsage(start: number, end: number, projectId?: strin
   const { value: worktrees } = await readJsonRegistry<Worktree[]>(file, {
     defaultValue: [], backup: file + ".bak", validate: validateArray<Worktree>,
   });
-  const copies = new Map<string, { worktree: Worktree; size: number; mtimeMs: number }[]>();
+  const copies = new Map<string, Candidate[]>();
   for (const worktree of worktrees) {
     if (!projects.has(worktree.projectId) || (projectId && worktree.projectId !== projectId)) continue;
-    const dir = path.join(projectStoreDir(worktree.path), "events");
+    const dir = path.join(projectStoreDir(worktree.path), "sessions");
     const files = await readdir(dir).catch(ignoreMissing);
     for (const name of files ?? []) {
-      if (!name.endsWith(".jsonl")) continue;
-      const id = name.slice(0, -6);
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -5);
       if (!isSafeId(id)) continue;
+      const session = await readSessionHeader(worktree.path, id);
+      if (session?.id !== id) continue;
       const info = await stat(eventsFilePath(worktree.path, id)).catch(ignoreMissing);
-      if (!info?.isFile() || !info.size) continue;
-      const stores = copies.get(id) ?? [];
-      stores.push({ worktree, size: info.size, mtimeMs: info.mtimeMs });
-      copies.set(id, stores);
+      const group = copies.get(id) ?? [];
+      group.push({
+        worktree, worktreeId: worktree.id, session,
+        eventsSize: info?.isFile() ? info.size : 0,
+        eventsMtimeMs: info?.mtimeMs ?? 0,
+      });
+      copies.set(id, group);
     }
   }
 
   const rows: SessionUsage[] = [];
   const readTokens = providerLogs(start, end);
-  for (const [id, stores] of copies) {
-    // Prune append-only history as a group. A cold copy can establish
-    // that a failure in another store already occurred before the range.
-    if (stores.every(store => store.mtimeMs < start)) continue;
-    const group: Candidate[] = [];
-    for (const { worktree, size } of stores) {
-      const session = await readSessionHeader(worktree.path, id);
-      if (session?.id === id) group.push({ worktree, worktreeId: worktree.id, session, eventsSize: size });
-    }
-    const usage = await countActivity(group, start, end);
-    if (!usage) continue;
-    // Ownership determines metadata and navigation only. A non-owner can
-    // contain events that never reached the preferred store.
+  for (const group of copies.values()) {
+    if (group.every(copy => Date.parse(copy.session.createdAt) >= end)) continue;
     const { worktree, session } = pickOwner(group);
+    // Native measurements can arrive after the last Controller event or
+    // survive independently of that file. Prune each source separately.
+    const native = await readTokens(session, group.map(copy => copy.worktree.path));
+    const usage = await countActivity(group, start, end);
+    const lastActivity = Math.max(usage.lastActivity, native?.lastActivity ?? -Infinity);
+    if (!Number.isFinite(lastActivity)) continue;
     rows.push({
       projectId: worktree.projectId, worktreeId: worktree.id, worktreeName: worktree.name,
       sessionId: session.id, title: session.title,
       provider: session.provider?.trim() || null, model: session.model?.trim() || null,
-      tokens: await readTokens(session, group.map(copy => copy.worktree.path)),
-      ...usage,
+      tokens: native?.tokens ?? [],
+      ...usage, lastActivity,
     });
   }
   return rows.sort((a, b) => b.lastActivity - a.lastActivity);
@@ -83,8 +84,10 @@ async function countActivity(group: Candidate[], start: number, end: number) {
   let prompts = 0;
   let toolCalls = 0;
   let failures = 0;
-  for (const { worktree, session } of group) {
-    if (Date.parse(session.createdAt) >= end) continue;
+  // A cold copy can identify an equivalent failure in a newer store.
+  if (group.every(copy => copy.eventsMtimeMs < start)) return { lastActivity, prompts, toolCalls, failures };
+  for (const { worktree, session, eventsSize } of group) {
+    if (!eventsSize || Date.parse(session.createdAt) >= end) continue;
     const file = eventsFilePath(worktree.path, session.id);
     let previousFailure: { event: AgentEvent; failure: Failure } | undefined;
     try {
@@ -113,7 +116,7 @@ async function countActivity(group: Candidate[], start: number, end: number) {
     failures++;
     lastActivity = Math.max(lastActivity, earliest);
   }
-  return lastActivity === -Infinity ? null : { lastActivity, prompts, toolCalls, failures };
+  return { lastActivity, prompts, toolCalls, failures };
 }
 
 // Resolve adjacent echoes within each store before merging shared event IDs.

@@ -11,30 +11,37 @@ export function providerLogs(start: number, end: number) {
   let claude: Map<string, string[]> | undefined;
   return async (session: SessionHeader, worktrees: string[]) => {
     const thread = session.providerThreadId || session.id;
-    if (typeof thread !== "string" || !isSafeId(thread)) return [];
+    if (typeof thread !== "string" || !isSafeId(thread)) return null;
     const provider = session.provider;
-    const files = new Set<string>();
+    const paths = new Set<string>();
     try {
       if (provider === "anita") {
         for (const tree of worktrees) {
-          const file = path.join(tree, ".anita", "events", thread + ".jsonl");
-          const info = await lstat(file).catch(ignoreAbsent);
-          if (info?.isFile()) files.add(file);
+          paths.add(path.join(tree, ".anita", "events", thread + ".jsonl"));
         }
       } else if (provider === "codex") {
         codex ??= await indexLogs(path.join(home(process.env.CODEX_HOME, ".codex"), "sessions"), 3);
-        for (const file of codex.get(thread) ?? []) files.add(file);
+        for (const file of codex.get(thread) ?? []) paths.add(file);
       } else if (provider === "claude") {
         claude ??= await indexLogs(path.join(home(process.env.CLAUDE_CONFIG_DIR, ".claude"), "projects"), 1);
-        for (const file of claude.get(thread) ?? []) files.add(file);
+        for (const file of claude.get(thread) ?? []) paths.add(file);
       } else {
-        return [];
+        return null;
       }
-      return await readProviderUsage([...files], provider, thread, session.model?.trim() || null, start, end);
+      const files: string[] = [];
+      let recent = false;
+      for (const file of paths) {
+        const info = await lstat(file).catch(ignoreAbsent);
+        if (!info?.isFile() || !info.size) continue;
+        files.push(file);
+        if (info.mtimeMs >= start) recent = true;
+      }
+      if (!recent) return null;
+      return await readProviderUsage(files, provider, thread, session.model?.trim() || null, start, end);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       ignoreAbsent(error);
-      return [];
+      return null;
     }
   };
 }

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { projectStoreDir } from "../paths.js";
+import { eventsFilePath } from "../sessions.js";
 import { sessionUsage } from "../session-usage.js";
 import { estimateUsd } from "../token-pricing.js";
 import { plantSession, withTaskFixture } from "./task-fixtures.js";
@@ -20,9 +21,9 @@ test("Codex reads the branched thread, counts usage once, and prices the logged 
     try {
       const tree = fixture.worktreePath("main");
       const id = "branch";
-      plantSession(fixture, "main", { id, createdAt: iso(start), firstMessage: "private" });
+      plantSession(fixture, "main", { id, createdAt: iso(start - 1), firstMessage: "private" });
       writeFileSync(path.join(projectStoreDir(tree), "sessions", id + ".json"), JSON.stringify({
-        id, providerThreadId: "thread", provider: "codex", model: "saved", createdAt: iso(start),
+        id, providerThreadId: "thread", provider: "codex", model: "saved", createdAt: iso(start - 1),
       }));
       const context = (model: string) => ({ timestamp: iso(start - 1), type: "turn_context", payload: { model } });
       const usage = (time: number, total: number, input = 1000, cached = 700, output = 20) => ({
@@ -38,6 +39,8 @@ test("Codex reads the branched thread, counts usage once, and prices the logged 
         context("unlisted"), usage(end - 1, 3060), usage(end, 4080),
       ]);
       const [row] = await sessionUsage(start, end);
+      assert.equal(row.lastActivity, end - 1);
+      assert.equal(row.prompts, 0);
       assert.equal(row.model, "saved");
       assert.deepEqual(row.tokens, [
         { model: "gpt-6.2-sol", input: 300, cached: 700, writes: 0, output: 20, costUsd: 0.00087 },
@@ -57,7 +60,7 @@ test("Claude counts distinct assistant messages and prices separate cache write 
     process.env.CLAUDE_CONFIG_DIR = fixture.home;
     try {
       const id = "claude-session";
-      plantSession(fixture, "main", { id, createdAt: iso(start), firstMessage: "seed" });
+      plantSession(fixture, "main", { id, createdAt: iso(start - 1) });
       const block = {
         timestamp: iso(start), sessionId: id, type: "assistant",
         message: { id: "msg", model: "claude-opus-5-5", usage: {
@@ -104,6 +107,37 @@ test("Anita uses saved model rates and skips missing, copied and invalid counter
     assert.deepEqual((await sessionUsage(start, end))[0].tokens, [
       { model, input: 200, cached: 800, writes: 0, output: 20, costUsd: 0.000054 },
     ]);
+  });
+});
+
+test("Anita usage at midnight counts without in-range Controller activity", async () => {
+  await withTaskFixture(worktrees, async fixture => {
+    const tree = fixture.worktreePath("main");
+    const id = "native-only";
+    const model = "ollama-cloud/minimax-m3";
+    const before = iso(start - 1);
+    plantSession(fixture, "main", { id, createdAt: before, firstMessage: "yesterday" });
+    writeFileSync(path.join(projectStoreDir(tree), "sessions", id + ".json"), JSON.stringify({
+      id, provider: "anita", model, createdAt: before, lastActiveAt: before,
+    }));
+    const event = {
+      timestamp: iso(start), sessionId: id, type: "assistant_response", id: "inside",
+      data: { usage: { inputTokens: 100, outputTokens: 20 } },
+    };
+    writeLog(path.join(tree, ".anita/events", id + ".jsonl"), [
+      event, { ...event, id: "outside", timestamp: iso(end) },
+    ]);
+    const rows = await sessionUsage(start, end, fixture.projectId);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].tokens, [
+      { model, input: 100, cached: 0, writes: 0, output: 20, costUsd: 0.000108 },
+    ]);
+    assert.equal(rows[0].lastActivity, start);
+    assert.equal(rows[0].prompts + rows[0].toolCalls + rows[0].failures, 0);
+    utimesSync(eventsFilePath(tree, id), new Date(before), new Date(before));
+    assert.deepEqual(await sessionUsage(start, end, fixture.projectId), rows);
+    assert.deepEqual(await sessionUsage(start + 1, end), []);
+    assert.deepEqual(await sessionUsage(start, end, "other-project"), []);
   });
 });
 

@@ -12,7 +12,7 @@ interface Measurement {
 /** Stream local logs and retain only counters, never prompts or responses. */
 export async function readProviderUsage(
   files: string[], provider: string, thread: string, savedModel: string | null, start: number, end: number
-): Promise<ModelUsage[]> {
+): Promise<{ tokens: ModelUsage[]; lastActivity: number } | null> {
   const requests = new Map<string, Measurement>();
   for (const file of files) {
     let model = savedModel;
@@ -43,8 +43,10 @@ export async function readProviderUsage(
 
 function aggregate(requests: Iterable<Measurement>, start: number) {
   const totals = new Map<string | null, ModelUsage>();
+  let lastActivity = -Infinity;
   for (const { model, time, counts } of requests) {
     if (time < start) continue;
+    lastActivity = Math.max(lastActivity, time);
     const row = totals.get(model) ?? { model, input: 0, cached: 0, writes: 0, output: 0, costUsd: 0 };
     const price = estimateUsd(model, counts);
     row.costUsd = price === null || row.costUsd === null ? null : row.costUsd + price;
@@ -54,7 +56,7 @@ function aggregate(requests: Iterable<Measurement>, start: number) {
     row.output += counts.output;
     totals.set(model, row);
   }
-  return [...totals.values()];
+  return totals.size ? { tokens: [...totals.values()], lastActivity } : null;
 }
 
 function measurement(provider: string, event: LogEvent, thread: string, model: string | null) {
