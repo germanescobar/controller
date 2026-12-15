@@ -25,7 +25,7 @@ export async function sessionUsage(start: number, end: number, projectId?: strin
   const { value: worktrees } = await readJsonRegistry<Worktree[]>(file, {
     defaultValue: [], backup: file + ".bak", validate: validateArray<Worktree>,
   });
-  const owners = new Map<string, Candidate>();
+  const copies = new Map<string, Candidate[]>();
   for (const worktree of worktrees) {
     if (!projects.has(worktree.projectId) || (projectId && worktree.projectId !== projectId)) continue;
     const dir = path.join(projectStoreDir(worktree.path), "events");
@@ -41,17 +41,19 @@ export async function sessionUsage(start: number, end: number, projectId?: strin
       const session = await readSessionHeader(worktree.path, id);
       if (session?.id !== id) continue;
       const candidate = { worktree, worktreeId: worktree.id, session, eventsSize: info.size };
-      const existing = owners.get(id);
-      owners.set(id, existing ? pickOwner([existing, candidate]) : candidate);
+      const group = copies.get(id) ?? [];
+      group.push(candidate);
+      copies.set(id, group);
     }
   }
 
   const rows: SessionUsage[] = [];
-  for (const { worktree, session } of owners.values()) {
-    if (Date.parse(session.createdAt) >= end) continue;
-    const usage = await countActivity(eventsFilePath(worktree.path, session.id), session.id, start, end)
-      .catch(ignoreMissing);
+  for (const group of copies.values()) {
+    const usage = await countActivity(group, start, end);
     if (!usage) continue;
+    // Ownership determines metadata and navigation only. A non-owner can
+    // contain events that never reached the preferred store.
+    const { worktree, session } = pickOwner(group);
     rows.push({
       projectId: worktree.projectId, worktreeId: worktree.id, worktreeName: worktree.name,
       sessionId: session.id, title: session.title,
@@ -67,15 +69,46 @@ function ignoreMissing(error: NodeJS.ErrnoException) {
   return undefined;
 }
 
-async function countActivity(file: string, id: string, start: number, end: number) {
-  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+async function countActivity(group: Candidate[], start: number, end: number) {
   const seen = new Set<string>();
   const failedSubmissions = new Set<string>();
-  let previous: AgentEvent | undefined;
   let lastActivity = -Infinity;
   let prompts = 0;
   let toolCalls = 0;
   let failures = 0;
+  for (const { worktree, session } of group) {
+    if (Date.parse(session.createdAt) >= end) continue;
+    const file = eventsFilePath(worktree.path, session.id);
+    try {
+      for await (const { event, time } of normalizedEvents(file, session.id, end)) {
+        if (event.id && seen.has(event.id)) continue;
+        if (event.id) seen.add(event.id);
+        if (isFailure(event)) {
+          const keys = ["verificationId", "submissionId"]
+            .filter(key => typeof event.data[key] === "string" && event.data[key])
+            .map(key => key + ":" + event.data[key]);
+          if (keys.some(key => failedSubmissions.has(key))) continue;
+          for (const key of keys) failedSubmissions.add(key);
+        }
+        if (time < start) continue;
+        lastActivity = Math.max(lastActivity, time);
+        if (event.type === "user_message") prompts++;
+        if (event.type === "tool_call") toolCalls++;
+        if (isFailure(event)) failures++;
+      }
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      ignoreMissing(error);
+    }
+  }
+  return lastActivity === -Infinity ? null : { lastActivity, prompts, toolCalls, failures };
+}
+
+// Resolve adjacent echoes within each store before merging shared event IDs.
+// Otherwise a skipped common prefix can leave an orphan echo in a later copy.
+async function* normalizedEvents(file: string, id: string, end: number) {
+  const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
+  let previous: AgentEvent | undefined;
   for await (const line of lines) {
     let event: AgentEvent;
     try {
@@ -87,8 +120,6 @@ async function countActivity(file: string, id: string, start: number, end: numbe
     if (!event?.type || (event.sessionId && event.sessionId !== id)) continue;
     const time = Date.parse(event.timestamp);
     if (!Number.isFinite(time) || time >= end) continue;
-    if (event.id && seen.has(event.id)) continue;
-    if (event.id) seen.add(event.id);
     event.data ??= {};
 
     // Normalize before the lower bound so an echo across midnight stays
@@ -100,22 +131,10 @@ async function countActivity(file: string, id: string, start: number, end: numbe
         continue;
       }
     }
-    if (isFailure(event)) {
-      const keys = ["verificationId", "submissionId"]
-        .filter(key => typeof event.data[key] === "string" && event.data[key])
-        .map(key => key + ":" + event.data[key]);
-      if (keys.some(key => failedSubmissions.has(key))) continue;
-      for (const key of keys) failedSubmissions.add(key);
-      if (previous && isFailure(previous) && sameFailure(previous, event)) continue;
-    }
+    if (isFailure(event) && previous && isFailure(previous) && sameFailure(previous, event)) continue;
     previous = event;
-    if (time < start) continue;
-    lastActivity = Math.max(lastActivity, time);
-    if (event.type === "user_message") prompts++;
-    if (event.type === "tool_call") toolCalls++;
-    if (isFailure(event)) failures++;
+    yield { event, time };
   }
-  return lastActivity === -Infinity ? null : { lastActivity, prompts, toolCalls, failures };
 }
 
 function isFailure(event: AgentEvent) {

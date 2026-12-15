@@ -75,3 +75,36 @@ test("counts a session with only assistant activity once across duplicate stores
     assert.equal(rows[0].prompts, 0);
   });
 });
+
+test("merges divergent stores even when the preferred copy has no activity in range", async () => {
+  await withTaskFixture(worktrees, async fixture => {
+    const sessionId = "divergent";
+    const call = (id: string, time: number) => JSON.stringify({
+      id, sessionId, type: "tool_call", timestamp: new Date(time).toISOString(), data: {},
+    });
+    for (const { id } of worktrees) {
+      plantSession(fixture, id, {
+        id: sessionId, createdAt, lastActiveAt: new Date(id === "main" ? end : start).toISOString(),
+        firstMessage: "seed",
+      });
+    }
+    const main = eventsFilePath(fixture.worktreePath("main"), sessionId);
+    const feature = eventsFilePath(fixture.worktreePath("feature"), sessionId);
+    writeFileSync(main, call("outside", end));
+    writeFileSync(feature, call("inside", start));
+
+    const rows = await sessionUsage(start, end, fixture.projectId);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].toolCalls, 1);
+    assert.equal(rows[0].lastActivity, start);
+
+    const shared = call("shared", start);
+    writeFileSync(main, [shared, call("main-only", end - 1), call("outside", end)].join("\n"));
+    writeFileSync(feature, [shared, call("feature-only", start + 1)].join("\n"));
+    const merged = await sessionUsage(start, end, fixture.projectId);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].worktreeId, "main");
+    assert.equal(merged[0].toolCalls, 3);
+    assert.equal(merged[0].lastActivity, end - 1);
+  });
+});

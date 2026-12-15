@@ -222,7 +222,7 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 
 Open **Session Usage** in the sidebar. The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project to see its sessions and open a session by title. Use **Refresh** for new activity.
 
-- A session counts once if it has a timestamped event in range, even if it started earlier. Missing history contributes nothing. Copied branch history is excluded by source session ID.
+- A session counts once if it has a timestamped event in range, even if it started earlier. Missing history contributes nothing. Copied branch history is excluded by source session ID. If multiple worktrees store the same session, the report merges their activity by event ID and uses the preferred copy for metadata and navigation.
 - Prompts are persisted `user_message` turns after transcript echo deduplication, including confirmed steering and automated sends. Answers to input requests and approvals are separate events. Tool calls count `tool_call` entries.
 - Recorded failures count `run.failed` and `error` events, including queue failures. Matching submission or verification IDs and adjacent equivalent error pairs count once. Cancellations and failed tool results do not count. Older history may omit errors.
 - Agent and model filters use the saved session values, including **Unknown** for missing values. A model change can reclassify earlier activity.
