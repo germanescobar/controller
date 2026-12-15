@@ -7,9 +7,9 @@ import { taskSessionUri, type Task, type TaskVerification } from "../../shared/t
 import { emitProjectEvent, emitSessionUpdated } from "./events.js";
 import { controllerCliShellPath } from "./controller-cli.js";
 import { getProject } from "./projects.js";
-import { enqueueOnce, resolveQueuedMessage, setVerificationFailure, type QueuedMessage } from "./session-queue.js";
+import { enqueueOnce, setVerificationFailure, type QueuedMessage } from "./session-queue.js";
 import { appendEvent, createUnstartedSession, getEvents, getSession } from "./sessions.js";
-import { listTasks, mutateTask, readTask, TaskValidationError } from "./tasks.js";
+import { listTasks, mutateTask, readTask, TaskValidationError, verificationTarget } from "./tasks.js";
 import { getWorktree } from "./worktrees.js";
 
 const run = promisify(execFile);
@@ -34,9 +34,7 @@ async function fingerprint(task: Task, cwd: string): Promise<string> {
 }
 
 export async function reportVerification(taskId: string, action: Action, text: string, sessionId?: string, attempt?: string) {
-  let previous: ReturnType<typeof verificationTarget>;
-  const updated = await mutateTask(taskId, async (task) => {
-    previous = verificationTarget(task);
+  return mutateTask(taskId, async (task) => {
     if (task.doneAt || task.createdBy.kind !== "coordinator" || !task.primarySessionId) {
       throw new TaskValidationError("An open coordinator-delegated task with a primary session is required");
     }
@@ -79,14 +77,6 @@ export async function reportVerification(taskId: string, action: Action, text: s
     }
     current.dispatched = false;
   });
-  // Held items never reach dequeue's stale-attempt check. Retire only
-  // superseded failures after the new stage is durable.
-  if (previous && previous.messageId !== verificationTarget(updated)?.messageId) {
-    await resolveQueuedMessage(previous.sessionId, previous.messageId, async message => ({
-      remove: !!message.verification?.failure, result: undefined,
-    }));
-  }
-  return updated;
 }
 
 function requestFreshEvidence(work: TaskVerification): void {
@@ -176,16 +166,6 @@ export async function dispatchTaskVerification(taskId?: string, advance = advanc
       console.error(`[task verification] ${task.id}:`, error);
     }
   }
-}
-
-export function verificationTarget(task: Task) {
-  const work = task.verification;
-  if (!work || task.doneAt || task.createdBy.kind !== "coordinator") return;
-  const notify = work.stage === "approved" || work.stage === "blocked";
-  const sessionId = notify ? task.createdBy.sessionId
-    : work.stage === "revise" ? task.primarySessionId
-    : work.stage === "review" ? work.reviewerId : work.verifierId;
-  if (sessionId) return { sessionId, notify, messageId: `${work.attempt}-${work.stage}` };
 }
 
 export async function retryVerification(task: Task, failureId: string) {

@@ -2808,6 +2808,8 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
     if (!verification.finalized && (!sink.didStart() || threw)) {
       const failure = { id: randomUUID(), text: launchError ?? sink.error() ?? "Verification could not start." };
       await setVerificationFailure(sessionId, next.id, failure);
+      // The task may have finished while the provider was starting.
+      if (!await verificationIsCurrent(next)) await removeFromQueue(sessionId, next.id);
       await recordQueueAdvanceFailure(projectId, worktreeId, sessionId, next, failure.text);
     }
     return;

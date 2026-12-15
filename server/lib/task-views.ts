@@ -6,7 +6,7 @@ import { getSessionRuntime } from "./session-runtime.js";
 import { readSessionFlags, type PersistedSessionFlags } from "./session-attention.js";
 import { projectStoreDir } from "./paths.js";
 import { type QueuedMessage, getQueuePause, isQueuedMessageReady, listQueue } from "./session-queue.js";
-import { verificationTarget } from "./task-verification.js";
+import { verificationTarget } from "./tasks.js";
 import { listMonitors } from "./monitors.js";
 import { refreshWorktreePullRequests } from "./worktree-pull-requests.js";
 import { emitWorktreeUpdated } from "./events.js";

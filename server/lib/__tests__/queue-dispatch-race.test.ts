@@ -9,11 +9,12 @@ import os from "node:os";
 import path from "node:path";
 import { subscribeProjectEvents } from "../events.js";
 import { setProjectCoordinator } from "../projects.js";
-import { createTask } from "../tasks.js";
+import { archiveBlockersFor } from "../archive-blockers.js";
+import { createTask, markTaskDone } from "../tasks.js";
 import { dispatchTaskVerification, reportVerification } from "../task-verification.js";
 import { clearCommandResolverCache } from "../command-resolver.js";
 import { getEvents } from "../sessions.js";
-import { clearQueue, deferQueuedMessage, enqueue, getQueuePause, listQueue, pauseQueue } from "../session-queue.js";
+import { clearQueue, deferQueuedMessage, enqueue, getQueuePause, listQueue, pauseQueue, removeFromQueue } from "../session-queue.js";
 import {
   claimSessionRunStart,
   getSessionRuntime,
@@ -632,5 +633,15 @@ echo '{"type":"run.failed","sessionId":"${sessionId}","error":"Quota exhausted"}
     const [item] = await listQueue(sessionId);
     assert.equal(item.verification?.failure?.id, view.verificationFailure?.id);
     assert.equal(await getQueuePause(sessionId), null);
+
+    const queuedBlockers = async () => (await archiveBlockersFor(sessionId)).filter(b => b.kind === "queued-messages");
+    assert.deepEqual(await queuedBlockers(), [{ kind: "queued-messages", count: 1 }]);
+    const other = await enqueue(sessionId, {
+      origin: "user", text: "Next", visibleText: "Next", provider: "anita", model: "", mode: "default", attachmentIds: [],
+    });
+    await markTaskDone(task.id);
+    assert.deepEqual(await listQueue(sessionId), [other]);
+    await removeFromQueue(sessionId, other.id);
+    assert.deepEqual(await queuedBlockers(), []);
   });
 });
