@@ -19,12 +19,14 @@ import { SettingsPage } from "../../pages/Settings.tsx";
  * layouts too so the tab isn't accidentally hidden on mobile.
  */
 
-const SECTIONS = ["agents", "integrations", "skills", "shortcuts"] as const;
+const SECTIONS = ["agents", "usage", "integrations", "skills", "shortcuts"] as const;
 
-function render(): string {
+function render(section: "agents" | "usage" = "agents"): string {
   return renderToStaticMarkup(
     <SettingsPage
-      section="agents"
+      section={section}
+      projects={[]}
+      onOpenSession={() => {}}
       onSectionChange={() => {}}
       onClose={() => {}}
     />,
@@ -77,4 +79,11 @@ test("Settings marks the section nav items as buttons (no anchor tag, easy to ac
     buttonMatches.length >= 8,
     `expected at least 8 <button> elements, got ${buttonMatches.length}`,
   );
+});
+
+test("Session Usage opens inside Settings with one report heading and date range", () => {
+  const html = render("usage");
+  assert.equal(html.match(/data-testid="settings-nav-usage" aria-current="page"/g)?.length, 2);
+  assert.equal(html.match(/<h[12][^>]*>Session Usage<\/h[12]>/g)?.length, 1);
+  assert.equal(html.match(/type="date"/g)?.length, 2);
 });

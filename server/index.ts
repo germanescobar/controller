@@ -15,6 +15,7 @@ import {
   collisionsRouter,
 } from "./routes/sessions.js";
 import { worktreesRouter } from "./routes/worktrees.js";
+import { sessionUsage } from "./lib/session-usage.js";
 import { tasksRouter } from "./routes/tasks.js";
 import { ensureTasksBackfilled } from "./lib/task-backfill.js";
 import { eventsRouter } from "./routes/events.js";
@@ -122,6 +123,23 @@ app.use("/api/shortcuts", shortcutsRouter);
 app.use("/api", unifiedSkillsRouter);
 app.use("/api", memoryRouter);
 app.use("/api", tasksRouter);
+
+app.get("/api/session-usage", async (req, res) => {
+  const { start, end, projectId } = req.query;
+  if (typeof start !== "string" || typeof end !== "string" ||
+      !/^-?\d{1,15}$/.test(start) || !/^-?\d{1,15}$/.test(end) ||
+      Number(start) >= Number(end) ||
+      (projectId !== undefined && typeof projectId !== "string")) {
+    res.status(400).json({ error: "Invalid session usage range or project" });
+    return;
+  }
+  try {
+    res.json(await sessionUsage(Number(start), Number(end), projectId));
+  } catch (error) {
+    console.error("[session-usage] Could not read session history", error);
+    res.status(500).json({ error: "Could not read session history" });
+  }
+});
 
 // Available agent providers (installed AND enabled). Kept for the session
 // picker and the Electron health check; richer status lives at /api/agents.

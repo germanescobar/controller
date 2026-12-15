@@ -22,6 +22,7 @@ import {
   worktreeNotFoundPayload,
   type Worktree,
 } from "../lib/worktrees.js";
+import { preserveUsage } from "../lib/usage-history.js";
 import { projectStoreDir, projectWorktreesDir, worktreePath } from "../lib/paths.js";
 import { getSessions } from "../lib/sessions.js";
 import { clearSessionRuntime, getSessionRuntime } from "../lib/session-runtime.js";
@@ -1314,6 +1315,7 @@ worktreesRouter.delete(
         return;
       }
       ptyManager.killByPrefix(`${project.id}:${worktree.id}:`);
+      await preserveUsage(worktree);
       await removeWorktree(worktree.id);
       await removeTerminalTabsForWorktree(project.id, worktree.id);
       const removed = await getWorktree(project.id, worktree.id);
@@ -1402,6 +1404,8 @@ worktreesRouter.delete(
       });
       return;
     }
+
+    await preserveUsage(worktree);
 
     // Remove via git first. Only pass `--force` when we knowingly
     // bypassed the dirty-check (i.e. the caller passed `?force=1` and
@@ -1589,6 +1593,7 @@ worktreesRouter.delete(
     // Tear down the on-disk side first so a partial failure leaves
     // the registry row in a state the user can retry from.
     try {
+      await preserveUsage(worktree);
       await purgeWorktreeArtifacts(project, worktree);
     } catch (err) {
       console.error(

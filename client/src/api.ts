@@ -1,5 +1,6 @@
 const BASE = "/api";
 
+import type { SessionUsage } from "../../shared/session-usage.ts";
 import type { ShortcutBindings } from "../../shared/shortcuts.ts";
 import type {
   PrErrorCode,
@@ -2748,4 +2749,14 @@ export async function postTaskComment(taskId: string, body: string): Promise<voi
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body, authorKind: "user" }),
   });
   await throwIfNotOk(res, "Failed to post comment");
+}
+
+export async function fetchSessionUsage(
+  start: number, end: number, projectId: string, signal: AbortSignal
+): Promise<SessionUsage[]> {
+  const params = new URLSearchParams({ start: String(start), end: String(end) });
+  if (projectId) params.set("projectId", projectId);
+  const res = await fetch(`${BASE}/session-usage?${params}`, { signal });
+  await throwIfNotOk(res, "Failed to load session usage");
+  return res.json();
 }

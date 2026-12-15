@@ -413,6 +413,7 @@ export async function getSession(
 /** Metadata the task views need from a session file. */
 export interface SessionHeader {
   id: string;
+  providerThreadId?: string;
   model?: string;
   title?: string;
   provider?: string;
@@ -446,6 +447,7 @@ export async function readSessionHeader(
     const session = JSON.parse(await fs.readFile(filePath, "utf-8")) as SessionState;
     const header: SessionHeader = {
       id: session.id,
+      providerThreadId: session.providerThreadId,
       title: session.title,
       provider: session.provider,
       model: session.model,

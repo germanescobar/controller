@@ -218,6 +218,23 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 4. Watch the agent work in real time — you'll see its reasoning, tool calls, and text responses streamed into the chat.
 5. Work through the sidebar's task queue with **Next** and **Done**, or open the **Task Board** to see every task across projects.
 
+### Session Usage
+
+Open **Settings → Session Usage** (the **Usage** tab on mobile). The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project, then a task, to see its sessions. Select a session title to open its history. The Task filter includes completed tasks and **Unassigned** for sessions without a task. Membership follows the newest task listing the session ID, so tasks can share a worktree. Use **Refresh** for new activity.
+
+- A saved session counts once if it has a Controller event or a provider token measurement in range, even if it started earlier. Provider-only activity contributes tokens and cost with zero Controller prompts, tool calls and failures. Copied branch history is excluded by source session ID. If multiple worktrees store the same session, the report merges their activity by event ID and uses the preferred copy for metadata and navigation.
+- Prompts are persisted `user_message` turns after transcript echo deduplication, including confirmed steering and automated sends. Answers to input requests and approvals are separate events. Tool calls count `tool_call` entries.
+- Recorded failures count `run.failed` and `error` events, including queue failures. Matching submission or verification IDs and adjacent equivalent error pairs count once, on the day of the earliest record across all copies. Cancellations and failed tool results do not count. Older history may omit errors.
+- Agent and model filters use the saved session values, including **Unknown** for missing values. A model change can reclassify earlier activity.
+
+**Worktree deletion.** Before Controller removes a checkout or permanently deletes its session store, it saves available timestamped usage under `<controllerHome>/usage/<projectId>/`. This includes session and deduplication IDs, agent and model metadata, activity types and token counters. Session titles, transcripts, tool payloads and error text are excluded. A purged session appears as **Deleted session** without a link. These records are retained locally until removed. Reports are read-only and cannot reconstruct usage lost before capture, including logs deleted outside Controller.
+
+**Tokens and estimated cost.** The Projects and Models views show uncached input, cache reads, cache writes, output and their sum. Hover over a compact count for the exact number. Activity shows prompts, calls and recorded failures. A mixed-model session appears once in Projects and once per measured model in Models, with only that model’s tokens. Filters use saved session metadata.
+
+The server matches saved session headers to local provider logs independently of Controller event history. It uses the provider thread ID when available. Codex logs come from `$CODEX_HOME/sessions` (default `~/.codex/sessions`), Claude logs from `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), and Anita logs from the worktree’s `.anita/events`. Only timestamped usage in the selected range is counted. Removed worktrees, expired logs and missing counters can reduce coverage. A measured session has at least one usable measurement, which does not guarantee every request survived.
+
+The estimate applies the standard USD rates in [token-pricing.ts](server/lib/token-pricing.ts) to each request, using the logged model or the saved model if absent. The December 14, 2026 snapshot uses [OpenAI](https://developers.openai.com/api/docs/pricing), [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [Ollama](https://registry.ollama.com/pricing) and [OpenRouter](https://openrouter.ai/models) prices for all dates. It assumes default cache retention unless Claude reports one-hour writes, and applies long-context GPT pricing above 272,000 input tokens per request. Subscription charges, service tiers, discounts, tools and separate subagent logs are excluded. Missing usage or prices display as —. Partial totals include only available measurements and priced models. Report queries never contact a provider.
+
 ### Scheduling sessions
 
 The `controller` CLI can schedule a session to run later, optionally on a
