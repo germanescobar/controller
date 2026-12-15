@@ -6,6 +6,7 @@ import { estimateUsd, type RequestTokens } from "./token-pricing.js";
 interface Measurement {
   model: string | null;
   time: number;
+  countersAt: number;
   counts: RequestTokens;
 }
 
@@ -29,12 +30,20 @@ export async function readProviderUsage(
       if (!Number.isFinite(time) || time >= end) continue;
       const request = measurement(provider, event, thread, model);
       if (!request || !valid(request.counts)) continue;
-      // Claude can repeat a message across content blocks. Codex re-emits
-      // the last request on status updates with the same cumulative total.
       const prior = requests.get(request.key);
-      if (prior && provider !== "claude" && prior.time <= time) continue;
+      if (prior && provider === "claude") {
+        // Attribute the message to its first block, but keep the latest counters
+        // across copies. Blocks in the same millisecond have cumulative output.
+        prior.time = Math.min(prior.time, time);
+        if (time < prior.countersAt) continue;
+        if (time === prior.countersAt && request.counts.output <= prior.counts.output) continue;
+      } else if (prior && prior.time <= time) {
+        // Codex status updates can repeat the last request.
+        continue;
+      }
       requests.set(request.key, {
-        time: Math.min(prior?.time ?? time, time), counts: request.counts, model: request.model,
+        time: Math.min(prior?.time ?? time, time),
+        countersAt: time, counts: request.counts, model: request.model,
       });
     }
   }
