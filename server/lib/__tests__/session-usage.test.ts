@@ -50,7 +50,7 @@ test("counts persisted activity in [start, end) even with a stale header, exclud
     const original = readFileSync(file);
     assert.deepEqual(await sessionUsage(start, end), [{
       sessionId: id, projectId: fixture.projectId, worktreeId: "main", worktreeName: "main",
-      title: undefined, provider: null, model: null, prompts: 2, toolCalls: 2, failures: 2, lastActivity: end - 1,
+      title: undefined, provider: null, model: null, tokens: [], prompts: 2, toolCalls: 2, failures: 2, lastActivity: end - 1,
     }]);
     assert.deepEqual(readFileSync(file), original);
     assert.deepEqual(await sessionUsage(start, end, "other"), []);

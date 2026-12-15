@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useState } from "react";
-import { ArrowUpRight, ChevronRight, RotateCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchSessionUsage, type Project } from "../api.ts";
 import { allUsage, lastWeek, metadataKey, summarizeUsage, usageRange } from "../lib/session-usage.ts";
-import type { SessionUsage, UsageCounts } from "../../../shared/session-usage.ts";
+import { UsageTable, formatCost } from "./UsageTable.tsx";
+import type { SessionUsage } from "../../../shared/session-usage.ts";
 
 interface Props {
   projects: Project[];
@@ -20,7 +21,6 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
   const [dates, setDates] = useState(lastWeek);
   const [project, setProject] = useState("");
   const [filters, setFilters] = useState(allUsage);
-  const [expanded, setExpanded] = useState("");
   const [revision, refresh] = useState(0);
   const [rows, setRows] = useState<SessionUsage[] | null>(null);
   const [error, setError] = useState("");
@@ -43,6 +43,7 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
   const worktrees = new Map((rows ?? []).map(r => [r.worktreeId, project ? r.worktreeName :
     `${names.get(r.projectId)} / ${r.worktreeName}`]));
   const report = summarizeUsage(rows ?? [], filters);
+  const { usage, totals } = report;
   const status = start === undefined ? "Choose a valid date range." : error ||
     (rows === null ? "Loading activity…" : !report.totals.sessions ? "No recorded activity matches these filters." : "");
 
@@ -67,7 +68,6 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
           <Filter label="Project" options={names} value={project} onChange={value => {
             setProject(value);
             setFilters(allUsage);
-            setExpanded(value);
           }} />
           <Filter label="Worktree" options={worktrees} value={filters.worktree}
             onChange={worktree => setFilters({ ...filters, worktree })} />
@@ -79,71 +79,43 @@ export function SessionUsagePage({ projects, onOpenSession }: Props) {
         </div>
         {status ? <p role="status" className="py-8 text-center text-sm text-muted-foreground">{status}</p> : (
           <>
-            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border bg-card p-4">
+                <dt className="text-sm text-muted-foreground">Total tokens</dt>
+                <dd className="my-1 text-2xl font-semibold tabular-nums">
+                  {usage.measured ? usage.total.toLocaleString() : "Unavailable"}
+                </dd>
+                <dd className="text-xs text-muted-foreground">{usage.measured} of {totals.sessions} sessions measured</dd>
+              </div>
+              <div className="rounded-lg border bg-card p-4">
+                <dt className="text-sm text-muted-foreground">Estimated API cost · USD</dt>
+                <dd className="my-1 text-2xl font-semibold tabular-nums">
+                  {usage.costUsd === null ? "Unavailable" : formatCost(usage.costUsd)}
+                </dd>
+                <dd className="text-xs text-muted-foreground">
+                  {usage.priced} of {totals.sessions} sessions fully priced{usage.priced < totals.sessions && usage.costUsd !== null && " · Partial estimate"}
+                </dd>
+              </div>
+            </dl>
+            <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
               {metrics.map(([key, label]) => (
-                <div key={key} className="rounded-lg border bg-card p-4">
-                  <dt className="text-xs text-muted-foreground">{label}</dt>
-                  <dd className="mt-1 text-2xl font-semibold tabular-nums">{report.totals[key].toLocaleString()}</dd>
+                <div key={key} className="flex gap-2">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="font-medium tabular-nums">{totals[key].toLocaleString()}</dd>
                 </div>
               ))}
             </dl>
-            <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full text-right text-sm tabular-nums [&_tr]:border-b [&_tr:last-child]:border-0 [&_td]:px-4 [&_td]:py-3 [&_th]:px-4 [&_th]:py-3">
-                <thead className="bg-muted/50 text-xs text-muted-foreground">
-                  <tr><th className="text-left">Project</th>{metrics.map(([key, label]) => <th key={key}>{label}</th>)}</tr>
-                </thead>
-                <tbody>
-                  {report.projects.map(({ id, counts, sessions }) => (
-                    <Fragment key={id}>
-                      <tr className="font-medium">
-                        <td className="text-left">
-                          <button className="flex items-center gap-2 hover:underline" aria-expanded={expanded === id}
-                            onClick={() => setExpanded(expanded === id ? "" : id)}>
-                            <ChevronRight className={expanded === id ? "size-4 rotate-90" : "size-4"} />
-                            {names.get(id) ?? id}
-                          </button>
-                        </td>
-                        <td>{counts.sessions}</td>
-                        <CountCells counts={counts} />
-                      </tr>
-                      {expanded === id && sessions.map(row => (
-                        <tr key={row.sessionId} className="bg-muted/20">
-                          <td colSpan={2} className="text-left">
-                            <div className="ml-6 min-w-52 break-words">
-                              <button className="text-left text-primary hover:underline"
-                                onClick={() => onOpenSession(id, row.sessionId, row.worktreeId)}>
-                                {row.title || row.sessionId} <ArrowUpRight className="inline size-3" />
-                              </button>
-                              <div className="mt-1 text-xs text-muted-foreground">
-                                {row.worktreeName} · {row.provider ?? "Unknown"} · {row.model ?? "Unknown"}
-                              </div>
-                            </div>
-                          </td>
-                          <CountCells counts={row} />
-                        </tr>
-                      ))}
-                    </Fragment>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <UsageTable report={report} names={names} project={project} onOpenSession={onOpenSession} />
           </>
         )}
         <div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
-          <p>Dates include both days in local time. Agent and model reflect saved session settings.</p>
-          <p>Prompts count user messages, including steering and automated sends. Recorded failures include run and queue errors. Older history may omit errors.</p>
+          <p>Standard API rates as of Dec 14, 2026. Estimates exclude subscriptions and tool fees. Missing logs or prices appear as — and are excluded from totals.</p>
+          <p>Input excludes cache reads and writes. Model breakdown uses logged models when available. Filters use saved settings.</p>
+          <p>Dates include both days in local time. Prompts count user messages, including steering and automated sends. Recorded failures include run and queue errors. Older history may omit errors.</p>
         </div>
       </div>
     </div>
   );
-}
-
-function CountCells({ counts }: { counts: UsageCounts }) {
-  return <>
-    <td>{counts.prompts.toLocaleString()}</td>
-    <td>{counts.toolCalls.toLocaleString()}</td>
-    <td>{counts.failures.toLocaleString()}</td>
-  </>;
 }
 
 function Filter({ label, options, value, onChange }: {

@@ -21,7 +21,7 @@ test("seven local dates include today and end at the next midnight across DST", 
 test("project counts and drill-down reconcile with totals under combined filters including unknown metadata", () => {
   const base = {
     sessionId: "a", projectId: "one", worktreeId: "main", worktreeName: "main",
-    provider: "codex", model: null, lastActivity: 1, prompts: 2, toolCalls: 5, failures: 1,
+    provider: "codex", model: null, tokens: [], lastActivity: 1, prompts: 2, toolCalls: 5, failures: 1,
   };
   const rows = [
     base,
@@ -38,4 +38,28 @@ test("project counts and drill-down reconcile with totals under combined filters
   assert.deepEqual(filtered.totals, { sessions: 1, prompts: 2, toolCalls: 5, failures: 1 });
   assert.deepEqual(filtered.projects, [{ id: "one", counts: filtered.totals, sessions: [base] }]);
   assert.equal(summarizeUsage(rows, { ...allUsage, provider: metadataKey(null) }).totals.sessions, 1);
+});
+
+test("filters recompute token and price coverage, splitting mixed models without duplicating sessions", () => {
+  const token = { model: "a", input: 10, cached: 30, writes: 5, output: 5, costUsd: 0.01 };
+  const base = {
+    sessionId: "one", projectId: "p", worktreeId: "main", worktreeName: "main",
+    provider: "codex", model: "saved", lastActivity: 1, prompts: 1, toolCalls: 1, failures: 0,
+    tokens: [token],
+  };
+  const rows = [
+    base,
+    { ...base, sessionId: "two", tokens: [token, { ...token, model: "b", costUsd: null }] },
+    { ...base, sessionId: "three", provider: null, tokens: [] },
+  ];
+  const report = summarizeUsage(rows, allUsage);
+  assert.deepEqual(report.usage, {
+    measured: 2, priced: 1, total: 150, input: 30, cached: 90, writes: 15, output: 15, costUsd: 0.02,
+  });
+  assert.deepEqual(report.models.map(m => [m.name, m.sessions.length]), [["a", 2], ["b", 1]]);
+  assert.equal(report.models[1].sessions[0].tokens.length, 1);
+  const missing = summarizeUsage(rows, { ...allUsage, provider: metadataKey(null) });
+  assert.equal(missing.usage.costUsd, null);
+  assert.equal(missing.usage.measured, 0);
+  assert.equal(missing.totals.sessions, 1);
 });

@@ -227,6 +227,12 @@ Open **Session Usage** in the sidebar. The default range covers today and the pr
 - Recorded failures count `run.failed` and `error` events, including queue failures. Matching submission or verification IDs and adjacent equivalent error pairs count once, on the day of the earliest record across all copies. Cancellations and failed tool results do not count. Older history may omit errors.
 - Agent and model filters use the saved session values, including **Unknown** for missing values. A model change can reclassify earlier activity.
 
+**Tokens and estimated cost.** The Projects and Models views show uncached input, cache reads, cache writes, output and their sum. Hover over a compact count for the exact number. Activity shows prompts, calls and recorded failures. A mixed-model session appears once in Projects and once per measured model in Models, with only that model’s tokens. Filters use saved session metadata.
+
+The server reads matching local logs for sessions with recorded Controller activity. It uses the provider thread ID when available. Codex logs come from `$CODEX_HOME/sessions` (default `~/.codex/sessions`), Claude logs from `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`), and Anita logs from the worktree’s `.anita/events`. Only timestamped usage in the selected range is counted. Removed worktrees, expired logs and missing counters can reduce coverage. A measured session has at least one usable measurement, which does not guarantee every request survived.
+
+The estimate applies the standard USD rates in [token-pricing.ts](server/lib/token-pricing.ts) to each request, using the logged model or the saved model if absent. The December 14, 2026 snapshot uses [OpenAI](https://developers.openai.com/api/docs/pricing), [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [Ollama](https://registry.ollama.com/pricing) and [OpenRouter](https://openrouter.ai/models) prices for all dates. It assumes default cache retention unless Claude reports one-hour writes, and applies long-context GPT pricing above 272,000 input tokens per request. Subscription charges, service tiers, discounts, tools and separate subagent logs are excluded. Missing usage or prices display as —. Partial totals include only available measurements and priced models. Report queries never contact a provider.
+
 ### Scheduling sessions
 
 The `controller` CLI can schedule a session to run later, optionally on a

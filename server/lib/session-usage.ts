@@ -6,6 +6,7 @@ import { sharedDedupeUserMessageEvents } from "../../shared/events-dedupe.js";
 import type { SessionUsage } from "../../shared/session-usage.js";
 import { readJsonRegistry, validateArray } from "./json-registry.js";
 import { isSafeId, projectStoreDir, worktreesRegistryFile } from "./paths.js";
+import { providerLogs } from "./provider-logs.js";
 import { getProjectIds } from "./projects.js";
 import { pickOwner } from "./session-collision.js";
 import { eventsFilePath, readSessionHeader, type AgentEvent, type SessionHeader } from "./sessions.js";
@@ -43,6 +44,7 @@ export async function sessionUsage(start: number, end: number, projectId?: strin
   }
 
   const rows: SessionUsage[] = [];
+  const readTokens = providerLogs(start, end);
   for (const [id, stores] of copies) {
     // Prune append-only history as a group. A cold copy can establish
     // that a failure in another store already occurred before the range.
@@ -61,6 +63,7 @@ export async function sessionUsage(start: number, end: number, projectId?: strin
       projectId: worktree.projectId, worktreeId: worktree.id, worktreeName: worktree.name,
       sessionId: session.id, title: session.title,
       provider: session.provider?.trim() || null, model: session.model?.trim() || null,
+      tokens: await readTokens(session, group.map(copy => copy.worktree.path)),
       ...usage,
     });
   }

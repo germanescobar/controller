@@ -1,4 +1,4 @@
-import type { SessionUsage } from "../../../shared/session-usage.ts";
+import type { ModelUsage, SessionUsage } from "../../../shared/session-usage.ts";
 
 export function lastWeek(today = new Date()) {
   const first = new Date(today);
@@ -24,6 +24,7 @@ export const allUsage = { worktree: "", provider: "", model: "" };
 
 export function summarizeUsage(rows: SessionUsage[], filters: typeof allUsage) {
   const groups = new Map<string, SessionUsage[]>();
+  const models = new Map<string | null, SessionUsage[]>();
   const selected = rows.filter(row =>
     (!filters.worktree || row.worktreeId === filters.worktree) &&
     (!filters.provider || metadataKey(row.provider) === filters.provider) &&
@@ -33,9 +34,18 @@ export function summarizeUsage(rows: SessionUsage[], filters: typeof allUsage) {
     const group = groups.get(row.projectId) ?? [];
     group.push(row);
     groups.set(row.projectId, group);
+    for (const tokens of row.tokens) {
+      const sessions = models.get(tokens.model) ?? [];
+      sessions.push({ ...row, tokens: [tokens] });
+      models.set(tokens.model, sessions);
+    }
   }
   return {
     totals: totals(selected),
+    usage: tokenTotals(selected),
+    models: Array.from(models, ([model, sessions]) => ({
+      id: metadataKey(model), name: model ?? "Unknown", sessions, counts: totals(sessions),
+    })),
     projects: Array.from(groups, ([id, sessions]) => ({ id, sessions, counts: totals(sessions) })),
   };
 }
@@ -51,4 +61,24 @@ function totals(rows: SessionUsage[]) {
     sum.failures += row.failures;
     return sum;
   }, { sessions: rows.length, prompts: 0, toolCalls: 0, failures: 0 });
+}
+
+export function tokenTotals(rows: SessionUsage[]) {
+  const tokens = sumTokens(rows.flatMap(row => row.tokens));
+  const measured = rows.filter(row => row.tokens.length > 0).length;
+  const priced = rows.filter(row => row.tokens.length && row.tokens.every(t => t.costUsd !== null)).length;
+  return { ...tokens, measured, priced };
+}
+
+function sumTokens(tokens: ModelUsage[]) {
+  let input = 0, cached = 0, writes = 0, output = 0;
+  let costUsd: number | null = null;
+  for (const row of tokens) {
+    input += row.input;
+    cached += row.cached;
+    writes += row.writes;
+    output += row.output;
+    if (row.costUsd !== null) costUsd = (costUsd ?? 0) + row.costUsd;
+  }
+  return { input, cached, writes, output, total: input + cached + writes + output, costUsd };
 }
