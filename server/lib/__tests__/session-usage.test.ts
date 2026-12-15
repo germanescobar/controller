@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { projectStoreDir } from "../paths.js";
@@ -106,5 +106,60 @@ test("merges divergent stores even when the preferred copy has no activity in ra
     assert.equal(merged[0].worktreeId, "main");
     assert.equal(merged[0].toolCalls, 3);
     assert.equal(merged[0].lastActivity, end - 1);
+  });
+});
+
+for (const order of [worktrees, [...worktrees].reverse()]) {
+  test(`attributes a shared failure to the earlier day with ${order[0].id} first`, async () => {
+    await withTaskFixture(order, async fixture => {
+      const sessionId = "midnight";
+      const priorDay = Date.parse("2025-03-08T00:00:00-05:00");
+      for (const { id } of order) {
+        const earlier = id === "feature";
+        const timestamp = new Date(earlier ? start - 1 : start).toISOString();
+        plantSession(fixture, id, { id: sessionId, createdAt, lastActiveAt: timestamp, firstMessage: "seed" });
+        writeFileSync(eventsFilePath(fixture.worktreePath(id), sessionId), JSON.stringify({
+          id, sessionId, timestamp, type: earlier ? "error" : "run.failed",
+          data: { verificationId: "same-attempt" },
+        }));
+      }
+
+      const prior = await sessionUsage(priorDay, start);
+      const current = await sessionUsage(start, end);
+      const combined = await sessionUsage(priorDay, end);
+      assert.deepEqual(prior.map(row => row.failures), [1]);
+      assert.deepEqual(current, []);
+      assert.deepEqual(combined, prior);
+      assert.equal(combined[0].lastActivity, start - 1);
+
+      // An inactive copy can still identify an echo in a newer file.
+      const modified = new Date(start - 1);
+      utimesSync(eventsFilePath(fixture.worktreePath("feature"), sessionId), modified, modified);
+      assert.deepEqual(await sessionUsage(start, end), []);
+    });
+  });
+}
+
+test("a queue record linking two failure IDs preserves the earliest time and unrelated activity", async () => {
+  await withTaskFixture(worktrees, async fixture => {
+    const sessionId = "linked-failures";
+    const event = (id: string, time: number, type: string, data: Record<string, string>) =>
+      JSON.stringify({ id, sessionId, timestamp: new Date(time).toISOString(), type, data });
+    for (const { id } of worktrees) {
+      plantSession(fixture, id, { id: sessionId, createdAt, firstMessage: "seed" });
+    }
+    writeFileSync(eventsFilePath(fixture.worktreePath("main"), sessionId), [
+      event("run", start, "run.failed", { verificationId: "v" }),
+      event("tool", start + 1, "tool_call", {}),
+    ].join("\n"));
+    writeFileSync(eventsFilePath(fixture.worktreePath("feature"), sessionId), [
+      event("original", start - 1, "error", { submissionId: "s" }),
+      event("queue", start + 2, "error", { submissionId: "s", verificationId: "v" }),
+    ].join("\n"));
+    const [row] = await sessionUsage(start, end);
+    assert.equal(row.failures, 0);
+    assert.equal(row.toolCalls, 1);
+    assert.equal(row.lastActivity, start + 1);
+    assert.equal((await sessionUsage(start - 1, end))[0].failures, 1);
   });
 });
