@@ -20,13 +20,13 @@ function calendarDate(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export const allUsage = { worktree: "", provider: "", model: "" };
+export const allUsage = { task: "", provider: "", model: "" };
 
 export function summarizeUsage(rows: SessionUsage[], filters: typeof allUsage) {
   const groups = new Map<string, SessionUsage[]>();
   const models = new Map<string | null, SessionUsage[]>();
   const selected = rows.filter(row =>
-    (!filters.worktree || row.worktreeId === filters.worktree) &&
+    (!filters.task || taskKey(row) === filters.task) &&
     (!filters.provider || metadataKey(row.provider) === filters.provider) &&
     (!filters.model || metadataKey(row.model) === filters.model)
   );
@@ -48,6 +48,23 @@ export function summarizeUsage(rows: SessionUsage[], filters: typeof allUsage) {
     })),
     projects: Array.from(groups, ([id, sessions]) => ({ id, sessions, counts: totals(sessions) })),
   };
+}
+
+export function taskKey(row: SessionUsage) {
+  return metadataKey(row.task?.id ?? null);
+}
+
+export function groupTasks(rows: SessionUsage[]) {
+  const tasks = new Map<string, SessionUsage[]>();
+  for (const row of rows) {
+    const id = taskKey(row);
+    const sessions = tasks.get(id) ?? [];
+    sessions.push(row);
+    tasks.set(id, sessions);
+  }
+  return Array.from(tasks, ([id, sessions]) => ({
+    id, name: sessions[0].task?.title ?? "Unassigned", sessions, counts: totals(sessions),
+  }));
 }
 
 export function metadataKey(value: string | null) {

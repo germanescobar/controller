@@ -2,16 +2,16 @@ import { lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isSafeId } from "./paths.js";
-import { readProviderUsage } from "./provider-usage.js";
+import { readMeasurements, type Measurement } from "./provider-usage.js";
 import type { SessionHeader } from "./sessions.js";
 
 /** Build filename indexes lazily once per report. Only open matching threads. */
 export function providerLogs(start: number, end: number) {
   let codex: Map<string, string[]> | undefined;
   let claude: Map<string, string[]> | undefined;
-  return async (session: SessionHeader, worktrees: string[]) => {
+  return async (session: SessionHeader, worktrees: string[], requests: Map<string, Measurement>) => {
     const thread = session.providerThreadId || session.id;
-    if (typeof thread !== "string" || !isSafeId(thread)) return null;
+    if (typeof thread !== "string" || !isSafeId(thread)) return;
     const provider = session.provider;
     const paths = new Set<string>();
     try {
@@ -26,7 +26,7 @@ export function providerLogs(start: number, end: number) {
         claude ??= await indexLogs(path.join(home(process.env.CLAUDE_CONFIG_DIR, ".claude"), "projects"), 1);
         for (const file of claude.get(thread) ?? []) paths.add(file);
       } else {
-        return null;
+        return;
       }
       const files: string[] = [];
       let recent = false;
@@ -36,12 +36,12 @@ export function providerLogs(start: number, end: number) {
         files.push(file);
         if (info.mtimeMs >= start) recent = true;
       }
-      if (!recent) return null;
-      return await readProviderUsage(files, provider, thread, session.model?.trim() || null, start, end);
+      if (!recent) return;
+      await readMeasurements(files, provider, thread, session.model?.trim() || null, end, requests);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       ignoreAbsent(error);
-      return null;
+      return;
     }
   };
 }

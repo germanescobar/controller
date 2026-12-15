@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchSessionUsage, type Project } from "../api.ts";
-import { allUsage, lastWeek, metadataKey, summarizeUsage, usageRange } from "../lib/session-usage.ts";
+import { allUsage, lastWeek, metadataKey, taskKey, summarizeUsage, usageRange } from "../lib/session-usage.ts";
 import { UsageTable, formatCost } from "./UsageTable.tsx";
 import type { SessionUsage } from "../../../shared/session-usage.ts";
 
@@ -40,8 +40,9 @@ export function SessionUsageSection({ projects, onOpenSession }: Props) {
   }, [start, end, project, revision]);
 
   const names = new Map(projects.map(p => [p.id, p.name]));
-  const worktrees = new Map((rows ?? []).map(r => [r.worktreeId, project ? r.worktreeName :
-    `${names.get(r.projectId)} / ${r.worktreeName}`]));
+  const tasks = new Map((rows ?? []).map(row => [
+    taskKey(row), row.task ? (project ? row.task.title : `${names.get(row.projectId)} / ${row.task.title}`) : "Unassigned",
+  ]));
   const report = summarizeUsage(rows ?? [], filters);
   const { usage, totals } = report;
   const status = start === undefined ? "Choose a valid date range." : error ||
@@ -69,8 +70,8 @@ export function SessionUsageSection({ projects, onOpenSession }: Props) {
             setProject(value);
             setFilters(allUsage);
           }} />
-          <Filter label="Worktree" options={worktrees} value={filters.worktree}
-            onChange={worktree => setFilters({ ...filters, worktree })} />
+          <Filter label="Task" options={tasks} value={filters.task}
+            onChange={task => setFilters({ ...filters, task })} />
           {(["provider", "model"] as const).map(key => (
             <Filter key={key} label={key === "provider" ? "Agent" : "Model"}
               options={new Map((rows ?? []).map(r => [metadataKey(r[key]), r[key] ?? "Unknown"]))}

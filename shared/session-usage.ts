@@ -6,8 +6,8 @@ export interface UsageCounts {
 
 export interface SessionUsage extends UsageCounts {
   projectId: string;
-  worktreeId: string;
-  worktreeName: string;
+  worktreeId: string | null;
+  task: { id: string; title: string } | null;
   sessionId: string;
   title?: string;
   provider: string | null;

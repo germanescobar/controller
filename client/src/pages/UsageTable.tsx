@@ -1,8 +1,8 @@
 import { Fragment, useState } from "react";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { tokenTotals, type summarizeUsage } from "../lib/session-usage.ts";
-import type { UsageCounts } from "../../../shared/session-usage.ts";
+import { groupTasks, tokenTotals, type summarizeUsage } from "../lib/session-usage.ts";
+import type { SessionUsage, UsageCounts } from "../../../shared/session-usage.ts";
 
 interface Props {
   report: ReturnType<typeof summarizeUsage>;
@@ -62,22 +62,9 @@ export function UsageTable({ report, names, project, onOpenSession }: Props) {
                     <td>{counts.sessions}</td>
                     {activity ? <ActivityCells counts={counts} /> : <TokenCells usage={tokenTotals(sessions)} sessions={sessions.length} />}
                   </tr>
-                  {expanded === id && sessions.map(row => (
-                    <tr key={row.sessionId} className="bg-muted/20">
-                      <td colSpan={2} className="text-left">
-                        <div className="ml-6 min-w-44 [overflow-wrap:anywhere]">
-                          <button className="text-left text-primary hover:underline"
-                            onClick={() => onOpenSession(row.projectId, row.sessionId, row.worktreeId)}>
-                            {row.title || row.sessionId} <ArrowUpRight className="inline size-3" />
-                          </button>
-                          <div className="mt-1 text-xs text-muted-foreground">
-                            {models && (names.get(row.projectId) ?? row.projectId) + " / "}{row.worktreeName} · {row.provider ?? "Unknown"} · {row.model ?? "Unknown"}
-                          </div>
-                        </div>
-                      </td>
-                      {activity ? <ActivityCells counts={row} /> : <TokenCells usage={tokenTotals([row])} sessions={1} />}
-                    </tr>
-                  ))}
+                  {expanded === id && (models
+                    ? <SessionRows sessions={sessions} names={names} onOpenSession={onOpenSession} />
+                    : <TaskRows sessions={sessions} activity={activity} onOpenSession={onOpenSession} />)}
                 </Fragment>
               ))}
             </tbody>
@@ -94,6 +81,61 @@ export function UsageTable({ report, names, project, onOpenSession }: Props) {
       )}
     </section>
   );
+}
+
+interface RowsProps {
+  sessions: SessionUsage[];
+  activity?: boolean;
+  onOpenSession: Props["onOpenSession"];
+}
+
+function TaskRows({ sessions, activity, onOpenSession }: RowsProps) {
+  const groups = groupTasks(sessions);
+  const [expanded, setExpanded] = useState(groups.length === 1 ? groups[0].id : "");
+  return groups.map(group => (
+    <Fragment key={group.id}>
+      <tr className="bg-muted/20">
+        <td className="text-left">
+          <button className="ml-5 flex items-center gap-2 text-left [overflow-wrap:anywhere] hover:underline"
+            aria-expanded={expanded === group.id}
+            onClick={() => setExpanded(expanded === group.id ? "" : group.id)}>
+            <ChevronRight className={expanded === group.id ? "size-4 shrink-0 rotate-90" : "size-4 shrink-0"} />
+            {group.name}
+          </button>
+        </td>
+        <td>{group.sessions.length}</td>
+        {activity ? <ActivityCells counts={group.counts} /> :
+          <TokenCells usage={tokenTotals(group.sessions)} sessions={group.sessions.length} />}
+      </tr>
+      {expanded === group.id &&
+        <SessionRows sessions={group.sessions} activity={activity} onOpenSession={onOpenSession} />}
+    </Fragment>
+  ));
+}
+
+function SessionRows({ sessions, activity, names, onOpenSession }: RowsProps & { names?: Props["names"] }) {
+  return sessions.map(row => {
+    const { worktreeId } = row;
+    return (
+      <tr key={row.sessionId}>
+        <td colSpan={2} className="text-left">
+          <div className={`min-w-44 [overflow-wrap:anywhere] ${names ? "ml-6" : "ml-11"}`}>
+            {worktreeId ? (
+              <button className="text-left text-primary hover:underline"
+                onClick={() => onOpenSession(row.projectId, row.sessionId, worktreeId)}>
+                {row.title || row.sessionId} <ArrowUpRight className="inline size-3" />
+              </button>
+            ) : <span className="text-muted-foreground">Deleted session · {row.sessionId.slice(0, 8)}</span>}
+            <div className="mt-1 text-xs text-muted-foreground">
+              {names && `${names.get(row.projectId) ?? row.projectId} / ${row.task?.title ?? "Unassigned"} · `}
+              {row.provider ?? "Unknown"} · {row.model ?? "Unknown"}
+            </div>
+          </div>
+        </td>
+        {activity ? <ActivityCells counts={row} /> : <TokenCells usage={tokenTotals([row])} sessions={1} />}
+      </tr>
+    );
+  });
 }
 
 function TokenCells({ usage, sessions }: { usage: ReturnType<typeof tokenTotals>; sessions: number }) {

@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { projectStoreDir } from "../paths.js";
 import { eventsFilePath } from "../sessions.js";
-import { readProviderUsage } from "../provider-usage.js";
+import { aggregateUsage, readMeasurements, type Measurement } from "../provider-usage.js";
 import { sessionUsage } from "../session-usage.js";
 import { estimateUsd } from "../token-pricing.js";
 import { plantSession, withTaskFixture } from "./task-fixtures.js";
@@ -68,7 +68,9 @@ test("Claude keeps final counters and the first timestamp regardless of duplicat
       writeLog(complete, [block(start, 1), block(finalTime, 100)]);
       writeLog(stale, [block(start, 1), block(Math.min(start + 1, finalTime), 2)]);
       for (const files of [[complete, stale], [stale, complete]]) {
-        const usage = await readProviderUsage(files, "claude", "thread", null, start, end);
+        const requests = new Map<string, Measurement>();
+        await readMeasurements(files, "claude", "thread", null, end, requests);
+        const usage = aggregateUsage(requests.values(), start, end);
         assert.deepEqual(usage, {
           lastActivity: start,
           tokens: [{ model, input: 100, cached: 0, writes: 0, output: 100, costUsd: 0.0024 }],

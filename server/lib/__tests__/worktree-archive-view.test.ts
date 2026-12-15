@@ -374,3 +374,53 @@ test("the create endpoint still refuses to reuse a name while the row is archive
     assert.match(body.error, /removed worktree/);
   });
 });
+
+test("task usage survives checkout removal and purge without retaining conversation content", async () => {
+  await withArchiveEnv(async ({ homeDir, projectId, projectPath, worktreeId, worktreePath, baseUrl }) => {
+    const { sessionUsage } = await import("../session-usage.js");
+    const { createTask } = await import("../tasks.js");
+    const { projectStoreDir } = await import("../paths.js");
+    const { eventsFilePath } = await import("../sessions.js");
+    const task = await createTask({
+      projectId, worktreeId, title: "Retry sync", description: "", createdBy: { kind: "user" },
+      primarySessionId: "seeded", doneAt: "2026-01-05T00:00:00Z",
+    });
+    const header = path.join(projectStoreDir(worktreePath), "sessions", "seeded.json");
+    await fs.writeFile(header, JSON.stringify({
+      ...JSON.parse(await fs.readFile(header, "utf8")), title: "private title",
+      provider: "anita", model: "ollama-cloud/minimax-m3",
+    }));
+    const timestamp = "2026-01-02T00:00:00Z";
+    const start = Date.parse(timestamp);
+    const end = start + 86400000;
+    const file = eventsFilePath(worktreePath, "seeded");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, ["user_message", "tool_call", "error", "run.failed"].map((type, i) =>
+      JSON.stringify({ id: String(i), type, timestamp, sessionId: "seeded", data: { text: "private text" } })
+    ).join("\n"));
+    await fs.appendFile(path.join(projectPath, ".git/info/exclude"), "\n.anita/\n");
+    const logs = path.join(worktreePath, ".anita/events");
+    await fs.mkdir(logs, { recursive: true });
+    await fs.writeFile(path.join(logs, "seeded.jsonl"), JSON.stringify({
+      id: "answer", type: "assistant_response", sessionId: "seeded", timestamp,
+      data: { text: "private output", usage: { inputTokens: 100, outputTokens: 20 } },
+    }));
+    const [before] = await sessionUsage(start, end);
+    assert.deepEqual(before.task, { id: task.id, title: task.title });
+    assert.equal(before.tokens[0].costUsd, 0.000108);
+    assert.deepEqual([before.prompts, before.toolCalls, before.failures], [1, 1, 1]);
+    const url = baseUrl + "/worktrees/" + worktreeId;
+    const removal = await fetch(url, { method: "DELETE" });
+    assert.equal(removal.status, 200, await removal.text());
+    await assert.rejects(fs.access(logs));
+    assert.deepEqual(await sessionUsage(start, end), [before]);
+    const purge = await fetch(url + "/purge", { method: "DELETE" });
+    assert.equal(purge.status, 200, await purge.text());
+    assert.deepEqual(await sessionUsage(start, end), [{ ...before, title: undefined, worktreeId: null }]);
+    assert.deepEqual(await sessionUsage(start - 1, start), []);
+    assert.deepEqual(await sessionUsage(end, end + 1), []);
+    assert.deepEqual(await sessionUsage(start, end, "another"), []);
+    const retained = path.join(homeDir, "usage", projectId, worktreeId + ".json");
+    assert.doesNotMatch(await fs.readFile(retained, "utf8"), /private/);
+  });
+});

@@ -243,7 +243,7 @@ export function ArchivedWorktrees({
             </AlertDialogTitle>
             <AlertDialogDescription>
               This permanently removes the worktree&apos;s record, every
-              conversation stored on disk, and its terminal tabs. The
+              conversation stored on disk, and its terminal tabs. Session Usage retains counts and timestamps. The
               worktree can&apos;t be restored afterwards — re-create it
               with{" "}
               <code className="rounded bg-muted px-1 text-xs">

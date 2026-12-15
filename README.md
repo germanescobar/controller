@@ -220,12 +220,14 @@ runner (or in CI). The macOS artifacts are best built on macOS.
 
 ### Session Usage
 
-Open **Settings → Session Usage** (the **Usage** tab on mobile). The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project to see its sessions and open a session by title. Use **Refresh** for new activity.
+Open **Settings → Session Usage** (the **Usage** tab on mobile). The default range covers today and the previous six local calendar days. Both dates are inclusive, with the next local midnight excluded. Expand a project, then a task, to see its sessions. Select a session title to open its history. The Task filter includes completed tasks and **Unassigned** for sessions without a task. Membership follows the newest task listing the session ID, so tasks can share a worktree. Use **Refresh** for new activity.
 
 - A saved session counts once if it has a Controller event or a provider token measurement in range, even if it started earlier. Provider-only activity contributes tokens and cost with zero Controller prompts, tool calls and failures. Copied branch history is excluded by source session ID. If multiple worktrees store the same session, the report merges their activity by event ID and uses the preferred copy for metadata and navigation.
 - Prompts are persisted `user_message` turns after transcript echo deduplication, including confirmed steering and automated sends. Answers to input requests and approvals are separate events. Tool calls count `tool_call` entries.
 - Recorded failures count `run.failed` and `error` events, including queue failures. Matching submission or verification IDs and adjacent equivalent error pairs count once, on the day of the earliest record across all copies. Cancellations and failed tool results do not count. Older history may omit errors.
 - Agent and model filters use the saved session values, including **Unknown** for missing values. A model change can reclassify earlier activity.
+
+**Worktree deletion.** Before Controller removes a checkout or permanently deletes its session store, it saves available timestamped usage under `<controllerHome>/usage/<projectId>/`. This includes session and deduplication IDs, agent and model metadata, activity types and token counters. Session titles, transcripts, tool payloads and error text are excluded. A purged session appears as **Deleted session** without a link. These records are retained locally until removed. Reports are read-only and cannot reconstruct usage lost before capture, including logs deleted outside Controller.
 
 **Tokens and estimated cost.** The Projects and Models views show uncached input, cache reads, cache writes, output and their sum. Hover over a compact count for the exact number. Activity shows prompts, calls and recorded failures. A mixed-model session appears once in Projects and once per measured model in Models, with only that model’s tokens. Filters use saved session metadata.
 

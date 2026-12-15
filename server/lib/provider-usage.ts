@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import type { ModelUsage } from "../../shared/session-usage.js";
 import { estimateUsd, type RequestTokens } from "./token-pricing.js";
 
-interface Measurement {
+export interface Measurement {
   model: string | null;
   time: number;
   countersAt: number;
@@ -11,10 +11,10 @@ interface Measurement {
 }
 
 /** Stream local logs and retain only counters, never prompts or responses. */
-export async function readProviderUsage(
-  files: string[], provider: string, thread: string, savedModel: string | null, start: number, end: number
-): Promise<{ tokens: ModelUsage[]; lastActivity: number } | null> {
-  const requests = new Map<string, Measurement>();
+export async function readMeasurements(
+  files: string[], provider: string, thread: string, savedModel: string | null, end: number,
+  requests: Map<string, Measurement>
+) {
   for (const file of files) {
     let model = savedModel;
     const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
@@ -30,31 +30,32 @@ export async function readProviderUsage(
       if (!Number.isFinite(time) || time >= end) continue;
       const request = measurement(provider, event, thread, model);
       if (!request || !valid(request.counts)) continue;
-      const prior = requests.get(request.key);
-      if (prior && provider === "claude") {
-        // Attribute the message to its first block, but keep the latest counters
-        // across copies. Blocks in the same millisecond have cumulative output.
-        prior.time = Math.min(prior.time, time);
-        if (time < prior.countersAt) continue;
-        if (time === prior.countersAt && request.counts.output <= prior.counts.output) continue;
-      } else if (prior && prior.time <= time) {
-        // Codex status updates can repeat the last request.
-        continue;
-      }
-      requests.set(request.key, {
-        time: Math.min(prior?.time ?? time, time),
-        countersAt: time, counts: request.counts, model: request.model,
+      mergeMeasurement(requests, provider, request.key, {
+        time, countersAt: time, counts: request.counts, model: request.model,
       });
     }
   }
-  return aggregate(requests.values(), start);
 }
 
-function aggregate(requests: Iterable<Measurement>, start: number) {
+export function mergeMeasurement(requests: Map<string, Measurement>, provider: string | undefined,
+  key: string, next: Measurement) {
+  const prior = requests.get(key);
+  if (prior && provider === "claude") {
+    // Keep first activity and final cumulative counters across copied logs.
+    const time = Math.min(prior.time, next.time);
+    const newer = next.countersAt > prior.countersAt ||
+      (next.countersAt === prior.countersAt && next.counts.output > prior.counts.output);
+    requests.set(key, { ...(newer ? next : prior), time });
+  } else if (!prior || next.time < prior.time) {
+    requests.set(key, next);
+  }
+}
+
+export function aggregateUsage(requests: Iterable<Measurement>, start: number, end: number) {
   const totals = new Map<string | null, ModelUsage>();
   let lastActivity = -Infinity;
   for (const { model, time, counts } of requests) {
-    if (time < start) continue;
+    if (time < start || time >= end) continue;
     lastActivity = Math.max(lastActivity, time);
     const row = totals.get(model) ?? { model, input: 0, cached: 0, writes: 0, output: 0, costUsd: 0 };
     const price = estimateUsd(model, counts);

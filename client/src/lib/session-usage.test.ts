@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { allUsage, lastWeek, metadataKey, summarizeUsage, usageRange } from "./session-usage.ts";
+import { allUsage, groupTasks, lastWeek, metadataKey, summarizeUsage, usageRange } from "./session-usage.ts";
 
 test("seven local dates include today and end at the next midnight across DST", () => {
   const previous = process.env.TZ;
@@ -20,20 +20,22 @@ test("seven local dates include today and end at the next midnight across DST", 
 
 test("project counts and drill-down reconcile with totals under combined filters including unknown metadata", () => {
   const base = {
-    sessionId: "a", projectId: "one", worktreeId: "main", worktreeName: "main",
+    sessionId: "a", projectId: "one", worktreeId: "main", task: { id: "issue", title: "Example" },
     provider: "codex", model: null, tokens: [], lastActivity: 1, prompts: 2, toolCalls: 5, failures: 1,
   };
   const rows = [
     base,
     { ...base, sessionId: "b", model: "unknown" },
     { ...base, sessionId: "c", provider: null },
-    { ...base, sessionId: "d", projectId: "two", worktreeId: "other" },
+    { ...base, sessionId: "d", projectId: "two", task: null },
   ];
   const report = summarizeUsage(rows, allUsage);
   assert.deepEqual(report.totals, { sessions: 4, prompts: 8, toolCalls: 20, failures: 4 });
   assert.deepEqual(report.projects.map(p => p.counts.sessions), [3, 1]);
+  assert.deepEqual(groupTasks(rows).map(t => [t.name, t.counts.sessions]), [["Example", 3], ["Unassigned", 1]]);
+  assert.equal(summarizeUsage(rows, { ...allUsage, task: metadataKey(null) }).totals.sessions, 1);
   const filtered = summarizeUsage(rows, {
-    provider: metadataKey("codex"), worktree: "main", model: metadataKey(null),
+    provider: metadataKey("codex"), task: metadataKey("issue"), model: metadataKey(null),
   });
   assert.deepEqual(filtered.totals, { sessions: 1, prompts: 2, toolCalls: 5, failures: 1 });
   assert.deepEqual(filtered.projects, [{ id: "one", counts: filtered.totals, sessions: [base] }]);
@@ -43,7 +45,7 @@ test("project counts and drill-down reconcile with totals under combined filters
 test("filters recompute token and price coverage, splitting mixed models without duplicating sessions", () => {
   const token = { model: "a", input: 10, cached: 30, writes: 5, output: 5, costUsd: 0.01 };
   const base = {
-    sessionId: "one", projectId: "p", worktreeId: "main", worktreeName: "main",
+    sessionId: "one", projectId: "p", worktreeId: "main", task: { id: "issue", title: "Example" },
     provider: "codex", model: "saved", lastActivity: 1, prompts: 1, toolCalls: 1, failures: 0,
     tokens: [token],
   };

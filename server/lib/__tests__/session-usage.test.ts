@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { projectStoreDir } from "../paths.js";
 import { eventsFilePath } from "../sessions.js";
 import { sessionUsage } from "../session-usage.js";
+import { createTask } from "../tasks.js";
+import { preserveUsage } from "../usage-history.js";
+import { getWorktree } from "../worktrees.js";
 import { plantSession, withTaskFixture } from "./task-fixtures.js";
 
 const worktrees = [
@@ -49,7 +52,7 @@ test("counts persisted activity in [start, end) even with a stale header, exclud
     writeFileSync(header, JSON.stringify({ id, createdAt, messages: ["private"] }));
     const original = readFileSync(file);
     assert.deepEqual(await sessionUsage(start, end), [{
-      sessionId: id, projectId: fixture.projectId, worktreeId: "main", worktreeName: "main",
+      sessionId: id, projectId: fixture.projectId, worktreeId: "main", task: null,
       title: undefined, provider: null, model: null, tokens: [], prompts: 2, toolCalls: 2, failures: 2, lastActivity: end - 1,
     }]);
     assert.deepEqual(readFileSync(file), original);
@@ -106,6 +109,12 @@ test("merges divergent stores even when the preferred copy has no activity in ra
     assert.equal(merged[0].worktreeId, "main");
     assert.equal(merged[0].toolCalls, 3);
     assert.equal(merged[0].lastActivity, end - 1);
+
+    const tree = await getWorktree(fixture.projectId, "feature");
+    assert.ok(tree);
+    await preserveUsage(tree);
+    rmSync(projectStoreDir(tree.path), { recursive: true });
+    assert.deepEqual(await sessionUsage(start, end, fixture.projectId), merged);
   });
 });
 
@@ -161,5 +170,24 @@ test("a queue record linking two failure IDs preserves the earliest time and unr
     assert.equal(row.toolCalls, 1);
     assert.equal(row.lastActivity, start + 1);
     assert.equal((await sessionUsage(start - 1, end))[0].failures, 1);
+  });
+});
+
+test("tasks sharing a worktree only count their own sessions", async () => {
+  await withTaskFixture(worktrees, async fixture => {
+    for (const id of ["one", "two", "extra", "loose"]) {
+      plantSession(fixture, "feature", { id, createdAt: new Date(start).toISOString(), firstMessage: id });
+    }
+    for (const id of ["one", "two"]) {
+      await createTask({
+        id, title: id, projectId: fixture.projectId, worktreeId: "feature",
+        createdBy: { kind: "user" }, description: "", primarySessionId: id,
+        sessionIds: id === "one" ? ["one", "extra"] : ["two"],
+      });
+    }
+    const rows = await sessionUsage(start, end);
+    assert.equal(rows.length, 4);
+    assert.deepEqual(Object.fromEntries(rows.map(row => [row.sessionId, row.task?.id ?? null])),
+      { one: "one", extra: "one", two: "two", loose: null });
   });
 });
