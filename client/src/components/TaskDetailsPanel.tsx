@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { SessionProviderIcon } from "@/components/provider-icon";
 import { PullRequestBadge } from "@/components/PullRequestBadge";
 import { TaskComments } from "./TaskComments.tsx";
-import { fetchTask, updateTask, type TaskView } from "../api.ts";
+import { fetchTask, retryVerification, updateTask, type TaskView } from "../api.ts";
 import { useTasks } from "../lib/useTasks.tsx";
 import { TASK_STATUS_LABELS, type SessionActivityState } from "../../../shared/tasks.ts";
 
@@ -36,6 +36,18 @@ export function TaskDetailsPanel({
   onOpenSession,
   onNewSession,
 }: TaskDetailsPanelProps) {
+  const [retrying, setRetrying] = useState(false);
+  const retry = async () => {
+    if (!task.verificationFailure || retrying) return;
+    setRetrying(true);
+    try {
+      onTaskChange(await retryVerification(task.id, task.verificationFailure.id));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to retry verification");
+    } finally {
+      setRetrying(false);
+    }
+  };
   const save = async (patch: { title?: string; description?: string }) => {
     try {
       onTaskChange(await updateTask(task.id, patch));
@@ -110,6 +122,14 @@ export function TaskDetailsPanel({
       {task.verification && (
         <section className="space-y-1 text-xs">
           <h3 className="font-medium">Verification · {verificationLabels[task.verification.stage]}</h3>
+          {task.verificationFailure && (
+            <div className="space-y-2 rounded-md border border-destructive/50 bg-destructive/10 p-2">
+              <p className="whitespace-pre-wrap break-words">{task.verificationFailure.text}</p>
+              <Button size="sm" variant="outline" disabled={retrying} onClick={retry}>
+                <RotateCcw className="mr-1 h-3.5 w-3.5" /> Retry verification
+              </Button>
+            </div>
+          )}
           <p className="whitespace-pre-wrap break-words text-muted-foreground">
             {task.verification.findings ?? task.verification.evidence}
           </p>

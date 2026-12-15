@@ -160,6 +160,7 @@ export type TaskPrSuggestion = "merged" | "closed";
 
 /** A task plus everything a client needs to render it. */
 export interface TaskView extends Task {
+  verificationFailure?: { id: string; text: string };
   status: TaskStatus;
   unseen: boolean;
   latestActivityAt: string;

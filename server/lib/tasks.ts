@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { readJsonRegistry, withLock, writeJsonRegistry } from "./json-registry.js";
 import { isSafeId, taskFile, tasksDir } from "./paths.js";
+import { resolveQueuedMessage } from "./session-queue.js";
 import { emitTaskRemoved, emitTaskUpdated } from "./events.js";
 import { TASK_COMMENT_MAX_LENGTH, type TaskComment, type Task, type TaskCreator } from "../../shared/tasks.js";
 
@@ -212,6 +213,16 @@ export async function markTaskDone(taskId: string, now = new Date().toISOString(
   });
 }
 
+export function verificationTarget(task: Task) {
+  const work = task.verification;
+  if (!work || task.doneAt || task.createdBy.kind !== "coordinator") return;
+  const notify = work.stage === "approved" || work.stage === "blocked";
+  const sessionId = notify ? task.createdBy.sessionId
+    : work.stage === "revise" ? task.primarySessionId
+    : work.stage === "review" ? work.reviewerId : work.verifierId;
+  if (sessionId) return { sessionId, notify, messageId: `${work.attempt}-${work.stage}` };
+}
+
 export async function reopenTask(taskId: string): Promise<Task> {
   return mutateTask(taskId, (task) => {
     delete task.doneAt;
@@ -260,12 +271,21 @@ export async function mutateTask(taskId: string, mutate: (task: Task) => void | 
   return withLock(taskFile(taskId), async () => {
     const task = await readTask(taskId);
     if (!task) throw new TaskNotFoundError(taskId);
+    const target = verificationTarget(task);
     const previous = taskStatusTransitions(task);
     if (await mutate(task) !== false) {
       if (previous.length) task.statusTransitions = previous;
       const transitions = taskStatusTransitions(task);
       if (transitions.length) task.statusTransitions = transitions;
       await writeTask(task);
+      // Held failures skip dequeue's stale check. Retire them only after
+      // the new stage or Done transition is durable.
+      if (target && target.messageId !== verificationTarget(task)?.messageId) {
+        await resolveQueuedMessage(target.sessionId, target.messageId, async message => ({
+          remove: message.verification?.taskId === task.id && !!message.verification.failure,
+          result: undefined,
+        }));
+      }
     }
     return task;
   });

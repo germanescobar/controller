@@ -9,11 +9,12 @@ import os from "node:os";
 import path from "node:path";
 import { subscribeProjectEvents } from "../events.js";
 import { setProjectCoordinator } from "../projects.js";
-import { createTask } from "../tasks.js";
+import { archiveBlockersFor } from "../archive-blockers.js";
+import { createTask, markTaskDone } from "../tasks.js";
 import { dispatchTaskVerification, reportVerification } from "../task-verification.js";
 import { clearCommandResolverCache } from "../command-resolver.js";
 import { getEvents } from "../sessions.js";
-import { clearQueue, deferQueuedMessage, enqueue, getQueuePause, listQueue, pauseQueue } from "../session-queue.js";
+import { clearQueue, deferQueuedMessage, enqueue, getQueuePause, listQueue, pauseQueue, removeFromQueue } from "../session-queue.js";
 import {
   claimSessionRunStart,
   getSessionRuntime,
@@ -599,5 +600,48 @@ test("coordinator receipt follows dispatch precedence and retry reports current 
       await releaseSessionRunLease(sessionId);
       await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
     }
+  });
+});
+
+test("failed coordinator notification holds only its own task and never publishes the partial reply", async () => {
+  await withDispatchEnv(async ({ projectId, worktreeId, projectPath, sessionId, startsFile }) => {
+    await run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
+      "commit", "--allow-empty", "-m", "initial"], { cwd: projectPath });
+    await setProjectCoordinator(projectId, sessionId);
+    const task = await createTask({
+      projectId, worktreeId, primarySessionId: "dispatch-parent",
+      title: "Test delivery", description: "Check the change",
+      createdBy: { kind: "coordinator", sessionId },
+    });
+    const work = (await reportVerification(task.id, "ready", "done", "dispatch-parent")).verification!;
+    const approved = await reportVerification(task.id, "approve", "verified", work.verifierId, work.attempt);
+    await fs.writeFile(path.join(path.dirname(startsFile), "bin", "anita"), `#!/bin/sh
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"assistant.text.delta","text":"partial"}'
+echo '{"type":"run.failed","sessionId":"${sessionId}","error":"Quota exhausted"}'
+`);
+    await dispatchTaskVerification(task.id, async () => {});
+    await advanceSessionQueueFromConsumer(projectId, worktreeId, sessionId);
+    for (let i = 0; i < 250 && getSessionRuntime(sessionId).active; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const { buildTaskViews } = await import("../task-views.js");
+    const [view] = await buildTaskViews([approved], [approved]);
+    assert.equal(view.status, "needs_attention");
+    assert.equal(view.verificationFailure?.text, "Quota exhausted");
+    assert.deepEqual((await getEvents(projectPath, sessionId)).map(event => event.type), ["run.failed"]);
+    const [item] = await listQueue(sessionId);
+    assert.equal(item.verification?.failure?.id, view.verificationFailure?.id);
+    assert.equal(await getQueuePause(sessionId), null);
+
+    const queuedBlockers = async () => (await archiveBlockersFor(sessionId)).filter(b => b.kind === "queued-messages");
+    assert.deepEqual(await queuedBlockers(), [{ kind: "queued-messages", count: 1 }]);
+    const other = await enqueue(sessionId, {
+      origin: "user", text: "Next", visibleText: "Next", provider: "anita", model: "", mode: "default", attachmentIds: [],
+    });
+    await markTaskDone(task.id);
+    assert.deepEqual(await listQueue(sessionId), [other]);
+    await removeFromQueue(sessionId, other.id);
+    assert.deepEqual(await queuedBlockers(), []);
   });
 });

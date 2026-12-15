@@ -318,6 +318,7 @@ export type AnitaStreamEvent =
     }
   | {
       type: "run.failed";
+      eventId?: string;
       sessionId: string;
       error: string;
       timestamp: string;
@@ -2642,6 +2643,16 @@ export async function fetchTaskForSession(sessionId: string): Promise<TaskView |
   if (res.status === 404) return null;
   await throwIfNotOk(res, "Failed to load the task");
   return (await res.json()) as TaskView;
+}
+
+export async function retryVerification(taskId: string, failureId: string): Promise<TaskView> {
+  const res = await fetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/verification/retry`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ failureId }),
+  });
+  await throwIfNotOk(res, "Failed to retry verification");
+  return res.json();
 }
 
 export async function updateTask(

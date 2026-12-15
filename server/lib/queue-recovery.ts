@@ -35,7 +35,7 @@ export async function runQueueRecovery(deps: QueueRecoveryDeps): Promise<void> {
     const sessionId = entry.slice(0, -".json".length);
     if (!isSafeId(sessionId)) return;
     try {
-      if (!(await listQueue(sessionId)).some((message) => !message.runAt)) return;
+      if (!(await listQueue(sessionId)).some((message) => !message.runAt && !message.verification?.failure)) return;
       if (await getQueuePause(sessionId)) return;
       if (await hasLiveSessionRunLease(sessionId)) return;
       const located = await locateSessionPath(sessionId);

@@ -140,6 +140,7 @@ export type AgentStreamEvent =
     }
   | {
       type: "run.failed";
+      eventId?: string;
       sessionId: string;
       error: string;
       timestamp: string;
