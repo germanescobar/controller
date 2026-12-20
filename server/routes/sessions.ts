@@ -85,6 +85,7 @@ import {
   markSessionActive,
   markSessionInactive,
   recordSessionAttentionEvent,
+  createTurnRecorder,
   releaseSessionRunLease,
   releaseSessionRunStart,
   setSessionAwaitingUserInput,
@@ -2061,6 +2062,7 @@ async function launchSessionStream(
   // a brand-new session, where the id only exists once the provider
   // reports it at `run.started`.
   let streamSessionId = controllerSessionId ?? "";
+  const recordTurn = createTurnRecorder(providerId, { projectId: req.params.projectId, worktreeId: worktree.id });
   let userMessageWritten = false;
   let pausedForClaudeUserInput = false;
   let runTerminated = false;
@@ -2487,7 +2489,7 @@ async function launchSessionStream(
       await persistAgentEvent(event);
     }
     if (!notification && streamSessionId) {
-      recordSessionAttentionEvent(streamSessionId, event);
+      recordTurn(streamSessionId, event);
     }
     sendAgentEvent(event);
   }
@@ -3119,6 +3121,7 @@ async function streamCodexPlanSession(
   // Keyed by the Controller id, not the provider thread id — they
   // differ on a branched session (issue #382).
   let streamSessionId = controllerSessionId ?? "";
+  const recordTurn = createTurnRecorder(providerId, { projectId, worktreeId });
   let userMessageWritten = false;
   const failures = createTurnFailureRecorder(req, worktreePath, sendAgentEvent, persistSessionStart);
   let finished = false;
@@ -3341,7 +3344,7 @@ async function streamCodexPlanSession(
         }
 
         if (!notification && streamSessionId) {
-          recordSessionAttentionEvent(streamSessionId, event);
+          recordTurn(streamSessionId, event);
         }
 
         sendAgentEvent(event);
@@ -3465,7 +3468,7 @@ export function getPersistedEventType(event: AgentStreamEvent): string {
 export function getPersistedEventData(event: AgentStreamEvent): Record<string, unknown> {
   switch (event.type) {
     case "assistant.text":
-      return { content: [{ type: "text", text: event.text }] };
+      return { content: [{ type: "text", text: event.text }], ...(event.phase && { phase: event.phase }) };
     case "assistant.reasoning":
       return { content: [{ type: "reasoning", text: event.text }] };
     case "tool.call":

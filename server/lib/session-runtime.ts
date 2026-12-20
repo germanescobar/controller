@@ -1,3 +1,4 @@
+import { voiceExcerpt } from "../../shared/voice.js";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -201,20 +202,60 @@ export function recordPendingApproval(
   runtime.pendingApprovals.set(request.requestId, request);
 }
 
+// Runtime identity changes with each invocation. Keep reports off the public
+// runtime snapshot and consume them once, even if the turn ends unsuccessfully.
+type VoiceReport = {
+  taskId: string; projectId: string; worktreeId: string;
+  source: "reviewer" | "verifier"; detail: string;
+};
+const turnReports = new WeakMap<SessionRuntimeState, VoiceReport>();
+
+export function recordTurnReport(runtime: SessionRuntimeState, report: VoiceReport) {
+  if (runtime.active) turnReports.set(runtime, { ...report, detail: voiceExcerpt(report.detail) });
+}
+
 // Terminal events are omitted from transcripts. Keep a bounded replay window
 // for active calls, including short runs that start and end between polls.
-const recentTurns: Array<{ sessionId: string; id: string; status: string }> = [];
+const recentTurns: Array<{
+  sessionId: string; id: string; status: string; scope?: SessionRuntimeMetadata; detail?: string; report?: VoiceReport;
+}> = [];
 export function recentSessionTurns() {
   return recentTurns.slice();
 }
 
+// One accumulator per provider invocation. A later turn can start before
+// Voice polls, so never look up the latest session text at announcement time.
+export function createTurnRecorder(provider: string, scope: SessionRuntimeMetadata) {
+  let reply = "";
+  return (sessionId: string, event: AgentStreamEvent) => {
+    if (event.type === "assistant.text") {
+      const block = event.phase === "commentary" ? "" : event.text.trim();
+      reply = voiceExcerpt(provider === "codex" ? block : reply + "\n" + block);
+    }
+    if (event.type === "tool.call" || event.type === "tool.result" ||
+        event.type === "run.started" || event.type === "run.cancelled" ||
+        event.type === "user.input_requested" || event.type === "tool.approval_requested") reply = "";
+    recordSessionAttentionEvent(sessionId, event, scope, reply);
+    if (event.type === "run.completed" || event.type === "run.failed") reply = "";
+  };
+}
+
 export function recordSessionAttentionEvent(
   sessionId: string,
-  event: AgentStreamEvent
+  event: AgentStreamEvent,
+  scope?: SessionRuntimeMetadata,
+  reply?: string,
 ) {
-  if (event.type === "run.completed" || event.type === "run.failed") {
+  if (event.type === "run.cancelled" || event.type === "run.completed" || event.type === "run.failed") {
+    const runtime = getSessionRuntime(sessionId);
+    const report = turnReports.get(runtime);
+    turnReports.delete(runtime);
+    if (event.type === "run.cancelled") return;
+    const completed = event.type === "run.completed" && event.status === "completed";
     recentTurns.push({
-      sessionId, id: randomUUID(),
+      sessionId, id: randomUUID(), scope,
+      detail: completed ? reply || undefined : undefined,
+      report: completed ? report : undefined,
       status: event.type === "run.failed" ? "agent turn failed"
         : event.status === "completed" ? "agent turn finished" : "agent turn stopped early",
     });

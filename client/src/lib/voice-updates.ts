@@ -6,6 +6,7 @@ export interface VoiceUpdate {
   title: string;
   status: string;
   pr?: string;
+  source?: string;
   detail?: string;
   transient?: boolean;
 }

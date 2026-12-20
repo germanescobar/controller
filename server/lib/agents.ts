@@ -55,7 +55,7 @@ export type AgentStreamEvent =
       workingDirectory: string;
       timestamp: string;
     }
-  | { type: "assistant.text"; text: string }
+  | { type: "assistant.text"; text: string; phase?: "commentary" | "final_answer" }
   | { type: "assistant.reasoning"; text: string }
   | {
       type: "tool.call";
@@ -1288,6 +1288,7 @@ function mapCodexAppServerEvent(
       return {
         type: "assistant.text",
         text,
+        ...(item.phase === "commentary" || item.phase === "final_answer" ? { phase: item.phase } : {}),
       };
     }
 

@@ -88,6 +88,13 @@ test("voice reads both projects, yields to speech, announces each status once an
         });
       }
       case "/api/projects": return Response.json([{ id: "a", name: "Alfa" }, { id: "b", name: "Bravo" }]);
+      case "/api/tasks?done=false": return Response.json([{
+        id: "job", title: "Restore", projectId: "a", worktreeId: "a-main", primarySessionId: "a1",
+        sessionIds: ["a1"], status: "in_review", sessions: [{ id: "a1", state: "idle" }],
+      }]);
+      case "/api/projects/a/sessions/a1/events?limit=32&worktreeId=a-main&includeRemoved=true":
+        return Response.json([{ sessionId: "a1", type: "assistant_response",
+          data: { content: [{ type: "text", text: "Restored the index." }] } }]);
       case "/api/runtimes": return Response.json({
         sessions: [{ sessionId: "b2", projectId: "b", worktreeId: "b-main", active: true }],
       });
@@ -128,10 +135,13 @@ test("voice reads both projects, yields to speech, announces each status once an
   receive({ type: "input_audio_buffer.speech_started" });
   receive({ type: "input_audio_buffer.committed" });
   created("question");
-  done("question", [{ type: "function_call", name: "lookup_controller", call_id: "tool", arguments: '{"kind":"sessions"}', status: "completed" }]);
+  done("question", [{ type: "function_call", name: "lookup_controller", call_id: "tool", arguments: '{"kind":"sessions"}', status: "completed" },
+    { type: "function_call", name: "lookup_controller", call_id: "brief", arguments: '{"kind":"brief"}', status: "completed" }]);
   await flush();
   const output = sent.find((event) => event.type === "conversation.item.create")?.item;
   const answer = JSON.parse(output.output);
+  const brief = JSON.parse(sent.find(event => event.item?.call_id === "brief")?.item.output);
+  assert.deepEqual(brief.items[0].sessions, [{ source: "primary", latestReply: "Restored the index." }]);
   assert.deepEqual(answer.records.map(({ project, status }: { project: string; status: string }) => [project, status]),
     [["Bravo", "running"], ["Alfa", "idle"], ["Alfa", "archived"]]);
   assert.equal(sent.at(-1)?.type, "response.create");
@@ -140,6 +150,8 @@ test("voice reads both projects, yields to speech, announces each status once an
   buffer("started", "answer");
   assert.equal(states.at(-1), "speaking");
   tasks = [awaitingInput, historical,
+    { id: "finished", project: "Coliseo", title: "Search", pr: "PR #42 merged",
+      event: { id: "turn", status: "agent turn finished", source: "reviewer", detail: "Review failed: Index missing.\nFinal reply: Please choose a rollout date." } },
     { id: "ready", project: "Coliseo", title: "Draft PR", ready: "verified-attempt" },
   ];
   t.mock.timers.tick(3000);
@@ -161,10 +173,16 @@ test("voice reads both projects, yields to speech, announces each status once an
   done("second-answer");
   buffer("stopped", "second-answer");
   t.mock.timers.tick(1200);
-  assert.match(sent.at(-1)?.response.instructions, /Migration decision.*agent needs your input.*Choose a date/);
-  assert.doesNotMatch(sent.at(-1)?.response.instructions, /Old completion/);
-  assert.match(sent.at(-1)?.response.instructions, /Draft PR.*verified ready for review/);
-  assert.doesNotMatch(sent.at(-1)?.response.instructions, /"status":"done"/);
+  const notice = sent.at(-1)?.response;
+  const data = notice.input[0].content[0].text;
+  assert.deepEqual(notice.tools, []);
+  assert.match(notice.instructions, /one or two natural sentences.*recorded review and verification results.*explicit user requests.*Without detail/);
+  assert.doesNotMatch(notice.instructions, /Index missing/);
+  assert.match(data, /Migration decision.*agent needs your input.*Choose a date/);
+  assert.doesNotMatch(data, /Old completion/);
+  assert.match(data, /Search.*agent turn finished.*PR #42 merged.*reviewer.*Review failed: Index missing.*choose a rollout date/);
+  assert.match(data, /Draft PR.*verified ready for review/);
+  assert.doesNotMatch(data, /"status":"done"/);
   created("notice");
   buffer("started", "notice");
   done("notice");
@@ -626,4 +644,74 @@ test("Voice resolves a task status without preparing a coordinator message", asy
   assert.equal(result.records.length, 1);
   assert.equal(result.records[0].project, "Demo");
   assert.equal(result.records[0].status, "running");
+});
+
+test("brief limits evidence to the page, project, worktree and attached sessions", async (t) => {
+  const requests: string[] = [];
+  const task = {
+    id: "task-id", title: "Migration", projectId: "demo", worktreeId: "feature", status: "needs_attention",
+    primarySessionId: "primary", sessionIds: ["primary", "verify", "review", "extra"],
+    sessions: ["primary", "verify", "review", "extra", "foreign"].map(id => ({
+      id, state: id === "extra" ? "needs_attention" : "idle", lastActiveAt: "2026-12-01",
+    })),
+    verification: { stage: "blocked", evidence: "Implemented migration", verifierId: "verify", reviewerId: "review",
+      findings: "Choose the maintenance window", review: { passed: false, findings: "Missing rollback" } },
+    pr: { number: 12, state: "MERGED" },
+  };
+  const reply = (sessionId: string, text: string) => ({ sessionId, type: "assistant_response", data: { content: [{ type: "text", text }] } });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "/api/projects") return Response.json([{ id: "demo", name: "Demo" }, { id: "other", name: "Other" }]);
+    if (url === "/api/tasks?done=false&projectId=demo") return Response.json([
+      task, { ...task, id: "other-task", projectId: "other", worktreeId: "foreign" },
+      ...[1, 2, 3].map(i => ({ ...task, id: String(i), status: "in_review", verification: undefined,
+        primarySessionId: undefined, sessionIds: [], sessions: [], ...(i === 3 ? { primarySessionId: "later", sessionIds: ["later"] } : {}) })),
+    ]);
+    requests.push(url);
+    if (url.includes("/primary/")) return Response.json([reply("primary", "Progress"), reply("primary", "Shipped." + "x".repeat(1500) + " Tests passed."), reply("foreign", "Private")]);
+    if (url.includes("/verify/")) return new Response(null, { status: 404 });
+    if (url.includes("/review/")) return Response.json([reply("review", "Progress"), { sessionId: "review", type: "tool_call" }]);
+    return Response.json([{ sessionId: "extra", type: "tool_approval_requested", data: { toolName: "Bash", input: "Private" } }]);
+  });
+  const brief = await lookupController({ kind: "brief", project: "Demo" }) as Record<string, any>;
+  assert.deepEqual(requests, task.sessionIds.map(id => `/api/projects/demo/sessions/${id}/events?limit=32&worktreeId=feature&includeRemoved=true`));
+  const item = brief.items[0];
+  assert.equal(item.pr, "PR #12 merged");
+  assert.equal(item.implementationReport, "Implemented migration");
+  assert.equal(item.detail, "Choose the maintenance window");
+  assert.equal(item.verificationFindings, undefined);
+  assert.deepEqual(item.review, task.verification.review);
+  assert.match(item.sessions[0].latestReply, /^Shipped.*clipped.*Tests passed\.$/);
+  assert.ok(item.sessions[0].latestReply.length < 820);
+  assert.equal(item.sessions[0].request, undefined);
+  assert.deepEqual(item.sessions.slice(1), [
+    { source: "verifier", unavailable: true }, { source: "reviewer", unavailable: true },
+    { source: "attached agent", request: "Approve tool use for Bash" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(brief), /Private|Progress/);
+});
+
+test("brief distinguishes a pending question from answered input and commentary", async (t) => {
+  const ids = ["waiting", "answered", "progress", "running"];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "/api/projects") return Response.json([{ id: "demo", name: "Demo" }]);
+    if (url.startsWith("/api/tasks?")) return Response.json([{
+      id: "job", title: "Sync", status: "needs_attention", projectId: "demo", worktreeId: "tree",
+      primarySessionId: "waiting", sessionIds: ids,
+      sessions: ids.map(id => ({ id, state: id === "running" ? "running" : id === "progress" ? "idle" : "needs_attention" })),
+    }]);
+    const sessionId = url.split("/sessions/")[1].split("/")[0];
+    const question = { sessionId, type: "user_input_requested", data: { questions: [{ question: "Which region?" }] } };
+    if (sessionId === "waiting") return Response.json([question]);
+    if (sessionId === "answered") return Response.json([question, { sessionId, type: "user_input_response" }]);
+    return Response.json([{ sessionId, type: "assistant_response", data: {
+      phase: "commentary", content: [{ type: "text", text: "Looking into it" }],
+    } }]);
+  });
+  const brief = await lookupController({ kind: "brief" }) as Record<string, any>;
+  assert.deepEqual(brief.items[0].sessions, [
+    { source: "primary", request: "Which region?" },
+    { source: "attached agent", unavailable: true },
+    { source: "attached agent", unavailable: true },
+    { source: "attached agent", running: true },
+  ]);
 });

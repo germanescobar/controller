@@ -37,7 +37,7 @@ export interface VoiceTaskState {
   title: string;
   ready?: string;
   pr?: string;
-  event?: { id: string; status: string; detail?: string; transient?: boolean };
+  event?: { id: string; status: string; source?: string; detail?: string; transient?: boolean };
 }
 
 export const VOICE_ACTION_TOOL = {
@@ -70,4 +70,17 @@ export function voicePr(task: Pick<import("./tasks.js").TaskView, "pr" | "prUrl"
   if (!pr) return task.prUrl ? "linked PR, status unavailable" : "no linked PR";
   const state = { OPEN: "open", MERGED: "merged", CLOSED: "closed without merge" }[pr.state];
   return `PR #${pr.number} ${state ?? "status unavailable"}`;
+}
+
+// Keep the lead and the closing question even in long implementation reports.
+export function voiceExcerpt(text: string): string {
+  const value = text.trim();
+  return value.length <= 800 ? value : value.slice(0, 395) + " [clipped] " + value.slice(-395);
+}
+
+export function voiceSessionRole(task: import("./tasks.js").Task, sessionId: string) {
+  if (sessionId === task.primarySessionId) return "primary";
+  if (sessionId === task.verification?.verifierId) return "verifier";
+  if (sessionId === task.verification?.reviewerId) return "reviewer";
+  return "attached agent";
 }
