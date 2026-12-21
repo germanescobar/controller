@@ -68,6 +68,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.match(instructions, /Preferences .*never authorize action/);
     assert.match(instructions, /lookup_controller.*across projects unless scoped.*Don’t contact anyone/);
     assert.match(instructions, /Needs attention.*In Review.*up to three ranked items/);
+    assert.match(instructions, /attributed outcome.*verification and review findings.*explicit current request.*whether merged/);
     assert.match(instructions, /proactively.*consult_coordinator.*brainstorming.*focused question.*read-only investigation/);
     assert.match(instructions, /message_coordinator only for requested project work.*fix that.*explicit relays/);
     assert.match(instructions, /investigation alone does not authorize a fix/);
@@ -180,7 +181,7 @@ test("voice reads archived worktree history and retains transitions between poll
       assert.deepEqual(updates.map(({ ready }: { ready?: string }) => ready), ["approved-1"]);
       assert.ok(updates.every((row: object) => !("doneAt" in row)));
       assert.deepEqual(await get("/voice/updates"), updates);
-      const { markSessionActive, recordSessionAttentionEvent, clearSessionRuntime } = await import("../session-runtime.js");
+      const { createTurnRecorder, markSessionActive, recordSessionAttentionEvent, clearSessionRuntime } = await import("../session-runtime.js");
       markSessionActive("history");
       try {
         recordSessionAttentionEvent("history", {
@@ -190,7 +191,44 @@ test("voice reads archived worktree history and retains transitions between poll
         recordSessionAttentionEvent("history", {
           type: "user.input_requested", id: "decision", questions: [],
         });
+        await mutateTask(task.id, record => {
+          record.sessionIds.push("review");
+          record.verification = { revision: "rev", attempt: "new", evidence: "Implemented", verifierId: "verify",
+            reviewerId: "review", stage: "review" };
+        });
+        const scope = { projectId: fixture.projectId, worktreeId: "old" };
+        const finish = { type: "run.completed", status: "completed", sessionId: "provider-thread",
+          stopReason: "completed", timestamp: "2026-12-11T01:00:00Z" } as const;
+        const primary = createTurnRecorder("codex", scope);
+        const reviewer = createTurnRecorder("claude", scope);
+        primary("history", { type: "assistant.text", text: "Progress" });
+        reviewer("review", { type: "assistant.text", text: "Missing rollback." });
+        primary("history", { type: "assistant.text", text: "Implemented migration." });
+        primary("history", finish);
+        reviewer("review", { type: "assistant.text", text: "Which window should we use?" });
+        reviewer("review", finish);
+        primary("history", { type: "assistant.text", text: "Checking…" });
+        primary("history", { type: "tool.call", name: "Bash", id: "tool", input: {} });
+        primary("history", finish);
+        for (const wrong of [{ ...scope, worktreeId: "main" }, { ...scope, projectId: "other" }]) {
+          const unrelated = createTurnRecorder("codex", wrong);
+          unrelated("history", { type: "assistant.text", text: "Private" });
+          unrelated("history", finish);
+        }
+        primary("unattached", finish);
+        const { getAgentProvider } = await import("../agents.js");
+        const commentary = getAgentProvider("codex")!.parseEvent(JSON.stringify({
+          method: "item/completed", params: { item: { type: "agentMessage", phase: "commentary", text: "Still working" } },
+        }));
+        assert.ok(commentary && !Array.isArray(commentary));
+        primary("history", commentary);
+        primary("history", finish);
         const reported = await get("/voice/updates");
+        assert.deepEqual(reported.flatMap(({ event }: { event?: { status: string; source?: string; detail?: string } }) =>
+          event?.status === "agent turn finished" ? [[event.source, event.detail]] : []), [
+          ["primary", undefined], ["primary", "Implemented migration."],
+          ["reviewer", "Missing rollback.\nWhich window should we use?"], ["primary", undefined], ["primary", undefined],
+        ]);
         assert.equal(reported.find((row: { event?: { status: string } }) =>
           row.event?.status === "agent turn finished").doneAt, undefined);
         assert.ok(reported.some((row: { event?: { status: string } }) => row.event?.status === "agent needs your input"));
@@ -437,4 +475,62 @@ test("Voice preserves Claude's final text blocks in order and clips the combined
       status: "answered", text: answer.slice(0, 16000), clipped: messageId === "long",
     });
   }
+});
+
+test("voice updates snapshot each accepted review and verification report on its own turn", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { withTaskFixture } = await import("./task-fixtures.js");
+  const { createTask } = await import("../tasks.js");
+  const { reportVerification } = await import("../task-verification.js");
+  const { createTurnRecorder, markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+  const { voiceRouter } = await import("../../routes/voice.js");
+  await withTaskFixture([
+    { id: "main", name: "main", isMain: true },
+    { id: "feature", name: "feature", isMain: false },
+  ], async fixture => {
+    const cwd = fixture.worktreePath("feature");
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "commit", "--allow-empty", "-qm", "fixture"], { cwd });
+    const scope = { projectId: fixture.projectId, worktreeId: "feature" };
+    const task = await createTask({ ...scope, primarySessionId: "primary", title: "Migration",
+      description: "", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
+    const { verifierId, attempt } = (await reportVerification(task.id, "ready", "Implemented", "primary")).verification!;
+    const reviewerId = (await reportVerification(task.id, "review", "Check recovery", verifierId, attempt)).verification!.reviewerId!;
+    const app = express();
+    app.use("/voice", voiceRouter);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    const finish = { type: "run.completed", status: "completed", sessionId: "provider",
+      stopReason: "completed", timestamp: new Date().toISOString() } as const;
+    try {
+      markSessionActive(reviewerId, { metadata: scope });
+      const review = createTurnRecorder("codex", scope);
+      await reportVerification(task.id, "fail", "Missing rollback.", reviewerId, attempt);
+      review(reviewerId, finish);
+      const verify = createTurnRecorder("claude", scope);
+      markSessionActive(verifierId, { metadata: scope });
+      await reportVerification(task.id, "revise", "Add recovery tests.", verifierId, attempt);
+      verify(verifierId, { type: "assistant.text", text: "Sent back for changes." });
+      verify(verifierId, finish);
+      // Neither a later report nor another silent turn may rewrite the first update.
+      markSessionActive(reviewerId, { metadata: scope });
+      await assert.rejects(reportVerification(task.id, "pass", "Stale approval", reviewerId, attempt));
+      createTurnRecorder("codex", scope)(reviewerId, finish);
+      const port = (server.address() as { port: number }).port;
+      const rows = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
+      const events = rows.filter((row: { id: string }) => row.id === task.id).map((row: { event: object }) => row.event);
+      assert.equal(events.length, 3);
+      assert.equal(events[0].source, "reviewer");
+      assert.equal(events[0].status, "agent turn finished");
+      assert.match(events[0].detail, /Review failed.*Missing rollback/);
+      assert.equal(events[1].source, "verifier");
+      assert.match(events[1].detail, /Revision requested.*Add recovery tests.*Sent back for changes/s);
+      assert.equal(events[2].detail, undefined);
+    } finally {
+      clearSessionRuntime(reviewerId);
+      clearSessionRuntime(verifierId);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });

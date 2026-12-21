@@ -5,7 +5,7 @@ import {
 import { TAIL_DEDUPE_OVERLAP } from "../../../shared/events-pagination";
 import { sharedDedupeUserMessageEvents } from "../../../shared/events-dedupe";
 import { buildTaskQueue, type TaskView } from "../../../shared/tasks";
-import { voicePr, type CoordinatorReply, type VoiceTaskState } from "../../../shared/voice";
+import { voiceExcerpt, voiceSessionRole, voicePr, type CoordinatorReply, type VoiceTaskState } from "../../../shared/voice";
 
 interface LookupArgs {
   kind?: unknown;
@@ -248,11 +248,67 @@ function briefItem(task: TaskView, names: ReadonlyMap<string, string>) {
     id: task.id, title: task.title, project: names.get(task.projectId), status: task.status,
     pr: voicePr(task), prNumber: task.pr?.number,
     verifiedReady: task.verification?.stage === "approved",
-    detail: task.verification?.stage === "blocked" ? task.verification.findings?.slice(0, 400) : undefined,
+    detail: task.verification?.stage === "blocked" && task.verification.findings ? voiceExcerpt(task.verification.findings) : undefined,
   };
 }
 
-function buildBrief(
+async function briefSession(task: TaskView, id: string) {
+  const session = task.sessions?.find((entry) => entry.id === id);
+  const source = voiceSessionRole(task, id);
+  const base = source === "attached agent" && session?.title ? { source, title: session.title.slice(0, 100) } : { source };
+  if (session?.state === "running") return { ...base, running: true };
+  try {
+    const events = await fetchEventsPage(task.projectId, id, {
+      limit: 32, worktreeId: task.worktreeId, includeRemoved: true,
+    });
+    // Terminal events aren't normally persisted. Only use trailing prose
+    // from an idle session, never progress preceding a tool or new prompt.
+    const blocks: string[] = [];
+    for (const event of events.reverse()) {
+      if (event.sessionId !== id) continue;
+      if (event.type === "assistant_response" && event.data.phase === "commentary") break;
+      if (event.type === "assistant_response") {
+        const text = voiceMessageText(event);
+        if (text) blocks.unshift(text);
+        if (session?.provider !== "claude" && blocks.length) break;
+      } else if (event.type === "user_input_requested" && session?.state === "needs_attention" && !blocks.length) {
+        const questions = event.data.questions;
+        const question = Array.isArray(questions) && questions[0]?.question;
+        return { ...base, request: typeof question === "string" ? voiceExcerpt(question) : "User input requested" };
+      } else if (event.type === "tool_approval_requested" && session?.state === "needs_attention" && !blocks.length) {
+        const tool = event.data.toolName;
+        return { ...base, request: "Approve tool use" + (typeof tool === "string" ? " for " + tool.slice(0, 100) : "") };
+      } else if (["user_message", "tool_call", "tool_result", "user_input_response", "tool_approval_response",
+                  "run.failed", "error", "run_cancelled", "run.cancelled"].includes(event.type)) break;
+    }
+    if (blocks.length) return { ...base, latestReply: voiceExcerpt(blocks.join("\n")) };
+  } catch {
+    // Missing or archived transcripts must not drop other results on the page.
+  }
+  return { ...base, unavailable: true };
+}
+
+async function briefEvidence(task: TaskView) {
+  const work = task.verification;
+  const recent = [...(task.sessions ?? [])].sort((a, b) =>
+    Number(b.state === "needs_attention") - Number(a.state === "needs_attention") ||
+    (b.lastActiveAt ?? "").localeCompare(a.lastActiveAt ?? ""));
+  const ids = new Set([
+    task.primarySessionId, work?.verifierId, work?.reviewerId,
+    ...recent.map(s => s.id), ...(task.sessionIds ?? []),
+  ]);
+  const selected = [...ids].filter((id): id is string => !!id && task.sessionIds?.includes(id)).slice(0, 4);
+  return {
+    implementationReport: work?.evidence && voiceExcerpt(work.evidence),
+    verificationStage: work?.stage,
+    verificationFindings: work?.stage !== "blocked" && work?.findings ? voiceExcerpt(work.findings) : undefined,
+    review: work?.review && { passed: work.review.passed, findings: voiceExcerpt(work.review.findings) },
+    verificationFailure: task.verificationFailure && voiceExcerpt(task.verificationFailure.text),
+    sessions: await Promise.all(selected.map(id => briefSession(task, id))),
+  };
+}
+
+async function buildBrief(
   tasks: TaskView[], names: ReadonlyMap<string, string>, reviewOnly: boolean,
   cursor: unknown, continuations: LookupContinuations,
 ) {
@@ -280,7 +336,10 @@ function buildBrief(
     needsAttentionCount: needsAttention.length,
     inReviewCount: inReview.length,
     runningCount: running.length,
-    items: ids.slice(0, pageSize).map((id) => briefItem(currentById.get(id)!, names)),
+    items: await Promise.all(ids.slice(0, pageSize).map(async (id) => {
+      const task = currentById.get(id)!;
+      return { ...briefItem(task, names), ...await briefEvidence(task) };
+    })),
     remainingCount: Math.max(0, ids.length - pageSize),
     nextCursor,
   };

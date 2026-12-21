@@ -8,6 +8,7 @@ import { emitProjectEvent, emitSessionUpdated } from "./events.js";
 import { controllerCliShellPath } from "./controller-cli.js";
 import { getProject } from "./projects.js";
 import { enqueueOnce, setVerificationFailure, type QueuedMessage } from "./session-queue.js";
+import { getSessionRuntime, recordTurnReport } from "./session-runtime.js";
 import { appendEvent, createUnstartedSession, getEvents, getSession } from "./sessions.js";
 import { listTasks, mutateTask, readTask, TaskValidationError, verificationTarget } from "./tasks.js";
 import { getWorktree } from "./worktrees.js";
@@ -34,7 +35,9 @@ async function fingerprint(task: Task, cwd: string): Promise<string> {
 }
 
 export async function reportVerification(taskId: string, action: Action, text: string, sessionId?: string, attempt?: string) {
-  return mutateTask(taskId, async (task) => {
+  const runtime = sessionId && action !== "ready" ? getSessionRuntime(sessionId) : undefined;
+  let accepted = false;
+  const saved = await mutateTask(taskId, async (task) => {
     if (task.doneAt || task.createdBy.kind !== "coordinator" || !task.primarySessionId) {
       throw new TaskValidationError("An open coordinator-delegated task with a primary session is required");
     }
@@ -76,7 +79,22 @@ export async function reportVerification(taskId: string, action: Action, text: s
       current.stage = action === "review" ? "review" : action === "approve" ? "approved" : action;
     }
     current.dispatched = false;
+    accepted = true;
   });
+  // Only publish a report after its write succeeds. Revision mismatches
+  // request fresh evidence without accepting the submitted findings.
+  if (runtime && accepted && action !== "ready") {
+    const label = {
+      pass: "Review passed", fail: "Review failed", review: "Independent review requested",
+      approve: "Verification approved", revise: "Revision requested", blocked: "Verification blocked",
+    }[action];
+    recordTurnReport(runtime, {
+      taskId, projectId: saved.projectId, worktreeId: saved.worktreeId,
+      source: action === "pass" || action === "fail" ? "reviewer" : "verifier",
+      detail: label + ": " + text,
+    });
+  }
+  return saved;
 }
 
 function requestFreshEvidence(work: TaskVerification): void {
