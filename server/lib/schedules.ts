@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { writeJsonRegistry } from "./json-registry.js";
+import { lock } from "proper-lockfile";
+import { readJsonRegistry, writeJsonRegistry } from "./json-registry.js";
 import {
   isSafeId,
   projectSchedulesDir,
@@ -25,7 +26,7 @@ import {
  * `index.json` carries `{ id, nextRunAt, enabled }` for every schedule so a
  * cold-start tick can find due items without reading every file.
  *
- * Firing is race-protected by a per-project in-memory lock (the
+ * Firing is race-protected by a per-project filesystem lock (the
  * `session-queue.ts` pattern): the consumer does lock → re-read → advance
  * `nextRunAt`/`lastRunAt` under the lock → release, and only *then* starts the
  * session as a detached promise. A second tick that arrives mid-run sees the
@@ -57,6 +58,8 @@ export interface Schedule {
   /** ISO of the next fire; advanced under the lock after each fire. */
   nextRunAt: string;
   lastRunAt: string | null;
+  /** Unique even if a one-shot is re-enabled within the same clock tick. */
+  lastRunId?: string;
   lastRunSessionId: string | null;
   lastError: string | null;
 
@@ -344,6 +347,7 @@ export async function tryFireSchedule(
 
   // Start the session outside the lock so a slow run doesn't hold up other
   // schedules or the next tick.
+  const run: ScheduleRun = { firedAt: claimed.lastRunAt, sessionId: null, error: null };
   try {
     const { sessionId } = await deps.startSession({
       scheduleId: claimed.id,
@@ -354,51 +358,56 @@ export async function tryFireSchedule(
       model: claimed.model,
       mode: claimed.mode,
     });
-    await withLock(projectPath, async () => {
-      const fresh = await readSchedule(projectPath, scheduleId);
-      if (fresh) {
-        fresh.lastRunSessionId = sessionId;
-        fresh.lastError = null;
-        await writeSchedule(projectPath, fresh);
-      }
-    });
-    await appendRun(projectPath, scheduleId, {
-      firedAt: now.toISOString(),
-      sessionId,
-      error: null,
-    });
+    run.sessionId = sessionId;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    await markScheduleFailed(projectPath, scheduleId, message);
-    await appendRun(projectPath, scheduleId, {
-      firedAt: now.toISOString(),
-      sessionId: null,
-      error: message,
-    });
+    run.error = error instanceof Error ? error.message : String(error);
   }
-}
 
-/** Record a failure on the schedule so the UI/CLI can surface it. */
-export async function markScheduleFailed(
-  projectPath: string,
-  scheduleId: string,
-  message: string
-): Promise<void> {
+  // Keep the launch outcome immutable across bookkeeping failures. Wait for
+  // both independent writes before releasing the lock, even if one fails.
   await withLock(projectPath, async () => {
-    const schedule = await readSchedule(projectPath, scheduleId);
-    if (!schedule) return;
-    schedule.lastError = message;
-    await writeSchedule(projectPath, schedule);
+    const errors: unknown[] = [];
+    let fresh: Schedule | undefined;
+    try {
+      const { value } = await readJsonRegistry<Schedule | undefined>(
+        projectScheduleFile(projectPath, scheduleId),
+        { defaultValue: undefined }
+      );
+      // Only ENOENT confirms removal. An unreadable summary still owns history.
+      if (value === undefined) return;
+      fresh = value;
+    } catch (error) {
+      errors.push(error);
+    }
+
+    const writes = [appendRun(projectPath, scheduleId, run)];
+    if (fresh && fresh.lastRunId === claimed.lastRunId && fresh.lastRunAt === run.firedAt) {
+      fresh.lastRunSessionId = run.sessionId;
+      fresh.lastError = run.error;
+      writes.push(writeSchedule(projectPath, fresh));
+    }
+    for (const result of await Promise.allSettled(writes)) {
+      if (result.status === "rejected") errors.push(result.reason);
+    }
+    if (errors.length) {
+      throw new AggregateError(errors, `Failed to record schedule ${scheduleId} at ${run.firedAt}`);
+    }
   });
 }
 
 /**
  * Advance a schedule's bookkeeping for a fire at `now`. Recurring schedules
- * get a recomputed `nextRunAt`; one-shots are disabled (consumed). Pure — the
+ * get a recomputed `nextRunAt`; one-shots are disabled (consumed). The
  * caller persists the result under the lock.
  */
-function advanceAfterFire(schedule: Schedule, now: Date): Schedule {
-  const next: Schedule = { ...schedule, lastRunAt: now.toISOString() };
+function advanceAfterFire(schedule: Schedule, now: Date) {
+  const next = {
+    ...schedule,
+    lastRunAt: now.toISOString(),
+    lastRunId: randomUUID(),
+    lastRunSessionId: null,
+    lastError: null,
+  };
   if (schedule.cron) {
     next.nextRunAt = computeNextRunAt(schedule.cron, schedule.timezone, now);
   } else {
@@ -427,6 +436,13 @@ const RUNS_FILE_SUFFIX = ".runs.json";
  * read-modify-write.
  */
 async function listDueScheduleIds(projectPath: string, now: Date): Promise<string[]> {
+  // Avoid creating a directory and lock on every tick for unscheduled projects.
+  try {
+    await fs.access(projectSchedulesDir(projectPath));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
   const index = await withLock(projectPath, () => readReconciledIndex(projectPath));
   return index
     .filter((entry) => entry.enabled && new Date(entry.nextRunAt).getTime() <= now.getTime())
@@ -457,14 +473,13 @@ async function appendRun(
   scheduleId: string,
   run: ScheduleRun
 ): Promise<void> {
-  await withLock(projectPath, async () => {
-    const runs = await listScheduleRuns(projectPath, scheduleId);
-    runs.push(run);
-    await writeJsonRegistry(
-      projectScheduleRunsFile(projectPath, scheduleId),
-      runs.slice(-MAX_SCHEDULE_RUNS)
-    );
-  });
+  // Caller holds the project lock. Never overwrite unreadable history
+  // with an empty list, and apply retention by fire time, not completion.
+  const file = projectScheduleRunsFile(projectPath, scheduleId);
+  const { value: runs } = await readJsonRegistry<ScheduleRun[]>(file, { defaultValue: [] });
+  runs.push(run);
+  runs.sort((a, b) => a.firedAt.localeCompare(b.firedAt));
+  await writeJsonRegistry(file, runs.slice(-MAX_SCHEDULE_RUNS));
 }
 
 async function readScheduleIds(projectPath: string): Promise<string[]> {
@@ -611,18 +626,28 @@ async function writeIndex(projectPath: string, index: ScheduleIndexEntry[]): Pro
   });
 }
 
-/*
- * Per-project lock. Mirrors `session-queue.ts`: the server is single-process,
- * so an in-memory promise chain keyed by the project store path serializes all
- * read-modify-write operations on a project's schedules.
- */
+// Queue local callers to avoid contention, then serialize with other
+// Controller processes editing the same schedules directory.
 const locks = new Map<string, Promise<unknown>>();
 
 function withLock<T>(projectPath: string, run: () => Promise<T>): Promise<T> {
-  const previous = locks.get(projectPath) ?? Promise.resolve();
-  const next = previous.then(run, run);
+  const dir = projectSchedulesDir(projectPath);
+  const previous = locks.get(dir) ?? Promise.resolve();
+  const next = previous.then(async () => {
+    await fs.mkdir(dir, { recursive: true });
+    const release = await lock(dir, {
+      stale: 30_000,
+      update: 5_000,
+      retries: { retries: 50, minTimeout: 20, maxTimeout: 100 },
+    });
+    try {
+      return await run();
+    } finally {
+      await release();
+    }
+  });
   locks.set(
-    projectPath,
+    dir,
     next.then(
       () => undefined,
       () => undefined
