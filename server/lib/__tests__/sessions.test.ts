@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -10,6 +13,8 @@ import {
   getSessionSummaries,
   saveSession,
   updateSessionTitle,
+  updateSessionActivity,
+  createUnstartedSession,
   type SessionState,
 } from "../sessions.js";
 import { InvalidIdError, projectStoreDir } from "../paths.js";
@@ -180,7 +185,7 @@ function writeSessionFile(
   sessionId: string,
   body: string
 ): void {
-  const sessionsDir = path.join(projectPath, ".coding-agent", "sessions");
+  const sessionsDir = path.join(projectStoreDir(projectPath), "sessions");
   mkdirSync(sessionsDir, { recursive: true });
   writeFileSync(path.join(sessionsDir, `${sessionId}.json`), body);
 }
@@ -230,5 +235,198 @@ test("session file accessors reject traversal ids without touching files outside
     await assert.rejects(archiveSession(projectPath, "../../../decoy"), InvalidIdError);
     await assert.rejects(updateSessionTitle(projectPath, "../../../decoy", "pwned"), InvalidIdError);
     assert.equal(readFileSync(decoy, "utf-8"), original);
+  });
+});
+
+function stageRename(projectPath: string) {
+  return spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import fs from "node:fs/promises";
+    import { once } from "node:events";
+    import { updateSessionTitle } from ${JSON.stringify(new URL("../sessions.ts", import.meta.url).href)};
+    const rename = fs.rename;
+    fs.rename = async (...args) => {
+      if (!String(args[1]).endsWith(".json")) return rename(...args);
+      process.stdout.write("staged");
+      await once(process.stdin, "data");
+      process.stdin.pause();
+      await rename(...args);
+    };
+    await updateSessionTitle(process.argv[1], "session-1", "Renamed");
+  `, projectPath], { stdio: ["pipe", "pipe", "inherit"] });
+}
+
+test("a stale claim with a reused live PID cannot block metadata updates", async () => {
+  await withTempProject(async (projectPath) => {
+    const session = makeSession();
+    await saveSession(projectPath, session);
+    // Simulate a crash followed by PID reuse. This process is alive but
+    // does not hold the lock left by the former owner.
+    const claim = path.join(projectStoreDir(projectPath), "sessions",
+      session.id + ".json.metadata-lock", process.pid + "-old-owner");
+    await fs.mkdir(claim, { recursive: true });
+    await updateSessionTitle(projectPath, session.id, "Recovered");
+    assert.equal((await getSession(projectPath, session.id))?.title, "Recovered");
+  });
+});
+
+test("a stopped writer retains ownership past the old ten-second lease", {
+  skip: process.platform === "win32", timeout: 30000,
+}, async () => {
+  await withTempProject(async (projectPath) => {
+    const session = makeSession({ title: "Original" });
+    await saveSession(projectPath, session);
+    const child = stageRename(projectPath);
+    const exited = once(child, "exit");
+    try {
+      const [stage] = await Promise.race([once(child.stdout, "data"), exited]);
+      assert.equal(String(stage), "staged");
+      child.kill("SIGSTOP");
+      await new Promise((resolve) => setTimeout(resolve, 10500));
+      const archive = archiveSession(projectPath, session.id);
+      const during = await Promise.race([
+        archive,
+        new Promise((resolve) => setTimeout(() => resolve("waiting"), 300)),
+      ]);
+      child.stdin.end("continue");
+      child.kill("SIGCONT");
+      const [archived, [code]] = await Promise.all([archive, exited]);
+      const saved = await getSession(projectPath, session.id);
+      assert.equal(saved?.status, "archived");
+      assert.equal(saved?.title, "Renamed");
+      assert.equal(during, "waiting");
+      assert.equal(archived, true);
+      assert.equal(code, 0);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+});
+
+test("another process can recover the session after a writer dies before rename", async () => {
+  await withTempProject(async (projectPath) => {
+    const session = makeSession({ title: "Original" });
+    await saveSession(projectPath, session);
+    const child = stageRename(projectPath);
+    const exited = once(child, "exit");
+    try {
+      const [stage] = await Promise.race([once(child.stdout, "data"), exited]);
+      assert.equal(String(stage), "staged");
+    } finally {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    assert.equal(await archiveSession(projectPath, session.id), true);
+    assert.deepEqual(await getSession(projectPath, session.id), { ...session, status: "archived" });
+  });
+});
+
+test("a rename in another process serializes with resume, activity and archive", { timeout: 15000 }, async () => {
+  await withTempProject(async (projectPath) => {
+    const original = {
+      ...makeSession({
+        title: "Original", parentId: "parent", agentInactivityTimeoutMs: 9000,
+        unstarted: true, coordinatorHandoff: "first turn only", provider: "codex",
+        messages: [{ role: "user", content: "keep" }],
+      }),
+      conversationItems: [{ opaque: { key: "provider data" } }],
+    };
+    await saveSession(projectPath, original);
+
+    const child = stageRename(projectPath);
+    const exited = once(child, "exit");
+    try {
+      const staged = await Promise.race([once(child.stdout, "data"), exited]);
+      assert.equal(String(staged[0]), "staged");
+      const writes = Promise.all([
+        saveSession(projectPath, makeSession({
+          title: "Stale", providerThreadId: "thread", model: "new", parentId: "wrong",
+          duplicates: [],
+        })),
+        archiveSession(projectPath, original.id),
+        updateSessionActivity(projectPath, original.id),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const during = await getSession(projectPath, original.id);
+      child.stdin.end("continue");
+      const [[, archived], [code]] = await Promise.all([writes, exited]);
+      assert.equal(code, 0);
+      assert.equal(archived, true);
+      assert.deepEqual(during, original);
+      const saved = await getSession(projectPath, original.id);
+      assert.ok(saved);
+      assert.notEqual(saved.lastActiveAt, original.lastActiveAt);
+      const { unstarted, coordinatorHandoff, ...rest } = original;
+      assert.deepEqual(saved, {
+        ...rest, title: "Renamed", status: "archived", model: "new",
+        providerThreadId: "thread", lastActiveAt: saved.lastActiveAt,
+      });
+    } finally {
+      child.kill();
+    }
+  });
+});
+
+test("resume preserves a cleared title, archive status and provider thread", async () => {
+  await withTempProject(async (projectPath) => {
+    const stale = makeSession({ title: "Old title" });
+    const lastActiveAt = "2026-02-01T00:00:00.000Z";
+    await saveSession(projectPath, { ...stale, providerThreadId: "thread", lastActiveAt, mode: "plan" });
+    await updateSessionTitle(projectPath, stale.id, " ");
+    await archiveSession(projectPath, stale.id);
+    await saveSession(projectPath, { ...stale, model: "changed" });
+    const saved = await getSession(projectPath, stale.id);
+    assert.equal(saved?.title, undefined);
+    assert.equal(saved?.status, "archived");
+    assert.equal(saved?.providerThreadId, "thread");
+    assert.equal(saved?.model, "changed");
+    assert.equal(saved?.lastActiveAt, lastActiveAt);
+    assert.equal(saved?.mode, "plan");
+  });
+});
+
+test("failed replacement leaves the previous session intact and releases the lock", async (t) => {
+  await withTempProject(async (projectPath) => {
+    const original = makeSession({ title: "Intact" });
+    await saveSession(projectPath, original);
+    const dir = path.join(projectStoreDir(projectPath), "sessions");
+    const realRename = fs.rename;
+    const rename = t.mock.method(fs, "rename", async (from: string, to: string) => {
+      if (to.endsWith(".json")) throw new Error("rename failed");
+      await realRename(from, to);
+    });
+    await assert.rejects(updateSessionTitle(projectPath, original.id, "Lost"), /rename failed/);
+    await assert.rejects(archiveSession(projectPath, original.id), /rename failed/);
+    await assert.rejects(createUnstartedSession(
+      { id: "wt", path: projectPath }, "Replacement", undefined, original.id
+    ), /rename failed/);
+    rename.mock.restore();
+    assert.deepEqual(await fs.readdir(dir), ["session-1.json"]);
+    assert.deepEqual(await getSession(projectPath, original.id), original);
+    assert.equal((await updateSessionTitle(projectPath, original.id, "Retry"))?.title, "Retry");
+  });
+});
+
+test("resume refuses to replace unreadable metadata with a fresh session", async () => {
+  await withTempProject(async (projectPath) => {
+    writeSessionFile(projectPath, "session-1", "{");
+    await assert.rejects(saveSession(projectPath, makeSession()), /Failed to parse/);
+    assert.equal(readFileSync(path.join(projectStoreDir(projectPath), "sessions", "session-1.json"), "utf8"), "{");
+  });
+});
+
+test("a partial write cannot truncate the live session or publish a new one", async (t) => {
+  await withTempProject(async (projectPath) => {
+    const original = makeSession();
+    await saveSession(projectPath, original);
+    const writeFile = fs.writeFile;
+    const failure = t.mock.method(fs, "writeFile", async (file: string) => {
+      await writeFile(file, "{");
+      throw new Error("disk full");
+    });
+    await assert.rejects(saveSession(projectPath, { ...original, model: "new" }), /disk full/);
+    await assert.rejects(saveSession(projectPath, makeSession({ id: "new" })), /disk full/);
+    failure.mock.restore();
+    assert.deepEqual(await getSession(projectPath, original.id), original);
+    assert.deepEqual(await fs.readdir(path.join(projectStoreDir(projectPath), "sessions")), ["session-1.json"]);
   });
 });
