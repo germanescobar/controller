@@ -103,7 +103,6 @@ export interface CodexAppServerManagerOptions {
 
 interface PendingUserInputRequest {
   requestId: JsonRpcId;
-  itemId: string;
   questions: AgentUserInputQuestion[];
 }
 
@@ -204,6 +203,8 @@ function firstParsedEvent(result: AgentStreamParseResult): AgentStreamEvent | nu
 }
 
 export class CodexWriterConflictError extends Error {}
+
+export class CodexRequestRejectedError extends Error {}
 
 export class CodexAppServerManager {
   private child: AppServerChild | null = null;
@@ -328,7 +329,7 @@ export class CodexAppServerManager {
       return "turn-ended";
     }
     if (!runtime.currentTurnId) {
-      throw new Error("Turn ID not yet available");
+      throw new CodexRequestRejectedError("Turn ID not yet available");
     }
     try {
       await this.call("turn/steer", {
@@ -338,11 +339,9 @@ export class CodexAppServerManager {
       });
       return "steered";
     } catch (error) {
-      // A terminal notification can arrive while turn/steer is in flight.
-      // Once that happens the app-server no longer owns the message, so let
-      // the route preserve it as a follow-up. Other failures are genuine and
-      // must remain visible to the composer without claiming delivery.
-      if (!runtime.turnInProgress) return "turn-ended";
+      // A terminal notification alone doesn't establish whether Codex
+      // accepted the steer before a timeout or disconnect.
+      if (!runtime.turnInProgress && error instanceof CodexRequestRejectedError) return "turn-ended";
       throw error;
     }
   }
@@ -357,6 +356,9 @@ export class CodexAppServerManager {
     }
 
     const request = runtime.pendingUserInput;
+    if (request.questions.some(({ id }) => !Object.hasOwn(answers, id))) {
+      throw new Error("Answers do not match the pending Codex request");
+    }
     runtime.pendingUserInput = undefined;
 
     const normalizedAnswers = Object.fromEntries(
@@ -579,14 +581,6 @@ export class CodexAppServerManager {
   }
 
   private emit(runtime: SessionRuntime, event: AgentStreamEvent) {
-    if (event.type === "user.input_requested") {
-      runtime.pendingUserInput = {
-        requestId: runtime.pendingUserInput?.requestId ?? "",
-        itemId: event.id,
-        questions: event.questions,
-      };
-    }
-
     for (const listener of runtime.listeners) {
       listener(event);
     }
@@ -677,7 +671,6 @@ export class CodexAppServerManager {
           if (mappedEvent?.type === "user.input_requested") {
             runtime.pendingUserInput = {
               requestId: message.id,
-              itemId: mappedEvent.id,
               questions: mappedEvent.questions,
             };
             this.emit(runtime, mappedEvent);
@@ -729,7 +722,7 @@ export class CodexAppServerManager {
         typeof message.error === "string"
           ? message.error
           : message.error.message ?? "Unknown app-server error";
-      pending.reject(new Error(errorMessage));
+      pending.reject(new CodexRequestRejectedError(errorMessage));
       return;
     }
 

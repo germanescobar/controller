@@ -41,6 +41,7 @@ import {
   type AgentEvent,
   type AttachmentMetadata,
   type SessionSummary,
+  type SessionState,
 } from "../lib/sessions.js";
 import { getApiKeyEnvVars } from "../lib/api-keys.js";
 import { childProcessEnv } from "../lib/shell-env.js";
@@ -116,6 +117,7 @@ import {
   type QueuedMessage,
   type QueuedMessageInput,
 } from "../lib/session-queue.js";
+import { deliverCodexAnswer } from "../lib/codex-answer.js";
 import { acceptCodexSteer } from "../lib/codex-steer.js";
 import { locateSessionById } from "../lib/session-locator.js";
 import { findTaskBySessionId, registerTaskCommentLaunch, reserveWorktreeTask } from "../lib/tasks.js";
@@ -3480,7 +3482,11 @@ export function getPersistedEventData(event: AgentStreamEvent): Record<string, u
     case "plan.delta":
       return { itemId: event.id, delta: event.delta };
     case "user.input_requested":
-      return { itemId: event.id, questions: event.questions };
+      return {
+        itemId: event.id,
+        questions: event.questions,
+        ...(event.delivery && { delivery: event.delivery }),
+      };
     case "tool.approval_requested":
       return {
         requestId: event.id,
@@ -3607,22 +3613,7 @@ sessionsRouter.post(
             outcome: resolution.result,
           };
         },
-        buildFollowUp: async () => {
-          if (!session?.provider || !session.model) {
-            throw new Error("Session metadata is unavailable for the follow-up");
-          }
-          return {
-            text: message,
-            visibleText: message,
-            origin: "user",
-            provider: session.provider,
-            model: session.model,
-            reasoningEffort: session.reasoningEffort,
-            serviceTier: session.serviceTier === "fast" ? "fast" : undefined,
-            mode: session.mode === "plan" ? "plan" : "default",
-            attachmentIds: [],
-          };
-        },
+        buildFollowUp: async () => buildCodexFollowUp(session, message),
         enqueueFollowUp: (input) => enqueueMessage(req.params.sessionId, input),
       });
       await clearQueuePause(req.params.sessionId);
@@ -3753,16 +3744,11 @@ sessionsRouter.post(
         return;
       }
 
-      await codexAppServerManager.submitUserInput(req.params.sessionId, answers);
-      await clearQueuePause(req.params.sessionId);
-      setSessionAwaitingUserInput(req.params.sessionId, false);
-      await appendEvent(worktree.path, req.params.sessionId, {
-        id: randomUUID(),
-        sessionId: req.params.sessionId,
-        timestamp: new Date().toISOString(),
-        type: "user_input_response",
-        data: { answers },
-      });
+      if (!session) throw new Error("Session not found");
+      const queued = await submitCodexAnswers(worktree.path, session, answers);
+      if (queued && !getSessionRuntime(session.id).active) {
+        void scheduleSessionQueueAdvance(req.params.projectId, worktree.id, session.id);
+      }
 
       const existing = await getSession(worktree.path, req.params.sessionId);
       if (existing) {
@@ -4843,6 +4829,92 @@ function findPendingApproval(
       ? (request.data.suggestions as ClaudePermissionSuggestion[])
       : [],
   };
+}
+
+function buildCodexFollowUp(session: SessionState | null, message: string): QueuedMessageInput {
+  if (!session?.provider) {
+    throw new Error("Session metadata is unavailable for the follow-up");
+  }
+  return {
+    text: message,
+    visibleText: message,
+    origin: "user",
+    provider: session.provider,
+    // An empty model resumes the thread with its provider default.
+    model: session.model,
+    reasoningEffort: session.reasoningEffort,
+    serviceTier: session.serviceTier === "fast" ? "fast" : undefined,
+    mode: session.mode === "plan" ? "plan" : "default",
+    attachmentIds: [],
+  };
+}
+
+/* Async questions are notifications, not JSON-RPC requests. Serialize the
+ * pending check with delivery and the response event so a double submit
+ * cannot steer twice or enqueue a second turn after the first one ends. */
+async function submitCodexAnswers(
+  worktreePath: string,
+  session: SessionState,
+  answers: Record<string, string | string[]>
+): Promise<boolean> {
+  const threadId = session.providerThreadId ?? session.id;
+  return withSessionQueueTransaction(session.id, async (queue) => {
+    const events = await getEvents(worktreePath, session.id);
+    const pending = events.reverse().find((event) =>
+      event.type === "user_input_requested" || event.type === "user_input_response"
+    );
+    if (pending?.type !== "user_input_requested") {
+      throw new Error("This session is not waiting for user input");
+    }
+
+    let queued = false;
+    if (pending.data.delivery === "async") {
+      const message = formatAsyncAnswers(pending, answers);
+      const delivery = await deliverCodexAnswer(
+        queue, session.id, threadId, pending.id, message,
+        () => buildCodexFollowUp(session, message)
+      );
+      queued = delivery === "queued";
+    } else {
+      await codexAppServerManager.submitUserInput(threadId, answers);
+    }
+
+    await appendEvent(worktreePath, session.id, {
+      id: randomUUID(),
+      sessionId: session.id,
+      timestamp: new Date().toISOString(),
+      type: "user_input_response",
+      data: {
+        answers,
+        ...(pending.data.delivery === "async" && { delivery: "async", queued }),
+      },
+    });
+    await queue.clearPause();
+    setSessionAwaitingUserInput(session.id, false);
+    return queued;
+  });
+}
+
+function formatAsyncAnswers(
+  request: AgentEvent,
+  answers: Record<string, string | string[]>
+): string {
+  const questions = request.data.questions;
+  if (!Array.isArray(questions) || !questions.length) {
+    throw new Error("Missing Codex questions");
+  }
+  return questions.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object" ||
+        !("id" in entry) || typeof entry.id !== "string" ||
+        !("question" in entry) || typeof entry.question !== "string") {
+      throw new Error("Invalid Codex question");
+    }
+    const answer = answers[entry.id];
+    if (typeof answer !== "string" || !answer.trim()) {
+      throw new Error("Answers do not match the pending Codex request");
+    }
+    return `${entry.question}\nAnswer: ${answer}`;
+  }).join("\n");
 }
 
 function buildClaudeUserInputResume(

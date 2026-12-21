@@ -82,6 +82,7 @@ export type AgentStreamEvent =
     }
   | {
       type: "user.input_requested";
+      delivery?: "async";
       id: string;
       questions: AgentUserInputQuestion[];
     }
@@ -1283,6 +1284,14 @@ function mapCodexAppServerEvent(
     const isCompleted = method === "item/completed";
 
     if (itemType === "agentMessage" && isCompleted) {
+      if (item.delivery === "async" && itemId && Array.isArray(item.questions)) {
+        const questions = item.questions.map((value, index) =>
+          normalizeAsyncQuestion(value, itemId, index)
+        );
+        if (questions.length && questions.every((question) => question !== null)) {
+          return { type: "user.input_requested", delivery: "async", id: itemId, questions };
+        }
+      }
       const text = (item.text as string | undefined) ?? "";
       if (!text) return null;
       return {
@@ -1417,6 +1426,26 @@ function normalizePlanStatus(
     return "in_progress";
   }
   return null;
+}
+
+// Async messages also carry a Markdown fallback. Only replace it when the
+// entire question set is usable. Codex supplies no ids for these questions.
+function normalizeAsyncQuestion(
+  value: unknown,
+  itemId: string,
+  index: number
+): AgentUserInputQuestion | null {
+  if (!value || typeof value !== "object" || !("title" in value) ||
+      typeof value.title !== "string" || !value.title.trim()) return null;
+  const options = "options" in value ? value.options ?? [] : [];
+  if (!Array.isArray(options) ||
+      !options.every((label) => typeof label === "string" && label.trim())) return null;
+  return {
+    id: `${itemId}:${index}`,
+    header: "Question",
+    question: value.title,
+    options: options.map((label: string) => ({ label, description: "" })),
+  };
 }
 
 function normalizeUserInputQuestion(

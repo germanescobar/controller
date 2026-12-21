@@ -398,3 +398,59 @@ test("legacy Codex Plan values start default collaboration turns", async () => {
   });
   await manager.shutdown();
 });
+
+test("Codex async questions use structured metadata and never invent a JSON-RPC request", async () => {
+  const { manager, children } = managerWith([healthy]);
+  const events: AgentStreamEvent[] = [];
+  await manager.startPlanTurn(turnOptions, (event) => events.push(event));
+  const child = children[0];
+  const text = "Choose?\n- Option A\n- Option B";
+  const item = { type: "agentMessage", id: "call_1", text, phase: "final_answer" };
+  const questions = [{ title: "Choose?", options: ["Option A", "Option B"] }];
+  const notify = (fields: object) => child.stdout.write(JSON.stringify({
+    method: "item/completed",
+    params: { threadId: "thread-1", item: { ...item, ...fields } },
+  }) + "\n");
+
+  for (const fields of [{}, { delivery: "async" }, { delivery: "async", questions: [{}] }]) {
+    notify(fields);
+    assert.deepEqual(events.at(-1), { type: "assistant.text", text, phase: "final_answer" });
+  }
+  notify({ delivery: "async", questions: [...questions, { title: "Why?", options: null }] });
+  assert.deepEqual(events.at(-1), {
+    type: "user.input_requested", delivery: "async", id: "call_1",
+    questions: [
+      { id: "call_1:0", header: "Question", question: "Choose?", options: [
+        { label: "Option A", description: "" }, { label: "Option B", description: "" },
+      ] },
+      { id: "call_1:1", header: "Question", question: "Why?", options: [] },
+    ],
+  });
+  await assert.rejects(manager.submitUserInput("thread-1", {}), /not waiting/);
+
+  child.stdout.write(JSON.stringify({
+    method: "item/tool/requestUserInput", id: 91,
+    params: { threadId: "thread-1", itemId: "sync", questions: [
+      { id: "choice", header: "Choice", question: "Choose?", options: [] },
+    ] },
+  }) + "\n");
+  await manager.submitUserInput("thread-1", { choice: "Option B" });
+  assert.deepEqual(child.requests.at(-1)?.result, { answers: { choice: { answers: ["Option B"] } } });
+  assert.equal(child.requests.at(-1)?.id, 91);
+  await assert.rejects(manager.submitUserInput("thread-1", { choice: "Option B" }), /not waiting/);
+  manager.shutdown();
+});
+
+test("turn completion before a lost steer reply does not authorize fallback", async () => {
+  const { manager } = managerWith([(request, child) => {
+    if (request.method !== "turn/steer") return healthy(request, child);
+    child.stdout.write(JSON.stringify({
+      method: "turn/completed",
+      params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } },
+    }) + "\n");
+  }]);
+  const turn = await manager.startPlanTurn(turnOptions, () => {});
+  await assert.rejects(manager.steerSession(turn.sessionId, "Option B"), /did not answer turn\/steer/);
+  await turn.done;
+  manager.shutdown();
+});
