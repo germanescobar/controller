@@ -20,10 +20,10 @@ import { realpathSync, statSync } from "node:fs";
  * platform-sanctioned homes for app state; neither triggers TCC prompts.
  *
  * Pre-223 installs had state in `~/coding-orchestrator/`. There is no
- * automatic migration — users with an existing install move the directory
- * to the new home by hand before starting the new build (see the README).
- * The path is computed the same way everywhere, so as long as the move
- * lands the contents at the new location, the server picks them up.
+ * automatic migration. A plain move breaks linked worktrees and re-keys
+ * their session stores (issue #564), so users either keep the old location
+ * via `CONTROLLER_HOME` or run `npm run migrate-home`
+ * (`server/lib/home-migration.ts`), which preserves both. See the README.
  */
 
 /*
@@ -225,9 +225,18 @@ export function sessionGoalFile(sessionId: string): string {
  * only that location's sessions.
  */
 export function projectStoreDir(projectPath: string): string {
+  return path.join(orchestratorHome(), "projects", projectStoreDirName(projectPath));
+}
+
+/**
+ * Directory name (`<basename>-<hash16>`) of a checkout's store under
+ * `<home>/projects/`. Exposed separately so the home migration (issue #564)
+ * can re-key stores for checkouts whose absolute path changes.
+ */
+export function projectStoreDirName(projectPath: string): string {
   const resolved = path.resolve(projectPath);
   const key = createHash("sha256").update(resolved).digest("hex").slice(0, 16);
-  return path.join(orchestratorHome(), "projects", `${path.basename(resolved)}-${key}`);
+  return `${path.basename(resolved)}-${key}`;
 }
 
 // --- Schedules ---

@@ -54,20 +54,35 @@ Controller keeps all of its runtime state (project list, API keys, worktrees, se
    - **Linux** — `$XDG_STATE_HOME/Controller/`, falling back to `~/.local/state/Controller/`
    - **Other** — `~/coding-orchestrator/` (legacy fallback; future work will add `%LOCALAPPDATA%` for Windows)
 
-If you're upgrading from a pre-223 install that had state under `~/coding-orchestrator/`, move the directory to the new platform-appropriate home by hand before starting the new build:
+If you're upgrading from a pre-223 install that had state under `~/coding-orchestrator/`, **do not move the directory with `mv`**. Linked worktrees live inside the home, and three things are keyed by their absolute path: Git's backlink in the main repository (`.git/worktrees/<name>/gitdir`), the paths in `worktrees.json` and session records, and the per-checkout store under `projects/<basename>-<hash>/` (sessions, events, schedules). A bare move leaves every linked checkout `prunable` in Git and starts its session history from scratch. Pick one of these instead.
+
+**Option 1 — keep the existing location (recommended).** Point the new build at the old directory. Nothing is rewritten, so every path, Git backlink, and agent-native transcript stays valid:
 
 ```sh
-# macOS
-mv ~/coding-orchestrator ~/Library/Application\ Support/Controller
-
-# Linux (with XDG_STATE_HOME set)
-mv ~/coding-orchestrator "$XDG_STATE_HOME/Controller"
-
-# Linux (without XDG_STATE_HOME)
-mv ~/coding-orchestrator ~/.local/state/Controller
+export CONTROLLER_HOME=~/coding-orchestrator
 ```
 
-There is no automatic migration: the new build does not read or write the old path, so leaving state behind means the new build starts empty.
+Set it wherever you start Controller (shell profile, launch script). The value must resolve to the exact old path.
+
+**Option 2 — migrate to the platform home.** Quit Controller and let any agent runs finish, then run the migration from a checkout of this repository. It refuses to run while a Controller server or agent run is live, and refuses to merge into an existing destination:
+
+```sh
+# Preview: lists store re-keys, rewritten records, and checkouts to repair
+npm run migrate-home -- --from ~/coding-orchestrator --dry-run
+
+# Migrate (destination defaults to CONTROLLER_HOME or the platform home)
+npm run migrate-home -- --from ~/coding-orchestrator --backup ~/controller-home-backup
+```
+
+The migration renames the directory (same filesystem only), re-keys the session stores of checkouts that moved, rewrites path values in Controller's JSON records (registry, session headers, schedules, tasks, queues), and runs `git worktree repair` for each linked checkout, verifying the backlink afterwards. Event logs and attachments are history and are not rewritten. If any step fails, every applied step is reverted. Before changing anything it copies each record it rewrites, plus each Git backlink it touches, into the backup directory and writes `manifest.json`. To undo, before you start using the new home:
+
+```sh
+npm run migrate-home -- --rollback ~/controller-home-backup
+```
+
+Rollback refuses to overwrite records that changed after the migration unless you pass `--force`. Remove the backup directory once you're satisfied.
+
+Limitation: agent CLIs keep their own transcripts outside Controller, and Claude Code keys them by working directory, so after a migration it may not resume a conversation started at the old path. Controller's own transcript is preserved. Use option 1 if native resume of old Claude sessions matters.
 
 ### macOS privacy prompts
 
