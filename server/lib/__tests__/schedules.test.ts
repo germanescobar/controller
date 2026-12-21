@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { _setJsonRegistryFs } from "../json-registry.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -466,5 +469,215 @@ test("run history is capped at MAX_SCHEDULE_RUNS, keeping the newest", async () 
     assert.equal(runs.length, MAX_SCHEDULE_RUNS);
     assert.equal(runs[0].sessionId, "old-1", "the oldest run is dropped");
     assert.equal(runs[runs.length - 1].sessionId, "newest");
+  });
+});
+
+for (const [olderOutcome, newerOutcome] of [
+  ["success", "success"],
+  ["success", "failure"],
+  ["failure", "success"],
+  ["failure", "failure"],
+]) {
+  test(`late ${olderOutcome} preserves newer ${newerOutcome} and shared-home pause`, async () => {
+    await withHome(async (projectPath) => {
+      const schedule = await createSchedule(projectPath, "proj-1", {
+        worktreeId: "wt-1",
+        prompt: "every minute",
+        cron: "* * * * *",
+        timezone: "UTC",
+      });
+      const first = new Date(schedule.nextRunAt);
+      const second = new Date(first.getTime() + 60_000);
+      const oldRun = {
+        firedAt: first.toISOString(),
+        sessionId: olderOutcome === "success" ? "old" : null,
+        error: olderOutcome === "failure" ? "old failure" : null,
+      };
+      const newRun = {
+        firedAt: second.toISOString(),
+        sessionId: newerOutcome === "success" ? "new" : null,
+        error: newerOutcome === "failure" ? "new failure" : null,
+      };
+      const started = Promise.withResolvers<void>();
+      const launch = Promise.withResolvers<{ sessionId: string }>();
+      const older = runDueSchedules(first, {
+        listProjects: async () => [{ id: "proj-1", path: projectPath }],
+        now: () => first,
+        startSession: () => {
+          started.resolve();
+          return launch.promise;
+        },
+      });
+      await started.promise;
+      try {
+        // Another Controller process shares the store but has its own in-memory locks.
+        await promisify(execFile)(process.execPath, [
+          "--import", "tsx", "--input-type=module", "-e", `
+            const [moduleUrl, project, id, time, outcome] = process.argv.slice(1);
+            const { runDueSchedules, setScheduleEnabled } = await import(moduleUrl);
+            const now = new Date(time);
+            await runDueSchedules(now, {
+              listProjects: async () => [{ id: "proj-1", path: project }],
+              now: () => now,
+              startSession: async () => {
+                if (outcome === "failure") throw new Error("new failure");
+                return { sessionId: "new" };
+              },
+            });
+            await setScheduleEnabled(project, id, false);
+          `,
+          new URL("../schedules.ts", import.meta.url).href,
+          projectPath, schedule.id, second.toISOString(), newerOutcome,
+        ]);
+      } finally {
+        if (oldRun.error) launch.reject(new Error(oldRun.error));
+        else launch.resolve({ sessionId: "old" });
+        await older;
+      }
+
+      const latest = await getSchedule(projectPath, schedule.id);
+      assert.equal(latest?.enabled, false);
+      assert.equal(latest?.lastRunAt, second.toISOString());
+      assert.equal(latest?.lastRunSessionId, newRun.sessionId);
+      assert.equal(latest?.lastError, newRun.error);
+      assert.deepEqual(await listScheduleRuns(projectPath, schedule.id), [oldRun, newRun]);
+    });
+  });
+}
+
+for (const target of ["summary", "history"]) {
+  test(`a ${target} write failure after launch never becomes a launch error`, async () => {
+    await withHome(async (projectPath) => {
+      const schedule = await createSchedule(projectPath, "proj-1", {
+        worktreeId: "wt-1",
+        prompt: "launch",
+        runAt: "2026-01-01T00:00:00Z",
+      });
+      const file = target === "summary" ? projectScheduleFile : projectScheduleRunsFile;
+      const previous = _setJsonRegistryFs(null);
+      let writes = 0;
+      try {
+        await assert.rejects(tryFireSchedule(projectPath, "proj-1", schedule.id, {
+          listProjects: async () => [],
+          now: () => new Date(schedule.nextRunAt),
+          startSession: async () => {
+            _setJsonRegistryFs({
+              ...previous,
+              rename: async (from, to) => {
+                if (to === file(projectPath, schedule.id) && ++writes === 1) {
+                  throw new Error("disk full");
+                }
+                await previous.rename(from, to);
+              },
+            });
+            return { sessionId: "started" };
+          },
+        }), (error: unknown) => {
+          assert.ok(error instanceof AggregateError);
+          assert.match(error.message, /Failed to record schedule/);
+          assert.equal(error.errors[0].message, "disk full");
+          return true;
+        });
+      } finally {
+        _setJsonRegistryFs(previous);
+      }
+      assert.equal(writes, 1);
+      const latest = await getSchedule(projectPath, schedule.id);
+      assert.equal(latest?.lastError, null);
+      assert.equal(latest?.lastRunSessionId, target === "summary" ? null : "started");
+      assert.deepEqual(await listScheduleRuns(projectPath, schedule.id), target === "history" ? [] : [
+        { firedAt: schedule.nextRunAt, sessionId: "started", error: null },
+      ]);
+    });
+  });
+}
+
+test("re-enabling a one-shot at the same timestamp gives the new claim its own result", async () => {
+  await withHome(async (projectPath) => {
+    const schedule = await createSchedule(projectPath, "proj-1", {
+      worktreeId: "wt-1",
+      prompt: "one-shot",
+      runAt: "2026-01-01T00:00:00Z",
+    });
+    const fire = (startSession: SchedulesConsumerDeps["startSession"]) =>
+      tryFireSchedule(projectPath, "proj-1", schedule.id, {
+        listProjects: async () => [],
+        now: () => new Date(schedule.nextRunAt),
+        startSession,
+      });
+
+    await fire(async () => ({ sessionId: "previous" }));
+    await setScheduleEnabled(projectPath, schedule.id, true);
+    await fire(async () => {
+      const pending = await getSchedule(projectPath, schedule.id);
+      assert.equal(pending?.lastRunSessionId, null);
+      await setScheduleEnabled(projectPath, schedule.id, true);
+      await fire(async () => { throw new Error("latest"); });
+      return { sessionId: "late" };
+    });
+    const latest = await getSchedule(projectPath, schedule.id);
+    assert.equal(latest?.lastRunSessionId, null);
+    assert.equal(latest?.lastError, "latest");
+    assert.equal((await listScheduleRuns(projectPath, schedule.id)).length, 3);
+  });
+});
+
+test("removing a schedule during launch also removes its pending history", async () => {
+  await withHome(async (projectPath) => {
+    const schedule = await createSchedule(projectPath, "proj-1", {
+      worktreeId: "wt-1",
+      prompt: "remove me",
+      runAt: "2026-01-01T00:00:00Z",
+    });
+    await tryFireSchedule(projectPath, "proj-1", schedule.id, {
+      listProjects: async () => [],
+      now: () => new Date(schedule.nextRunAt),
+      startSession: async () => {
+        await removeSchedule(projectPath, schedule.id);
+        return { sessionId: "late" };
+      },
+    });
+    assert.equal(await getSchedule(projectPath, schedule.id), null);
+    await assert.rejects(fs.access(projectScheduleRunsFile(projectPath, schedule.id)), { code: "ENOENT" });
+  });
+});
+
+test("a summary read error after launch still records the successful occurrence", async () => {
+  await withHome(async (projectPath) => {
+    const schedule = await createSchedule(projectPath, "proj-1", {
+      worktreeId: "wt-1",
+      prompt: "launch",
+      runAt: "2026-01-01T00:00:00Z",
+    });
+    const summary = projectScheduleFile(projectPath, schedule.id);
+    const failure = Object.assign(new Error("summary read failed"), { code: "EIO" });
+    const previous = _setJsonRegistryFs(null);
+    try {
+      const result = tryFireSchedule(projectPath, "proj-1", schedule.id, {
+        listProjects: async () => [],
+        now: () => new Date(schedule.nextRunAt),
+        startSession: async () => {
+          _setJsonRegistryFs({
+            ...previous,
+            readFile: async (file, encoding) => {
+              if (file === summary) throw failure;
+              return previous.readFile(file, encoding);
+            },
+          });
+          return { sessionId: "started" };
+        },
+      });
+      await assert.rejects(result, (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.deepEqual(error.errors, [failure]);
+        return true;
+      });
+    } finally {
+      _setJsonRegistryFs(previous);
+    }
+    assert.deepEqual(await listScheduleRuns(projectPath, schedule.id), [
+      { firedAt: schedule.nextRunAt, sessionId: "started", error: null },
+    ]);
+    assert.equal((await getSchedule(projectPath, schedule.id))?.lastError, null);
   });
 });
