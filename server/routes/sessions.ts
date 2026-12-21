@@ -2946,8 +2946,10 @@ async function recordQueueAdvanceFailure(
     const uncertain = message.claim === "dispatching";
     // A crash between writing the warning and retiring the claim must
     // not produce another warning on the next recovery tick.
-    if (uncertain && (await getEvents(worktree.path, sessionId)).some(event =>
-      event.id === message.id && event.type === "error")) return true;
+    if (uncertain) {
+      const { events } = await readEventHistory(worktree.path, sessionId);
+      if (events.some(event => event.id === message.id && event.type === "error")) return true;
+    }
     const preview =
       message.visibleText.length > 80
         ? `${message.visibleText.slice(0, 80)}…`
