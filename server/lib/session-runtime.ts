@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { check, lock } from "proper-lockfile";
+import { acquireRunLease, claimWorktreeRun, hasLiveRunLease } from "./run-leases.js";
 import { emitProjectEvent } from "./events.js";
 import { assertSafeId, ensureOrchestratorHome, sessionQueuesDir } from "./paths.js";
 import {
@@ -48,10 +48,9 @@ const runStarts = new Map<string, Promise<void>>();
 const releaseRunStarts = new Map<string, () => void>();
 const runLeases = new Map<string, () => Promise<void>>();
 const instanceId = randomUUID();
-const RUN_LEASE_STALE_MS = 30_000;
 
 /** Reserve a resumed session before asynchronous preflight or provider startup. */
-export async function claimSessionRunStart(sessionId: string): Promise<boolean> {
+export async function claimSessionRunStart(sessionId: string, worktreeId?: string): Promise<boolean> {
   assertSafeId(sessionId, "session");
   if (runStarts.has(sessionId) || getSessionRuntime(sessionId).active) return false;
   let release!: () => void;
@@ -61,29 +60,26 @@ export async function claimSessionRunStart(sessionId: string): Promise<boolean> 
     await ensureOrchestratorHome();
     await fs.mkdir(sessionQueuesDir(), { recursive: true });
     const lockfilePath = path.join(await fs.realpath(sessionQueuesDir()), `${sessionId}.run.lock`);
-    const releaseLease = await lock(lockfilePath, {
-      lockfilePath,
-      realpath: false,
-      stale: RUN_LEASE_STALE_MS,
-      update: 5_000,
-      onCompromised: (error) => {
-        console.error(`Run lease lost for ${sessionId}:`, error);
-        process.exit(1);
-      },
-    });
-    // The lock directory's mtime is the heartbeat. This sidecar identifies
-    // the owner for diagnosis and is overwritten when a stale lease recovers.
+    const releaseWorktree = worktreeId ? await claimWorktreeRun(worktreeId, sessionId) : undefined;
+    if (releaseWorktree === null) {
+      releaseSessionRunStart(sessionId);
+      return false;
+    }
+    let releaseLease;
     try {
+      releaseLease = await acquireRunLease(lockfilePath);
+      // The lock directory's mtime is the heartbeat. This sidecar identifies
+      // the owner for diagnosis and is overwritten when a stale lease recovers.
       await fs.writeFile(`${lockfilePath}.json`, JSON.stringify({ pid: process.pid, instanceId }));
     } catch (error) {
-      await releaseLease();
+      await Promise.all([releaseLease?.(), releaseWorktree?.()]);
       throw error;
     }
     runLeases.set(sessionId, async () => {
       try {
         await fs.rm(`${lockfilePath}.json`, { force: true });
       } finally {
-        await releaseLease();
+        await Promise.all([releaseLease(), releaseWorktree?.()]);
       }
     });
     return true;
@@ -116,11 +112,7 @@ export async function hasLiveSessionRunLease(sessionId: string): Promise<boolean
   assertSafeId(sessionId, "session");
   const directory = await fs.realpath(sessionQueuesDir());
   const lockfilePath = path.join(directory, `${sessionId}.run.lock`);
-  return check(lockfilePath, {
-    lockfilePath,
-    realpath: false,
-    stale: RUN_LEASE_STALE_MS,
-  });
+  return hasLiveRunLease(lockfilePath);
 }
 
 /** Queue consumers wait for an in-progress start before checking active state. */

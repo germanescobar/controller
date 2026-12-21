@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -370,3 +371,195 @@ test("listDirtyFiles excludes Controller-owned files under .coding-agent/", asyn
 function escapeForRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+const runtimeUrl = JSON.stringify(new URL("../session-runtime.ts", import.meta.url).href);
+const streamsUrl = JSON.stringify(new URL("../../routes/sessions.ts", import.meta.url).href);
+
+async function otherController(code: string) {
+  await promisify(execFile)(process.execPath, [
+    "--import", "tsx", "--input-type=module", "--eval",
+    `import assert from "node:assert/strict"; ${code}`,
+  ], { timeout: 30_000 });
+}
+
+async function seedArchivedSession({ worktreePath }: Env) {
+  const { projectStoreDir } = await import("../paths.js");
+  const dir = path.join(projectStoreDir(worktreePath), "sessions");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "remote.json"), JSON.stringify({ id: "remote", status: "archived" }));
+}
+
+for (const external of [false, true]) {
+  test(`a remote session lease blocks normal and forced ${external ? "external" : "managed"} removal`, async () => {
+    await withDeleteEnv(async (env) => {
+      await seedArchivedSession(env);
+      if (external) {
+        const registry = path.join(env.homeDir, "worktrees.json");
+        const rows = JSON.parse(await fs.readFile(registry, "utf8"));
+        rows[0].origin = "external";
+        await fs.writeFile(registry, JSON.stringify(rows));
+      }
+    }, async ({ baseUrl, worktreePath }) => {
+      await otherController(`
+        import { claimSessionRunStart, releaseSessionRunLease, releaseSessionRunStart } from ${runtimeUrl};
+        assert.ok(await claimSessionRunStart("remote"));
+        releaseSessionRunStart("remote");
+        for (const suffix of ["", "?force=1"]) {
+          const response = await fetch(${JSON.stringify(baseUrl)} + suffix, { method: "DELETE" });
+          assert.equal(response.status, 409);
+          assert.deepEqual((await response.json()).activeSessionIds, ["remote"]);
+        }
+        await releaseSessionRunLease("remote");
+      `);
+      await fs.access(worktreePath);
+      assert.equal((await fetch(baseUrl, { method: "DELETE" })).status, 200);
+      if (external) await fs.access(worktreePath);
+    });
+  });
+}
+
+test("remote starts block forced removal before any session record exists", async () => {
+  await withDeleteEnv(async () => {}, async ({ baseUrl, worktreeId }) => {
+    await otherController(`
+      import { claimWorktreeRun } from ${JSON.stringify(new URL("../run-leases.ts", import.meta.url).href)};
+      import { claimSessionRunStart, releaseSessionRunLease, releaseSessionRunStart } from ${runtimeUrl};
+      const id = ${JSON.stringify(worktreeId)};
+      const release = await claimWorktreeRun(id);
+      assert.ok(release);
+      assert.ok(await claimSessionRunStart("pending", id));
+      for (const expected of [["pending"], []]) {
+        const response = await fetch(${JSON.stringify(baseUrl + "?force=1")}, { method: "DELETE" });
+        assert.equal(response.status, 409);
+        assert.deepEqual((await response.json()).activeSessionIds, expected);
+        releaseSessionRunStart("pending");
+        await releaseSessionRunLease("pending");
+      }
+      await release();
+    `);
+    assert.equal((await fetch(baseUrl, { method: "DELETE" })).status, 200);
+  });
+});
+
+test("forced removal excludes first turns and resumes in another process throughout archive", async () => {
+  await withDeleteEnv(async ({ projectPath, homeDir }) => {
+    const scripts = path.join(projectPath, ".coding-orchestrator");
+    await fs.mkdir(scripts);
+    await fs.writeFile(path.join(scripts, "archive.sh"), `#!/bin/bash
+touch "${homeDir}/started"
+for i in {1..600}; do
+  if test -f "${homeDir}/finish"; then exit 0; fi
+  sleep 0.1
+done
+exit 1
+`, { mode: 0o755 });
+  }, async ({ homeDir, baseUrl, projectId, worktreeId }) => {
+    const deletion = fetch(baseUrl + "?force=1", { method: "DELETE" });
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!await fs.stat(path.join(homeDir, "started")).catch(() => null)) {
+        assert.ok(Date.now() < deadline, "archive did not start");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await otherController(`
+        import { handleSessionStream, advanceSessionQueueFromConsumer } from ${streamsUrl};
+        import { enqueue, listQueue } from ${JSON.stringify(new URL("../session-queue.ts", import.meta.url).href)};
+        const worktreeId = ${JSON.stringify(worktreeId)};
+        const message = await enqueue("queued", {
+          text: "wait", visibleText: "wait", provider: "anita", model: "",
+          mode: "default", attachmentIds: [], origin: "send",
+        });
+        await advanceSessionQueueFromConsumer(${JSON.stringify(projectId)}, worktreeId, "queued");
+        assert.deepEqual((await listQueue("queued")).map(item => item.id), [message.id]);
+        for (const resumeSessionId of [undefined, "remote"]) {
+          const req = { params: { projectId: ${JSON.stringify(projectId)} }, query: { worktreeId, resumeSessionId } };
+          let status;
+          await handleSessionStream(req, { status(code) { status = code; return this; }, json() {} });
+          assert.equal(status, 409);
+        }
+      `);
+    } finally {
+      await fs.writeFile(path.join(homeDir, "finish"), "");
+      assert.equal((await deletion).status, 200);
+    }
+  });
+});
+
+test("stale session, worktree run and deletion leases allow removal", async () => {
+  await withDeleteEnv(seedArchivedSession, async ({ baseUrl, homeDir, worktreeId }) => {
+    const queues = path.join(homeDir, "queues");
+    const dir = path.join(queues, "worktrees", worktreeId);
+    const old = new Date(Date.now() - 60_000);
+    for (const lease of [path.join(queues, "remote.run.lock"), path.join(dir, ".dead.run.lock"), path.join(dir, "delete.lock")]) {
+      await fs.mkdir(lease, { recursive: true });
+      await fs.utimes(lease, old, old);
+    }
+    assert.equal((await fetch(baseUrl, { method: "DELETE" })).status, 200);
+  });
+});
+
+test("task rollback preserves a published checkout and branch under a remote first turn", async () => {
+  await withDeleteEnv(async () => {}, async ({ projectId, projectPath, worktreeId, worktreePath }) => {
+    const { getProject } = await import("../projects.js");
+    const { getWorktree } = await import("../worktrees.js");
+    const { claimWorktreeRun } = await import("../run-leases.js");
+    const project = await getProject(projectId);
+    const worktree = await getWorktree(projectId, worktreeId);
+    assert.ok(project && worktree);
+
+    const release = await claimWorktreeRun(worktreeId);
+    assert.ok(release);
+    try {
+      await otherController(`
+        import { rollbackWorktreeCreate } from ${JSON.stringify(new URL("../../routes/worktrees.ts", import.meta.url).href)};
+        await rollbackWorktreeCreate(${JSON.stringify(project)}, ${JSON.stringify(worktree)}, true);
+      `);
+      await fs.access(path.join(worktreePath, "README.md"));
+      await runGit(projectPath, ["show-ref", "--verify", "refs/heads/issue-1"]);
+      assert.equal((await getWorktree(projectId, worktreeId))?.presence, "active");
+    } finally {
+      await release();
+    }
+
+    const { rollbackWorktreeCreate } = await import("../../routes/worktrees.js");
+    await rollbackWorktreeCreate(project, worktree, true);
+    await assert.rejects(fs.stat(worktreePath), { code: "ENOENT" });
+    await assert.rejects(runGit(projectPath, ["show-ref", "--verify", "refs/heads/issue-1"]));
+    assert.equal(await getWorktree(projectId, worktreeId, { includeRemoved: true }), null);
+  });
+});
+
+test("task rollback excludes a remote start before git removes the checkout", async () => {
+  await withDeleteEnv(async () => {}, async ({ homeDir, projectId, worktreeId, worktreePath }) => {
+    const { rollbackWorktreeCreate } = await import("../../routes/worktrees.js");
+    const { getProject } = await import("../projects.js");
+    const { getWorktree } = await import("../worktrees.js");
+    const project = await getProject(projectId);
+    const worktree = await getWorktree(projectId, worktreeId);
+    assert.ok(project && worktree);
+
+    // Probe from another process at the destructive boundary, then delegate
+    // to the real git. Check the result separately since rollback tolerates
+    // git failures and can fall back to recursive removal.
+    const result = path.join(homeDir, "start-status");
+    const originalPath = process.env.PATH;
+    await fs.writeFile(path.join(homeDir, "git"), `#!/bin/sh
+export PATH="\${PATH#*:}"
+if [ "$1 $2" = "worktree remove" ]; then
+  "${process.execPath}" --import "${import.meta.resolve("tsx")}" --input-type=module > "${result}" <<'NODE'
+import { handleSessionStream } from ${streamsUrl};
+const req = { params: { projectId: ${JSON.stringify(projectId)} }, query: { worktreeId: ${JSON.stringify(worktreeId)} } };
+await handleSessionStream(req, { status(code) { console.log(code); return this; }, json() {} });
+NODE
+fi
+exec git "$@"
+`, { mode: 0o755 });
+    try {
+      process.env.PATH = homeDir + path.delimiter + originalPath;
+      await rollbackWorktreeCreate(project, worktree, true);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+    assert.equal((await fs.readFile(result, "utf8")).trim(), "409");
+    await assert.rejects(fs.stat(worktreePath), { code: "ENOENT" });
+  });
+});
