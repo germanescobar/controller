@@ -110,7 +110,6 @@ import {
   listQueue,
   removeFromQueue,
   dequeueFirst,
-  beginQueuedDispatch,
   firstReadyQueuedMessage,
   nextQueuedMessage,
   deferQueuedMessage,
@@ -127,11 +126,21 @@ import { locateSessionById } from "../lib/session-locator.js";
 import { findTaskBySessionId, registerTaskCommentLaunch, reserveWorktreeTask } from "../lib/tasks.js";
 import {
   implicitTaskInput,
-  recordTaskSessionTurn,
   validateRequestedTask,
-  type TaskSessionTurn,
 } from "../lib/task-sessions.js";
 import type { Task } from "../../shared/tasks.js";
+import {
+  acknowledgeTurnDispatch,
+  attachedTurn,
+  beginTurnDispatch,
+  createSessionStartPersistence,
+  headlessTurn,
+  turnNotification,
+  turnSubmissionId,
+  type SessionStartOptions,
+  type TurnContext,
+  type VerificationTurn,
+} from "../lib/session-turn.js";
 import {
   CollisionError,
   findSessionCollisions,
@@ -793,7 +802,7 @@ sessionsRouter.get("/:projectId/git/pr", async (req, res) => {
 });
 
 // Stream a new session via SSE — must be before /:sessionId routes
-sessionsRouter.get("/:projectId/sessions/stream", handleSessionStream);
+sessionsRouter.get("/:projectId/sessions/stream", (req, res) => handleSessionStream(req, res));
 
 /*
  * Start a new session headlessly (issue #190).
@@ -946,7 +955,8 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
         // SSE handler.
         agentInactivityTimeoutMs: body.agentInactivityTimeoutMs,
       }),
-      shim.res
+      shim.res,
+      headlessTurn(),
     );
   } catch (error) {
     shim.fail(error instanceof Error ? error.message : String(error));
@@ -1487,12 +1497,12 @@ async function touchSession(cwd: string, sessionId: string) {
 /* A provider can report the same failure on stdout, process exit, and
  * promise rejection. Share one receipt between live and replayed output. */
 function createTurnFailureRecorder(
-  req: Request,
+  turn: TurnContext,
   cwd: string,
   send: (event: AgentStreamEvent) => void,
   persistSessionStart: (id: string, options: { unstarted: true }) => Promise<void>,
 ) {
-  const verification = verificationTurns.get(req);
+  const verification = turn.verification;
   let failed = false;
   return {
     get failed() { return failed; },
@@ -1502,7 +1512,7 @@ function createTurnFailureRecorder(
       // An attached composer needs an addressable transcript even when
       // the provider never allocated a thread. Headless starts still
       // reject the launch without claiming a session or its reserved task.
-      if (!sessionId && req.method === "GET") {
+      if (!sessionId && turn.attached) {
         sessionId = randomUUID();
         try {
           await persistSessionStart(sessionId, { unstarted: true });
@@ -1528,7 +1538,7 @@ function createTurnFailureRecorder(
         await appendEvent(cwd, sessionId, {
           id, sessionId, timestamp, type: "run.failed", data: { error: text, verificationId: verification?.message.id },
         });
-        await acknowledgeDispatch(req);
+        await acknowledgeTurnDispatch(turn);
       } catch (error) {
         console.error(`[session] Could not save failure for ${sessionId}:`, error);
       }
@@ -1545,7 +1555,8 @@ function createTurnFailureRecorder(
  */
 export async function handleSessionStream(
   req: Request<{ projectId: string }>,
-  res: Response
+  res: Response,
+  turn: TurnContext = attachedTurn(),
 ) {
   const sessionId = req.query.resumeSessionId;
   const claimed = typeof sessionId === "string" && sessionId.length > 0;
@@ -1565,7 +1576,7 @@ export async function handleSessionStream(
       res.status(409).json({ error: "Worktree removal in progress" });
       return;
     }
-    await startSessionStream(req, res, releaseWorktree);
+    await startSessionStream(req, res, turn, releaseWorktree);
   } finally {
     if (claimed) {
       releaseSessionRunStart(sessionId);
@@ -1582,11 +1593,12 @@ interface SessionLaunch {
 async function startSessionStream(
   req: Request<{ projectId: string }>,
   res: Response,
+  turn: TurnContext,
   releaseWorktree?: () => Promise<void>,
 ) {
   const launch: SessionLaunch = { releaseWorktree };
   try {
-    await launchSessionStream(req, res, launch);
+    await launchSessionStream(req, res, turn, launch);
   } finally {
     // Codex awaits the turn here. CLI providers transfer cleanup to their
     // child handlers because the stream returns before run.started.
@@ -1598,6 +1610,7 @@ async function startSessionStream(
 async function launchSessionStream(
   req: Request<{ projectId: string }>,
   res: Response,
+  turn: TurnContext,
   launch: SessionLaunch,
 ) {
   const project = await getProject(req.params.projectId);
@@ -1656,9 +1669,9 @@ async function launchSessionStream(
     }
   }
 
-  const verification = verificationTurns.get(req);
-  const reply = queuedTurns.get(req)?.reply;
-  const notification = verification?.message.verification?.notify ? verification : undefined;
+  const verification = turn.verification;
+  const reply = turn.queued?.reply;
+  const notification = turnNotification(turn);
   const message = typeof req.query.message === "string" ? req.query.message : "";
   // `historyText` overrides the text the persistence layer records
   // as the user_message event. The branch route sets this to the
@@ -1953,7 +1966,7 @@ async function launchSessionStream(
   // turn with attachments. This preserves its approval policy and avoids
   // competing writers when an existing thread is resumed.
   if (providerId === "codex") {
-    await streamCodexPlanSession(req, res, {
+    await streamCodexPlanSession(req, res, turn, {
       worktreePath: worktree.path,
       worktreeId: worktree.id,
       projectId: req.params.projectId,
@@ -2038,7 +2051,7 @@ async function launchSessionStream(
   const commentLaunch = controllerSessionId ? undefined : registerTaskCommentLaunch(requestedTaskId);
   let child: ReturnType<typeof provider.spawn>;
   try {
-    await beginDispatch(req);
+    await beginTurnDispatch(turn);
     child = provider.spawn({
       message: agentMessage,
       cwd: worktree.path,
@@ -2076,7 +2089,7 @@ async function launchSessionStream(
   }
   if (controllerSessionId) {
     markSessionActive(controllerSessionId, {
-      submissionId: activeSubmissionId(req),
+      submissionId: turnSubmissionId(turn),
       provider: providerId,
       child,
       metadata: {
@@ -2097,10 +2110,9 @@ async function launchSessionStream(
   // reports it at `run.started`.
   let streamSessionId = controllerSessionId ?? "";
   const recordTurn = createTurnRecorder(providerId, { projectId: req.params.projectId, worktreeId: worktree.id });
-  let userMessageWritten = false;
   let pausedForClaudeUserInput = false;
   let runTerminated = false;
-  const failures = createTurnFailureRecorder(req, worktree.path, sendAgentEvent, persistSessionStart);
+  const failures = createTurnFailureRecorder(turn, worktree.path, sendAgentEvent, persistSessionStart);
   // True when the most recent terminal event we streamed was
   // `run.cancelled` (i.e. Anita exited cleanly with code 130 after a
   // cooperative abort). When the child then closes with a non-zero
@@ -2167,84 +2179,9 @@ async function launchSessionStream(
   }
 
   /** Write the user message + create/update session file once we know the sessionId. */
-  async function persistSessionStart(
-    sessionId: string,
-    options: { providerThreadId?: string; unstarted?: true } = {}
-  ) {
+  async function persistSessionStart(sessionId: string, options: SessionStartOptions = {}) {
     streamSessionId = sessionId;
-    if (controllerSessionId) await clearQueuePause(sessionId);
-    markSessionActive(sessionId, {
-      submissionId: activeSubmissionId(req),
-      provider: providerId,
-      child,
-      metadata: {
-        projectId: req.params.projectId, worktreeId,
-        isCoordinator: project?.coordinatorSessionId === sessionId,
-      },
-    });
-    // Always write a user_message event so attachments persist for reloaded
-    // sessions. Some providers (e.g. Anita) also write their own user_message
-    // event with empty attachments; the GET /events endpoint collapses
-    // consecutive duplicates with the same text.
-    if (!userMessageWritten && !notification) {
-      const skillMarker = parseSkillMarker(historyText);
-      await appendEvent(worktreePath, sessionId, {
-        id: randomUUID(),
-        sessionId,
-        timestamp: new Date().toISOString(),
-        type: "user_message",
-        data: {
-          origin: verification?.message.origin ?? queuedTurns.get(req)?.message.origin ?? "user",
-          text: historyText,
-          submissionId: activeSubmissionId(req),
-          ...(skillMarker ? { skillName: skillMarker.skillName } : {}),
-          attachments: attachments.map((attachment) =>
-            attachmentPublicMetadata(req.params.projectId, worktreeId, attachment)
-          ),
-        },
-      });
-      userMessageWritten = true;
-    }
-    const now = new Date().toISOString();
-    const { existing, title } = await saveSession(worktreePath, {
-      id: sessionId,
-      title: requestedTitle ?? deriveAutoTitle(historyText),
-      workingDirectory: worktreePath,
-      worktreeId,
-      model,
-      reasoningEffort,
-      serviceTier,
-      provider: providerId,
-      mode,
-      messages: [],
-      parentId,
-      createdAt: now,
-      lastActiveAt: now,
-      unstarted: options.unstarted,
-      providerThreadId: options.providerThreadId,
-      status: "active",
-      agentInactivityTimeoutMs: inactivityTimeoutExplicitlySupplied ? inactivityTimeoutMs : undefined,
-    });
-    await recordTaskTurnSafely({
-      projectId: req.params.projectId,
-      worktree: boundWorktree,
-      sessionId,
-      isNewSession: !existing,
-      requestedTaskId,
-      parentSessionId: existing?.parentId ?? parentId,
-      title,
-      firstMessage: historyText,
-    });
-    commentLaunch?.bind(sessionId);
-    // Notify other clients (sidebar in another window) about the new
-    // session so they can add it to the tree without polling. Only
-    // emitted for brand-new sessions — resumed sessions don't need a
-    // sidebar insert (issue #210).
-    if (!existing) {
-      emitSessionAdded(req.params.projectId, worktreeId, sessionId);
-    } else if (existing.provider !== providerId && project?.coordinatorSessionId === sessionId) {
-      emitProjectEvent({ type: "coordinator_activity", projectId: req.params.projectId });
-    }
+    await sessionStart.persist(sessionId, options);
   }
 
   /**
@@ -2315,6 +2252,31 @@ async function launchSessionStream(
           )?.agentInactivityTimeoutMs
         : undefined,
   });
+  const sessionStart = createSessionStartPersistence({
+    turn,
+    projectId: req.params.projectId,
+    worktree: boundWorktree,
+    provider: providerId,
+    historyText,
+    attachments: attachments.map((attachment) =>
+      attachmentPublicMetadata(req.params.projectId, worktreeId, attachment)
+    ),
+    controllerSessionId,
+    requestedTaskId,
+    record: {
+      title: requestedTitle ?? deriveAutoTitle(historyText),
+      parentId,
+      model,
+      reasoningEffort,
+      serviceTier,
+      mode,
+      agentInactivityTimeoutMs: inactivityTimeoutExplicitlySupplied ? inactivityTimeoutMs : undefined,
+    },
+    isCoordinator: (id) => project?.coordinatorSessionId === id,
+    child: () => child,
+    commentLaunch: () => commentLaunch,
+  });
+
   let heartbeat: NodeJS.Timeout | undefined;
   let watchdog: NodeJS.Timeout | undefined;
   let watchdogFired = false;
@@ -2468,7 +2430,7 @@ async function launchSessionStream(
           ? event.sessionId
           : undefined,
       });
-      await acknowledgeDispatch(req);
+      await acknowledgeTurnDispatch(turn);
     } else if (event.type === "run.completed" || event.type === "run.cancelled") {
       runTerminated = true;
       runCancelled ||= event.type === "run.cancelled";
@@ -2594,7 +2556,7 @@ async function launchSessionStream(
           !failures.failed &&
           !runCancelled &&
           !pausedForClaudeUserInput &&
-          (streamSessionId || req.method === "GET")
+          (streamSessionId || turn.attached)
         ) {
           const errorText =
             signal
@@ -2687,14 +2649,6 @@ async function launchSessionStream(
  * discarding req/res shims. Each headless run advances the queue again on
  * completion, so the whole queue drains one-at-a-time without a client.
  */
-interface VerificationTurn {
-  message: QueuedMessage;
-  text?: string;
-  finalized?: boolean;
-}
-
-const verificationTurns = new WeakMap<Request, VerificationTurn>();
-
 async function finishVerificationTurn(turn: VerificationTurn, projectId: string, worktreeId: string,
   cwd: string, sessionId: string, outcome: "completed" | "failed" | "paused"): Promise<void> {
   try {
@@ -2712,25 +2666,6 @@ async function finishVerificationTurn(turn: VerificationTurn, projectId: string,
   } catch (error) {
     console.error(`[task verification] failed to finalize turn ${turn.message.id}:`, error);
   }
-}
-
-const queuedTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage; reply?: ReturnType<typeof coordinatorTurn> }>();
-
-async function beginDispatch(req: Request) {
-  const queued = queuedTurns.get(req);
-  if (queued) await beginQueuedDispatch(queued.sessionId, queued.message.id);
-}
-
-async function acknowledgeDispatch(req: Request) {
-  const queued = queuedTurns.get(req);
-  if (!queued) return;
-  await removeFromQueue(queued.sessionId, queued.message.id, { acknowledge: true });
-  queuedTurns.delete(req);
-}
-
-function activeSubmissionId(req: Request) {
-  const message = queuedTurns.get(req)?.message;
-  return message?.origin === "user" ? message.submissionId : undefined;
 }
 
 // Held failures are managed from the Task tab, not the removable send queue.
@@ -2789,6 +2724,9 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
   const request = makeHeadlessStreamRequest(projectId, worktreeId, sessionId, next);
   const verification: VerificationTurn | undefined = next.verification ? { message: next } : undefined;
   const reply = !verification ? coordinatorTurn(sessionId, next.id, next.provider) : undefined;
+  const turn = verification
+    ? headlessTurn({ verification })
+    : headlessTurn({ queued: { sessionId, message: next, reply } });
   try {
     if (verification) {
       const worktree = await resolveWorktree(projectId, worktreeId);
@@ -2800,11 +2738,8 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
         await advanceSessionQueue(projectId, worktreeId, sessionId);
         return;
       }
-      verificationTurns.set(request, verification);
-    } else {
-      queuedTurns.set(request, { sessionId, message: next, reply });
     }
-    await startSessionStream(request, sink.res);
+    await startSessionStream(request, sink.res, turn);
   } catch (error) {
     if (error instanceof CodexWriterConflictError && next.provider === "codex") {
       reply?.deferred();
@@ -2842,7 +2777,7 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
   // a permanently-broken item would otherwise retry forever.
   markSessionInactive(sessionId);
   if (!await recordQueueAdvanceFailure(projectId, worktreeId, sessionId, next, launchError ?? sink.error())) return;
-  await acknowledgeDispatch(request);
+  await acknowledgeTurnDispatch(turn);
   await advanceSessionQueue(projectId, worktreeId, sessionId);
 }
 
@@ -3051,6 +2986,7 @@ function makeHeadlessStreamResponse(): {
 async function streamCodexPlanSession(
   req: Request,
   res: Response,
+  turn: TurnContext,
   options: {
     worktreePath: string;
     worktreeId: string;
@@ -3139,16 +3075,15 @@ async function streamCodexPlanSession(
     Connection: "keep-alive",
   });
 
-  const verification = verificationTurns.get(req);
-  const reply = queuedTurns.get(req)?.reply;
-  const notification = verification?.message.verification?.notify ? verification : undefined;
+  const verification = turn.verification;
+  const reply = turn.queued?.reply;
+  const notification = turnNotification(turn);
   let clientConnected = true;
   // Keyed by the Controller id, not the provider thread id — they
   // differ on a branched session (issue #382).
   let streamSessionId = controllerSessionId ?? "";
   const recordTurn = createTurnRecorder(providerId, { projectId, worktreeId });
-  let userMessageWritten = false;
-  const failures = createTurnFailureRecorder(req, worktreePath, sendAgentEvent, persistSessionStart);
+  const failures = createTurnFailureRecorder(turn, worktreePath, sendAgentEvent, persistSessionStart);
   let finished = false;
   let eventProcessing = Promise.resolve();
 
@@ -3198,77 +3133,34 @@ async function streamCodexPlanSession(
     });
   }
 
-  async function persistSessionStart(
-    sessionId: string,
-    startOptions: { providerThreadId?: string; unstarted?: true } = {}
-  ) {
-    streamSessionId = sessionId;
-    if (controllerSessionId) await clearQueuePause(sessionId);
-    markSessionActive(sessionId, {
-      submissionId: activeSubmissionId(req),
-      provider: providerId,
-      metadata: { projectId, worktreeId, isCoordinator },
-    });
-    if (!userMessageWritten && !notification) {
-      const skillMarker = parseSkillMarker(historyText);
-      await appendEvent(worktreePath, sessionId, {
-        id: randomUUID(),
-        sessionId,
-        timestamp: new Date().toISOString(),
-        type: "user_message",
-        data: {
-          origin: verification?.message.origin ?? queuedTurns.get(req)?.message.origin ?? "user",
-          text: historyText,
-          submissionId: activeSubmissionId(req),
-          ...(skillMarker ? { skillName: skillMarker.skillName } : {}),
-          attachments: attachments.map((attachment) =>
-            attachmentPublicMetadata(projectId, worktreeId, attachment)
-          ),
-        },
-      });
-      userMessageWritten = true;
-    }
-
-    // A startup rejection can record the submitted message without ever
-    // creating a provider thread. Keep the unstarted session for retry.
-    if (branchedFirstTurn && !startOptions.providerThreadId) return;
-
-    const now = new Date().toISOString();
-    const { existing, title } = await saveSession(worktreePath, {
-      id: sessionId,
+  const sessionStart = createSessionStartPersistence({
+    turn,
+    projectId,
+    worktree,
+    provider: providerId,
+    historyText,
+    attachments: attachments.map((attachment) =>
+      attachmentPublicMetadata(projectId, worktreeId, attachment)
+    ),
+    controllerSessionId,
+    branchedFirstTurn,
+    requestedTaskId,
+    record: {
       title: requestedTitle ?? deriveAutoTitle(historyText),
-      workingDirectory: worktreePath,
-      worktreeId,
+      parentId,
       model,
       reasoningEffort,
       serviceTier,
-      provider: providerId,
       mode,
-      messages: [],
-      parentId,
-      createdAt: now,
-      lastActiveAt: now,
-      unstarted: startOptions.unstarted,
-      providerThreadId: startOptions.providerThreadId,
-      status: "active",
       agentInactivityTimeoutMs: inactivityTimeoutExplicitlySupplied ? inactivityTimeoutMs : undefined,
-    });
-    await recordTaskTurnSafely({
-      projectId,
-      worktree,
-      sessionId,
-      isNewSession: !existing,
-      requestedTaskId,
-      parentSessionId: existing?.parentId ?? parentId,
-      title,
-      firstMessage: historyText,
-    });
-    commentLaunch?.bind(sessionId);
-    if (!existing) {
-      emitSessionAdded(projectId, worktreeId, sessionId);
-    } else if (existing.provider !== providerId && (await getProject(projectId))?.coordinatorSessionId === sessionId) {
-      emitProjectEvent({ type: "coordinator_activity", projectId });
-    }
+    },
+    isCoordinator: () => isCoordinator,
+    commentLaunch: () => commentLaunch,
+  });
+
+  async function persistSessionStart(sessionId: string, startOptions: SessionStartOptions = {}) {
+    streamSessionId = sessionId;
+    await sessionStart.persist(sessionId, startOptions);
   }
 
   /* Append a persisted event; awaited via the chain to keep file order. */
@@ -3317,7 +3209,7 @@ async function streamCodexPlanSession(
           // Startup rejection also calls persistSessionStart to echo the
           // message. Only a persisted start (including the thread ID) or
           // the failure recorder's durable run.failed can retire the claim.
-          await acknowledgeDispatch(req);
+          await acknowledgeTurnDispatch(turn);
         } else if (
           event.type !== "run.completed" &&
           event.type !== "thread.status" &&
@@ -3349,8 +3241,8 @@ async function streamCodexPlanSession(
 
   try {
     const apiKeyEnv = await getApiKeyEnvVars();
-    await beginDispatch(req);
-    const turn = await codexAppServerManager.startPlanTurn(
+    await beginTurnDispatch(turn);
+    const planTurn = await codexAppServerManager.startPlanTurn(
       {
         message,
         cwd: worktreePath,
@@ -3378,18 +3270,18 @@ async function streamCodexPlanSession(
       },
       handleEvent
     );
-    await turn.done;
+    await planTurn.done;
     await eventProcessing;
     await finishStream(failures.failed ? 1 : 0);
   } catch (error) {
     await eventProcessing;
-    if (!failures.failed && error instanceof CodexWriterConflictError && (queuedTurns.has(req) || verification) && !userMessageWritten) {
+    if (!failures.failed && error instanceof CodexWriterConflictError && (turn.queued || verification) && !sessionStart.userMessageWritten) {
       res.end();
       throw error;
     }
     if (!finished) {
       const text = error instanceof Error ? error.message : String(error);
-      if (!failures.failed && !notification && streamSessionId && !userMessageWritten) {
+      if (!failures.failed && !notification && streamSessionId && !sessionStart.userMessageWritten) {
         try {
           await persistSessionStart(streamSessionId);
         } catch (persistError) {
@@ -3401,22 +3293,6 @@ async function streamCodexPlanSession(
     }
   } finally {
     commentLaunch?.close();
-  }
-}
-
-/*
- * Keep the task board in step with a turn start (attach, auto-create, or
- * reopen). A task bookkeeping failure must not fail the user's turn, so it
- * is logged with enough context to repair the task by hand.
- */
-async function recordTaskTurnSafely(turn: TaskSessionTurn): Promise<void> {
-  try {
-    await recordTaskSessionTurn(turn);
-  } catch (error) {
-    console.error(
-      `[tasks] Failed to record turn (session=${turn.sessionId}, worktree=${turn.worktree.id}, task=${turn.requestedTaskId ?? "-"}):`,
-      error
-    );
   }
 }
 
