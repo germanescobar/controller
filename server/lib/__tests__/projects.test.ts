@@ -277,6 +277,84 @@ test("findProjectByPath picks the most specific project (longest-prefix match)",
   });
 });
 
+test("failed setup retries leave the registry readable and register once after repair", async () => {
+  await withSandbox(async ({ projectPath }) => {
+    const setup = scriptPath(projectPath, "setup.sh");
+    await fs.mkdir(setup, { recursive: true });
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(
+        addProject("demo", projectPath, "install", "start"),
+        /not registered.*setup\.sh.*EISDIR/
+      );
+      assert.deepEqual(await getProjects(), []);
+      assert.equal(existsSync(scriptPath(projectPath, "run.sh")), false);
+    }
+    await fs.rmdir(setup);
+    const project = await addProject("demo", projectPath, "install", "start");
+    assert.deepEqual(await getProjects(), [project]);
+  });
+});
+
+test("run.sh failure reports the completed write and retry can keep setup.sh", async () => {
+  await withSandbox(async ({ projectPath }) => {
+    const run = scriptPath(projectPath, "run.sh");
+    await fs.mkdir(run, { recursive: true });
+    await assert.rejects(
+      addProject("demo", projectPath, "install", "start"),
+      /not registered.*Wrote setup\.sh.*run\.sh.*EISDIR/
+    );
+    assert.deepEqual(await getProjects(), []);
+    assert.match(await fs.readFile(scriptPath(projectPath, "setup.sh"), "utf8"), /install/);
+    await fs.rmdir(run);
+    const project = await addProject("demo", projectPath, "", "start");
+    assert.equal(project.setupCommands, "install");
+    assert.equal(project.runCommands, "start");
+    assert.deepEqual(await getProjects(), [project]);
+  });
+});
+
+test("retry repairs an existing registration through its symlink without replacing metadata", async () => {
+  await withSandbox(async ({ home, projectPath }) => {
+    const alias = path.join(home, "alias");
+    await fs.symlink(projectPath, alias, "dir");
+    const record = {
+      id: "old",
+      name: "original",
+      path: alias,
+      createdAt: "2026-01-01",
+      coordinatorSessionId: "coordinator",
+    };
+    await fs.writeFile(path.join(home, "projects.json"), JSON.stringify([record]));
+    const setup = scriptPath(projectPath, "setup.sh");
+    await fs.mkdir(setup, { recursive: true });
+    await assert.rejects(addProject("retry", projectPath, "install"), /remains registered.*setup\.sh/);
+    await fs.rmdir(setup);
+    const repaired = await addProject("retry", projectPath, "install");
+    assert.deepEqual(repaired, { ...record, setupCommands: "install", runCommands: undefined });
+    assert.deepEqual(await getProjects(), [repaired]);
+  });
+});
+
+test("concurrent submissions through checkout aliases share one identity and coherent scripts", async () => {
+  await withSandbox(async ({ home, projectPath }) => {
+    const alias = path.join(home, "alias");
+    await fs.symlink(projectPath, alias, "dir");
+    const added = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        addProject(`p${i}`, i % 2 ? alias : projectPath, `install ${i}`, `start ${i}`)
+      )
+    );
+    for (const [i, project] of added.entries()) {
+      assert.equal(project.id, added[0].id);
+      assert.equal(project.name, added[0].name);
+      assert.equal(project.createdAt, added[0].createdAt);
+      assert.equal(project.setupCommands, `install ${i}`);
+      assert.equal(project.runCommands, `start ${i}`);
+    }
+    assert.deepEqual((await getProjects()).map((p) => p.id), [added[0].id]);
+  });
+});
+
 test("addProject refuses to overwrite a corrupt registry with a single entry", async () => {
   await withSandbox(async ({ home, projectPath }) => {
     // Simulates a crash mid-write that left `projects.json` truncated
@@ -294,11 +372,11 @@ test("addProject recovers a corrupt registry from its backup", async () => {
   await withSandbox(async ({ home, projectPath }) => {
     const first = await addProject("first", projectPath);
     // The second write mirrors the one-project registry into `.bak`.
-    const second = await addProject("second", projectPath);
+    const second = await addProject("second", path.join(projectPath, "second"));
     const registryFile = path.join(home, "projects.json");
     await fs.writeFile(registryFile, "{ not json");
 
-    const third = await addProject("third", projectPath);
+    const third = await addProject("third", path.join(projectPath, "third"));
 
     const ids = JSON.parse(await fs.readFile(registryFile, "utf-8")).map(
       (p: { id: string }) => p.id
@@ -308,10 +386,10 @@ test("addProject recovers a corrupt registry from its backup", async () => {
   });
 });
 
-test("concurrent addProject calls all persist", async () => {
+test("concurrent addProject calls for distinct paths all persist", async () => {
   await withSandbox(async ({ projectPath }) => {
     const added = await Promise.all(
-      Array.from({ length: 10 }, (_, i) => addProject(`p${i}`, projectPath))
+      Array.from({ length: 10 }, (_, i) => addProject(`p${i}`, path.join(projectPath, `p${i}`)))
     );
 
     const ids = (await getProjects()).map((p) => p.id).sort();
@@ -340,13 +418,13 @@ test("reading strips legacy command keys and the next write persists the strippe
 test("repairing a wrong-shape registry from .bak keeps the backup intact", async () => {
   await withSandbox(async ({ home, projectPath }) => {
     const first = await addProject("first", projectPath);
-    await addProject("second", projectPath);
+    await addProject("second", path.join(projectPath, "second"));
     const registryFile = path.join(home, "projects.json");
     const backupFile = `${registryFile}.bak`;
     // Valid JSON, but not a registry — `validateRecords` rejects it.
     await fs.writeFile(registryFile, "{}");
 
-    await addProject("third", projectPath);
+    await addProject("third", path.join(projectPath, "third"));
 
     const backupIds = JSON.parse(await fs.readFile(backupFile, "utf-8")).map(
       (p: { id: string }) => p.id

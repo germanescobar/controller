@@ -102,27 +102,68 @@ export async function findProjectByPath(targetPath: string): Promise<Project | n
   return best;
 }
 
+// Keep accepting paths that don't exist yet and tolerate offline checkouts
+// in older registries. Compare physical paths without changing stored aliases.
+async function checkoutPath(value: string, registered = false): Promise<string> {
+  try {
+    return await fs.realpath(value);
+  } catch (error) {
+    if (registered || (error as NodeJS.ErrnoException).code === "ENOENT") return path.resolve(value);
+    throw error;
+  }
+}
+
 export async function addProject(
   name: string,
   projectPath: string,
   setupCommands?: string,
   runCommands?: string
 ): Promise<Project> {
-  const record: ProjectRecord = {
-    id: uuidv4(),
-    name,
-    path: projectPath,
-    createdAt: new Date().toISOString(),
-  };
-  await withProjectRegistry(async (records) => {
-    records.push(record);
+  const file = projectsFile();
+  // Serialize the script pair as well as registration. A failed write or
+  // readback must never publish a record that breaks getProjects().
+  return withLock(file, async () => {
+    const records = await readRecords();
+    const checkout = await checkoutPath(projectPath);
+    const paths = await Promise.all(records.map((p) => checkoutPath(p.path, true)));
+    const existing = records[paths.indexOf(checkout)];
+    const record = existing ?? {
+      id: uuidv4(),
+      name,
+      path: projectPath,
+      createdAt: new Date().toISOString(),
+    };
+
+    const written: string[] = [];
+    let step = "prepare project scripts";
+    try {
+      const scripts = [
+        ["setup.sh", setupCommands],
+        ["run.sh", runCommands],
+      ] as const;
+      for (const [fileName, commands] of scripts) {
+        // Blank onboarding fields leave repository scripts untouched.
+        if (!commands?.trim()) continue;
+        step = `write ${fileName}`;
+        await syncScript(record.path, fileName, commands);
+        written.push(fileName);
+      }
+      step = "read project scripts";
+      const project = await hydrate(record);
+      if (!existing) {
+        step = "save the project registry";
+        await writeJsonRegistry(file, [...records, record], { validate: validateRecords });
+      }
+      return project;
+    } catch (cause) {
+      const status = existing ? "Project remains registered." : "Project was not registered.";
+      const progress = written.length ? ` Wrote ${written.join(" and ")}.` : "";
+      throw new Error(
+        `${status}${progress} Could not ${step}. ${(cause as Error).message} Fix the problem and retry.`,
+        { cause }
+      );
+    }
   });
-  // Only write supplied commands. A blank field on creation means "leave it
-  // alone" — never the delete branch of syncScript, which would clobber a
-  // script that already exists in an onboarded repo.
-  if (setupCommands?.trim()) await syncScript(projectPath, "setup.sh", setupCommands);
-  if (runCommands?.trim()) await syncScript(projectPath, "run.sh", runCommands);
-  return hydrate(record);
 }
 
 export async function updateProject(
