@@ -32,9 +32,10 @@ const CHUNK = 64 * 1024;
 const isEventEnvelope = ${isEventEnvelope.toString()};
 
 // Returns { line, incomplete } where line is the newest record in [0, end)
-// whose top-level id is before, or null when none exists.
-function find(file, end, before) {
-  const fd = fs.openSync(file, "r");
+// whose top-level id is before, or null when none exists. Reads through the caller's open descriptor (worker threads share the
+// process fd table) so the scan and the page read see the same file even
+// if the path is unlinked and recreated mid-request. The caller owns fd.
+function find(fd, end, before) {
   let incomplete = false;
   const check = (bytes, start) => {
     const text = bytes.toString("utf8");
@@ -44,34 +45,30 @@ function find(file, end, before) {
     if (!isEventEnvelope(event)) { incomplete = true; return null; }
     return event.id === before ? { start, end: start + bytes.length } : null;
   };
-  try {
-    let position = end;
-    let pending = Buffer.alloc(0);
-    while (position > 0) {
-      const size = Math.min(position, CHUNK);
-      position -= size;
-      const chunk = Buffer.allocUnsafe(size);
-      if (fs.readSync(fd, chunk, 0, size, position) !== size) throw new Error("Short read of session history");
-      const bytes = pending.length ? Buffer.concat([chunk, pending]) : chunk;
-      let stop = bytes.length;
-      while (stop > 0) {
-        const newline = bytes.lastIndexOf(10, stop - 1);
-        if (newline < 0) break;
-        const line = check(bytes.subarray(newline + 1, stop), position + newline + 1);
-        if (line) return { line, incomplete };
-        stop = newline;
-      }
-      pending = bytes.subarray(0, stop);
+  let position = end;
+  let pending = Buffer.alloc(0);
+  while (position > 0) {
+    const size = Math.min(position, CHUNK);
+    position -= size;
+    const chunk = Buffer.allocUnsafe(size);
+    if (fs.readSync(fd, chunk, 0, size, position) !== size) throw new Error("Short read of session history");
+    const bytes = pending.length ? Buffer.concat([chunk, pending]) : chunk;
+    let stop = bytes.length;
+    while (stop > 0) {
+      const newline = bytes.lastIndexOf(10, stop - 1);
+      if (newline < 0) break;
+      const line = check(bytes.subarray(newline + 1, stop), position + newline + 1);
+      if (line) return { line, incomplete };
+      stop = newline;
     }
-    return { line: check(pending, 0), incomplete };
-  } finally {
-    fs.closeSync(fd);
+    pending = bytes.subarray(0, stop);
   }
+  return { line: check(pending, 0), incomplete };
 }
 
-parentPort.on("message", ({ id, file, end, before }) => {
+parentPort.on("message", ({ id, fd, end, before }) => {
   try {
-    parentPort.postMessage({ id, result: find(file, end, before) });
+    parentPort.postMessage({ id, result: find(fd, end, before) });
   } catch (error) {
     parentPort.postMessage({ id, error: String(error && error.message || error), code: error && error.code });
   }
@@ -123,15 +120,16 @@ export function currentCursorScanWorker(): Worker | undefined {
 /**
  * Byte range of the newest valid event in `[0, end)` whose top-level id is
  * `before` (null when none exists), plus whether any record scanned to find
- * it was damaged. `end` must be a line boundary.
+ * it was damaged. `end` must be a line boundary. `fd` is an open descriptor
+ * that the caller must keep open until the returned promise settles.
  */
-export function findCursorLine(file: string, end: number, before: string): Promise<CursorScan> {
+export function findCursorLine(fd: number, end: number, before: string): Promise<CursorScan> {
   const { worker, pending } = scanner();
   const id = nextId++;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
     // Keep the process alive only while a scan is outstanding.
     worker.ref();
-    worker.postMessage({ id, file, end, before });
+    worker.postMessage({ id, fd, end, before });
   });
 }

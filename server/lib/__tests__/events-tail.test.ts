@@ -398,9 +398,10 @@ test("a cursor id straddling the 64KiB scan window and very long ids are found",
 test("a failed scanner's late exit cannot reject requests sent to its replacement", async () => {
   await withTempProject(async (dir) => {
     const events = Array.from({ length: 10 }, (_, i) => makeEvent(i));
-    const file = writeEvents(dir, "s-tail", events);
-    const { statSync } = await import("node:fs");
-    const size = statSync(file).size;
+    const path0 = writeEvents(dir, "s-tail", events);
+    const { openSync, closeSync, statSync } = await import("node:fs");
+    const size = statSync(path0).size;
+    const file = openSync(path0, "r");
     const start = Buffer.byteLength(events.slice(0, 5).map(e => JSON.stringify(e) + "\n").join(""));
     const anchor = { line: { start, end: start + Buffer.byteLength(JSON.stringify(events[5])) }, incomplete: false };
     assert.deepEqual(await findCursorLine(file, size, "evt-5"), anchor);
@@ -417,6 +418,36 @@ test("a failed scanner's late exit cannot reject requests sent to its replacemen
     failed.emit("exit", 1);
     assert.deepEqual(await retried, anchor);
     assert.equal(currentCursorScanWorker(), replacement);
+    closeSync(file);
     assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 2, before: "evt-5" }), events.slice(3, 5));
+  });
+});
+
+test("a transcript replaced mid-request is paged from the file that was opened", async () => {
+  await withTempProject(async (dir) => {
+    // Equal-size transcripts so byte offsets from one are valid in the other.
+    const original = [makeEvent(1, { id: "older" }), makeEvent(2, { id: "other" }), makeEvent(3, { id: "third" })];
+    const replacement = [makeEvent(1, { id: "newer" }), makeEvent(2, { id: "stale" }), makeEvent(3, { id: "third" })];
+    const file = writeEvents(dir, "s-tail", original);
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 1, before: "third" }), [original[1]]);
+    const worker = currentCursorScanWorker();
+    assert.ok(worker);
+    const { unlinkSync } = await import("node:fs");
+    const post = worker.postMessage.bind(worker);
+    // Unlink and recreate the path after the main thread opened it but
+    // before the worker scans (as collision repair plus appendEvent can).
+    worker.postMessage = (message: unknown) => {
+      worker.postMessage = post;
+      unlinkSync(file);
+      writeEvents(dir, "s-tail", replacement);
+      post(message);
+    };
+    try {
+      assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "stale" }), { events: [], incomplete: false });
+    } finally {
+      worker.postMessage = post;
+    }
+    // Later requests see the replacement coherently.
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 1, before: "stale" }), [replacement[0]]);
   });
 });

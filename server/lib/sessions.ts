@@ -663,7 +663,7 @@ export async function readEventHistoryTail(
   try {
     let position = (await file.stat()).size;
     if (before !== undefined) {
-      const scan = await locateAnchor(filePath, position, before);
+      const scan = await locateAnchor(file.fd, position, before);
       if (scan.incomplete) history.incomplete = true;
       if (scan.start === undefined) return history;
       position = scan.start;
@@ -692,16 +692,9 @@ export async function readEventHistoryTail(
 }
 
 /* Start offset of the newest valid event whose top-level id is `before`. */
-async function locateAnchor(
-  filePath: string, end: number, before: string
-): Promise<{ start?: number; incomplete: boolean }> {
-  try {
-    const { line, incomplete } = await findCursorLine(filePath, end, before);
-    return { start: line?.start, incomplete };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { incomplete: false };
-    throw error;
-  }
+async function locateAnchor(fd: number, end: number, before: string): Promise<{ start?: number; incomplete: boolean }> {
+  const { line, incomplete } = await findCursorLine(fd, end, before);
+  return { start: line?.start, incomplete };
 }
 
 /**
