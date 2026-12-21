@@ -15,6 +15,7 @@ import {
   worktreeNotFoundPayload,
   type Worktree,
 } from "../lib/worktrees.js";
+import { claimWorktreeRun } from "../lib/run-leases.js";
 import { isSafeId, projectStoreDir } from "../lib/paths.js";
 import { rejectUnsafeIdParam } from "./safe-id-param.js";
 import {
@@ -1542,12 +1543,23 @@ export async function handleSessionStream(
 ) {
   const sessionId = req.query.resumeSessionId;
   const claimed = typeof sessionId === "string" && sessionId.length > 0;
-  if (claimed && !await claimSessionRunStart(sessionId)) {
-    res.status(409).json({ error: "A run is already active for this session" });
+  const requested = req.query.worktreeId;
+  const worktreeId = Array.isArray(requested) ? requested[0] : requested;
+  if (worktreeId && (typeof worktreeId !== "string" || !isSafeId(worktreeId))) {
+    res.status(400).json({ error: "Invalid worktree id" });
+    return;
+  }
+  if (claimed && !await claimSessionRunStart(sessionId, worktreeId)) {
+    res.status(409).json({ error: "A run is already active for this session or its worktree is being removed" });
     return;
   }
   try {
-    await startSessionStream(req, res);
+    const releaseWorktree = !claimed && worktreeId ? await claimWorktreeRun(worktreeId) : undefined;
+    if (releaseWorktree === null) {
+      res.status(409).json({ error: "Worktree removal in progress" });
+      return;
+    }
+    await startSessionStream(req, res, releaseWorktree);
   } finally {
     if (claimed) {
       releaseSessionRunStart(sessionId);
@@ -1556,24 +1568,31 @@ export async function handleSessionStream(
   }
 }
 
+interface SessionLaunch {
+  release?: () => void;
+  releaseWorktree?: () => Promise<void>;
+}
+
 async function startSessionStream(
   req: Request<{ projectId: string }>,
-  res: Response
+  res: Response,
+  releaseWorktree?: () => Promise<void>,
 ) {
-  const launch: { release?: () => void } = {};
+  const launch: SessionLaunch = { releaseWorktree };
   try {
     await launchSessionStream(req, res, launch);
   } finally {
     // Codex awaits the turn here. CLI providers transfer cleanup to their
     // child handlers because the stream returns before run.started.
     launch.release?.();
+    await launch.releaseWorktree?.();
   }
 }
 
 async function launchSessionStream(
   req: Request<{ projectId: string }>,
   res: Response,
-  launch: { release?: () => void },
+  launch: SessionLaunch,
 ) {
   const project = await getProject(req.params.projectId);
   if (!project) {
@@ -2561,6 +2580,8 @@ async function launchSessionStream(
   });
 
   const releaseTask = launch.release;
+  const releaseWorktree = launch.releaseWorktree;
+  launch.releaseWorktree = undefined;
   launch.release = undefined;
   child.on("close", (code, signal) => {
     clearStreamTimers();
@@ -2660,7 +2681,9 @@ async function launchSessionStream(
       .finally(() => {
         releaseTask?.();
         commentLaunch?.close();
-      });
+        return releaseWorktree?.();
+      })
+      .catch((error) => console.error("Failed to release worktree run", error));
   });
 
   child.on("error", (err) => {
@@ -2852,7 +2875,7 @@ function scheduleSessionQueueAdvance(
   const previous = queueAdvanceChains.get(sessionId) ?? Promise.resolve();
   const next = previous
     .then(async () => {
-      while (!await claimSessionRunStart(sessionId)) {
+      while (!await claimSessionRunStart(sessionId, worktreeId)) {
         if (!await waitForSessionRunStart(sessionId)) return;
         if (getSessionRuntime(sessionId).active) return;
       }

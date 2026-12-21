@@ -24,8 +24,9 @@ import {
 } from "../lib/worktrees.js";
 import { preserveUsage } from "../lib/usage-history.js";
 import { projectStoreDir, projectWorktreesDir, worktreePath } from "../lib/paths.js";
-import { getSessions } from "../lib/sessions.js";
-import { clearSessionRuntime, getSessionRuntime } from "../lib/session-runtime.js";
+import { getSessions, type SessionState } from "../lib/sessions.js";
+import { claimWorktreeDeletion, liveWorktreeRuns } from "../lib/run-leases.js";
+import { clearSessionRuntime, getSessionRuntime, hasLiveSessionRunLease } from "../lib/session-runtime.js";
 import { listMonitors, stopMonitorsForSession } from "../lib/monitors.js";
 import { refreshWorktreePullRequests } from "../lib/worktree-pull-requests.js";
 import { ptyManager } from "../lib/pty-manager.js";
@@ -1260,16 +1261,24 @@ export async function rollbackWorktreeCreate(
   worktree: Worktree,
   createdBranch: boolean
 ): Promise<void> {
-  const removeExit = await runGitExitCode(project.path, ["worktree", "remove", "--force", worktree.path]);
-  if (removeExit !== 0 && existsSync(worktree.path)) {
-    await fs.rm(worktree.path, { recursive: true, force: true });
-  }
-  if (createdBranch && worktree.branch) {
-    await runGitExitCode(project.path, ["branch", "-D", worktree.branch]);
-  }
-  await purgeWorktree(worktree.id);
-  await removeTerminalTabsForWorktree(project.id, worktree.id);
-  emitWorktreeRemoved(project.id, worktree.id);
+  // Creation publishes the checkout before the first task session starts.
+  // A different Controller may already be using it when startup fails.
+  const conflict = await withIdleWorktree(project, worktree.id, async (current) => {
+    if (current.path !== worktree.path || current.branch !== worktree.branch || current.isMain) {
+      throw new Error("Worktree changed since creation");
+    }
+    const removeExit = await runGitExitCode(project.path, ["worktree", "remove", "--force", worktree.path]);
+    if (removeExit !== 0 && existsSync(worktree.path)) {
+      await fs.rm(worktree.path, { recursive: true, force: true });
+    }
+    if (createdBranch && worktree.branch) {
+      await runGitExitCode(project.path, ["branch", "-D", worktree.branch]);
+    }
+    await purgeWorktree(worktree.id);
+    await removeTerminalTabsForWorktree(project.id, worktree.id);
+    emitWorktreeRemoved(project.id, worktree.id);
+  });
+  if (conflict) console.warn(`[tasks] Skipping rollback of ${worktree.name}: ${conflict.error}`);
 }
 
 worktreesRouter.delete(
@@ -1295,12 +1304,40 @@ worktreesRouter.delete(
       res.status(409).json({ error: "worktree was already removed" });
       return;
     }
+    await deleteWorktree(project, worktree.id, req, res);
+  }
+);
+
+/** Keep the deletion lease through checkout, branch and registry cleanup. */
+async function withIdleWorktree(
+  project: Project,
+  worktreeId: string,
+  remove: (worktree: Worktree, sessions: SessionState[]) => Promise<void>,
+): Promise<{ error: string; activeSessionIds?: string[] } | undefined> {
+  const release = await claimWorktreeDeletion(worktreeId);
+  if (!release) return { error: "worktree removal in progress" };
+  try {
+    // A concurrent delete may have completed since the initial lookup.
+    const worktree = await getWorktree(project.id, worktreeId);
+    if (!worktree) return { error: "worktree was already removed" };
+    const runs = await liveWorktreeRuns(worktree.id);
+    const activeIds = new Set(runs.filter(Boolean));
+    const sessions = await getSessions(worktree.path, true);
+    for (const { id } of sessions) {
+      if (getSessionRuntime(id).active || await hasLiveSessionRunLease(id)) activeIds.add(id);
+    }
+    if (runs.length || activeIds.size) {
+      return { error: "worktree has active sessions", activeSessionIds: [...activeIds] };
+    }
+    await remove(worktree, sessions);
+  } finally {
+    await release();
+  }
+}
+
+async function deleteWorktree(project: Project, worktreeId: string, req: Request, res: Response) {
+  const conflict = await withIdleWorktree(project, worktreeId, async (worktree, sessions) => {
     if (worktree.origin === "external") {
-      const sessions = await getSessions(worktree.path);
-      if (sessions.some((session) => getSessionRuntime(session.id).active)) {
-        res.status(409).json({ error: "worktree has active sessions" });
-        return;
-      }
       const runningMonitorIds = sessions.flatMap((session) =>
         listMonitors(session.id).filter((monitor) => monitor.status === "running").map((monitor) => monitor.id)
       );
@@ -1314,7 +1351,6 @@ worktreesRouter.delete(
         res.status(409).json({ error: "worktree has running processes" });
         return;
       }
-      ptyManager.killByPrefix(`${project.id}:${worktree.id}:`);
       await preserveUsage(worktree);
       await removeWorktree(worktree.id);
       await removeTerminalTabsForWorktree(project.id, worktree.id);
@@ -1342,18 +1378,6 @@ worktreesRouter.delete(
       res.status(409).json({
         error: "worktree has uncommitted changes; pass ?force=1 to delete",
         dirtyFiles,
-      });
-      return;
-    }
-
-    const sessions = await getSessions(worktree.path);
-    const activeIds = sessions
-      .filter((s) => getSessionRuntime(s.id).active)
-      .map((s) => s.id);
-    if (activeIds.length > 0) {
-      res.status(409).json({
-        error: "worktree has active sessions",
-        activeSessionIds: activeIds,
       });
       return;
     }
@@ -1460,8 +1484,9 @@ worktreesRouter.delete(
     const removed = await getWorktree(project.id, worktree.id);
     if (removed) emitWorktreeUpdated(project.id, removed);
     res.json({ ok: true });
-  }
-);
+  });
+  if (conflict) res.status(409).json(conflict);
+}
 
 /*
  * Restore a previously-archived (soft-removed) worktree back to the
