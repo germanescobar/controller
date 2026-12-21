@@ -35,6 +35,7 @@ import {
   archiveSession,
   updateSessionTitle,
   saveSession,
+  updateSessionActivity,
   appendEvent,
   saveAttachment,
   getAttachment,
@@ -1143,8 +1144,7 @@ sessionsRouter.post("/:projectId/sessions/branch", async (req, res) => {
   // agent is the entire point of branching. `unstarted` keeps that
   // gate open and is what `handleSessionStream` keys off to run the
   // first turn on a fresh provider thread; `persistSessionStart`
-  // clears it on that turn (its `saveSession` rewrites the whole file
-  // without the flag).
+  // clears it on that turn.
   //
   // Ordinary branches remain independent. A continuation from a removed
   // worktree explicitly links to its source so the relationship survives
@@ -1476,8 +1476,7 @@ export function makeSessionStartShim(
  * An immediate retry must see the current unstarted flag and provider thread. */
 async function touchSession(cwd: string, sessionId: string) {
   try {
-    const session = await getSession(cwd, sessionId);
-    if (session) await saveSession(cwd, { ...session, lastActiveAt: new Date().toISOString() });
+    await updateSessionActivity(cwd, sessionId);
   } catch (error) {
     console.error(`[session] failed to touch session (session=${sessionId}):`, error);
   }
@@ -2184,73 +2183,25 @@ async function launchSessionStream(
         },
       });
     }
-    // Merge with existing session file (preserve title/createdAt from earlier messages).
-    // Apply the requested title only to a brand-new session. Existing titles,
-    // including an intentional absence the user cleared, survive later turns.
-    const existing = await getSession(worktreePath, sessionId);
-    const title = existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText);
-    await saveSession(worktreePath, {
+    const now = new Date().toISOString();
+    const { existing, title } = await saveSession(worktreePath, {
       id: sessionId,
-      title,
+      title: requestedTitle ?? deriveAutoTitle(historyText),
       workingDirectory: worktreePath,
       worktreeId,
-      model: model ?? existing?.model ?? "",
-      reasoningEffort: reasoningEffort ?? existing?.reasoningEffort,
-      serviceTier: serviceTier ?? existing?.serviceTier,
+      model,
+      reasoningEffort,
+      serviceTier,
       provider: providerId,
       mode,
-      messages: existing?.messages ?? [],
-      // `parentId` is set on brand-new sessions only (issue #353). The
-      // resumed-session path deliberately preserves the existing
-      // `parentId` so a child can't be re-parented by a later
-      // `--parent` flag on a queue-replay. A later `parentId` on the
-      // request is **ignored** when `existing` is set — the existing
-      // file is the source of truth. The `existing?.parentId`
-      // fallback is the bit that prevents `saveSession`'s full-file
-      // overwrite from silently dropping the field on resume.
-      ...(existing
-        ? existing.parentId
-          ? { parentId: existing.parentId }
-          : {}
-        : parentId
-        ? { parentId }
-        : {}),
-      createdAt: existing?.createdAt ?? new Date().toISOString(),
-      lastActiveAt: new Date().toISOString(),
+      messages: [],
+      parentId,
+      createdAt: now,
+      lastActiveAt: now,
       unstarted: options.unstarted,
+      providerThreadId: options.providerThreadId,
       status: "active",
-      // Branched-session provider-thread-id (issue #382). On a
-      // branched session's first turn `sessionId` is the Controller
-      // UUID and the provider picked its own thread id at
-      // `run.started` — capture it so later turns `--resume` the
-      // right thread. The `existing?.providerThreadId` fallback is
-      // what stops `saveSession`'s full-file overwrite from dropping
-      // the field on every subsequent turn. Absent for sessions that
-      // were never branched, where the session id IS the thread id.
-      ...(options.providerThreadId ?? existing?.providerThreadId
-        ? {
-            providerThreadId:
-              options.providerThreadId ?? existing?.providerThreadId,
-          }
-        : {}),
-      // Per-session inactivity-timeout override (issue #386). Persisted
-      // here so a follow-up turn on the same session does not
-      // require the client to re-supply it. On resume we preserve
-      // the existing override because changing the inactivity
-      // window mid-session from a different turn would be
-      // surprising — the same logic that protects `parentId` and
-      // `providerThreadId` above. On a brand-new session we
-      // persist whenever the user opted in — even at a value equal
-      // to the current global default — so a future deployment
-      // that changes `AGENT_INACTIVITY_TIMEOUT_MS` does not
-      // silently rebind the session. (Codex review on PR #388.)
-      ...(existing
-        ? existing.agentInactivityTimeoutMs
-          ? { agentInactivityTimeoutMs: existing.agentInactivityTimeoutMs }
-          : {}
-        : inactivityTimeoutExplicitlySupplied
-        ? { agentInactivityTimeoutMs: inactivityTimeoutMs }
-        : {}),
+      agentInactivityTimeoutMs: inactivityTimeoutExplicitlySupplied ? inactivityTimeoutMs : undefined,
     });
     await recordTaskTurnSafely({
       projectId: req.params.projectId,
@@ -3231,62 +3182,25 @@ async function streamCodexPlanSession(
     // creating a provider thread. Keep the unstarted session for retry.
     if (branchedFirstTurn && !startOptions.providerThreadId) return;
 
-    // Apply the requested title only to a brand-new session. Existing titles,
-    // including an intentional absence the user cleared, survive later turns.
-    const existing = await getSession(worktreePath, sessionId);
-    const title = existing ? existing.title : requestedTitle ?? deriveAutoTitle(historyText);
-    await saveSession(worktreePath, {
+    const now = new Date().toISOString();
+    const { existing, title } = await saveSession(worktreePath, {
       id: sessionId,
-      title,
+      title: requestedTitle ?? deriveAutoTitle(historyText),
       workingDirectory: worktreePath,
       worktreeId,
-      model: model ?? existing?.model ?? "",
-      reasoningEffort: reasoningEffort ?? existing?.reasoningEffort,
-      serviceTier: serviceTier ?? existing?.serviceTier,
+      model,
+      reasoningEffort,
+      serviceTier,
       provider: providerId,
       mode,
-      messages: existing?.messages ?? [],
-      // `parentId` is set on brand-new sessions only (issue #353);
-      // see the SSE-stream variant for the rationale. A later
-      // `parentId` on the request is **ignored** when `existing` is
-      // set, and the existing file's `parentId` is preserved.
-      ...(existing
-        ? existing.parentId
-          ? { parentId: existing.parentId }
-          : {}
-        : parentId
-        ? { parentId }
-        : {}),
-      createdAt: existing?.createdAt ?? new Date().toISOString(),
-      lastActiveAt: new Date().toISOString(),
+      messages: [],
+      parentId,
+      createdAt: now,
+      lastActiveAt: now,
       unstarted: startOptions.unstarted,
+      providerThreadId: startOptions.providerThreadId,
       status: "active",
-      // Branched-session provider-thread-id (issue #382); see the
-      // SSE-stream variant for the full rationale. The
-      // `existing?.providerThreadId` fallback is what keeps the
-      // field alive across `saveSession`'s full-file overwrite.
-      ...(startOptions.providerThreadId ?? existing?.providerThreadId
-        ? {
-            providerThreadId:
-              startOptions.providerThreadId ?? existing?.providerThreadId,
-          }
-        : {}),
-      // Per-session inactivity-timeout override (issue #386, codex
-      // review on PR #388). Same preservation rules as the
-      // SSE-stream variant: on resume we keep whatever was on the
-      // file; on a brand-new session we persist whenever the user
-      // opted in — even at a value equal to the current global
-      // default — so a future deployment that changes
-      // `AGENT_INACTIVITY_TIMEOUT_MS` does not silently rebind the
-      // session. The default-fallback (no opt-in) leaves the field
-      // absent so the file stays clean.
-      ...(existing
-        ? existing.agentInactivityTimeoutMs
-          ? { agentInactivityTimeoutMs: existing.agentInactivityTimeoutMs }
-          : {}
-        : inactivityTimeoutExplicitlySupplied
-        ? { agentInactivityTimeoutMs: inactivityTimeoutMs }
-        : {}),
+      agentInactivityTimeoutMs: inactivityTimeoutExplicitlySupplied ? inactivityTimeoutMs : undefined,
     });
     await recordTaskTurnSafely({
       projectId,
@@ -3690,11 +3604,7 @@ sessionsRouter.post(
       });
       setSessionAwaitingUserInput(req.params.sessionId, false);
 
-      const existing = await getSession(worktree.path, req.params.sessionId);
-      if (existing) {
-        existing.lastActiveAt = new Date().toISOString();
-        await saveSession(worktree.path, existing);
-      }
+      await updateSessionActivity(worktree.path, req.params.sessionId);
 
       res.json({ ok: true });
     } catch (error) {
@@ -3748,10 +3658,7 @@ sessionsRouter.post(
         });
         setSessionAwaitingUserInput(req.params.sessionId, false);
 
-        if (session) {
-          session.lastActiveAt = new Date().toISOString();
-          await saveSession(worktree.path, session);
-        }
+        await updateSessionActivity(worktree.path, req.params.sessionId);
 
         res.json({ ok: true, ...resume });
         return;
@@ -3763,11 +3670,7 @@ sessionsRouter.post(
         void scheduleSessionQueueAdvance(req.params.projectId, worktree.id, session.id);
       }
 
-      const existing = await getSession(worktree.path, req.params.sessionId);
-      if (existing) {
-        existing.lastActiveAt = new Date().toISOString();
-        await saveSession(worktree.path, existing);
-      }
+      await updateSessionActivity(worktree.path, req.params.sessionId);
 
       res.json({ ok: true });
     } catch (error) {

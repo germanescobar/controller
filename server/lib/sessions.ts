@@ -1,6 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { tryLock } from "fs-native-extensions";
+import { withLock, readJsonRegistry, RegistryParseError } from "./json-registry.js";
 import { assertSafeId, isSafeId, projectStoreDir } from "./paths.js";
 import { getProjects } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
@@ -464,20 +467,89 @@ export async function readSessionHeader(
   }
 }
 
+// Lock a stable inode separate from the JSON file we replace. Never unlink
+// the lock file: waiters may already have it open. The kernel keeps the lock
+// while the writer is stopped and releases it on close or process exit.
+async function withSessionFile<T>(
+  projectPath: string,
+  sessionId: string,
+  run: (file: string, current: SessionState | null) => Promise<T>
+): Promise<T> {
+  const file = sessionFilePath(projectPath, sessionId);
+  return withLock(file, async () => {
+    const lockDir = path.join(projectStoreDir(projectPath), "session-locks");
+    await fs.mkdir(lockDir, { recursive: true });
+    const handle = await fs.open(path.join(lockDir, sessionId + ".lock"), "a+", 0o600);
+    try {
+      const deadline = performance.now() + 12000;
+      while (!tryLock(handle.fd)) {
+        if (performance.now() >= deadline) throw new Error("Session metadata lock busy");
+        await delay(25 + Math.random() * 50);
+      }
+      const { value } = await readJsonRegistry<SessionState | null>(file, {
+        defaultValue: null,
+        validate(value) {
+          if (!value || typeof value !== "object" || !("id" in value) || value.id !== sessionId) {
+            throw new Error("Invalid session metadata");
+          }
+          return value as SessionState;
+        },
+      });
+      return await run(file, value);
+    } finally {
+      await handle.close();
+    }
+  });
+}
+
+async function replaceSession(file: string, session: SessionState) {
+  const { duplicates, ...persisted } = session;
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const tmp = file + ".tmp-" + randomUUID();
+  try {
+    await fs.writeFile(tmp, JSON.stringify(persisted, null, 2), {
+      flag: "wx", mode: 0o600, flush: true,
+    });
+    await fs.rename(tmp, file);
+    sessionHeaderCache.delete(file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true });
+    throw error;
+  }
+}
+
+async function updateSession(
+  projectPath: string,
+  sessionId: string,
+  mutate: (session: SessionState) => void
+): Promise<SessionState | null> {
+  try {
+    return await withSessionFile(projectPath, sessionId, async (file, current) => {
+      if (!current) return null;
+      mutate(current);
+      await replaceSession(file, current);
+      return current;
+    });
+  } catch (error) {
+    // Preserve the missing-session response for malformed legacy files.
+    if (error instanceof RegistryParseError) return null;
+    throw error;
+  }
+}
+
+export async function updateSessionActivity(projectPath: string, sessionId: string) {
+  await updateSession(projectPath, sessionId, (session) => {
+    session.lastActiveAt = new Date().toISOString();
+  });
+}
+
 export async function archiveSession(
   projectPath: string,
   sessionId: string
 ): Promise<boolean> {
-  const filePath = sessionFilePath(projectPath, sessionId);
-  try {
-    const content = await fs.readFile(filePath, "utf-8");
-    const session = JSON.parse(content) as SessionState;
+  return !!(await updateSession(projectPath, sessionId, (session) => {
     session.status = "archived";
-    await fs.writeFile(filePath, JSON.stringify(session, null, 2));
-    return true;
-  } catch {
-    return false;
-  }
+  }));
 }
 
 /**
@@ -491,31 +563,11 @@ export async function updateSessionTitle(
   sessionId: string,
   title: string
 ): Promise<SessionState | null> {
-  const filePath = sessionFilePath(projectPath, sessionId);
-  // Read and parse in the same try block: the session file can be
-  // rewritten mid-run (e.g. for legacy resumed sessions the agent
-  // still co-writes it via the `.coding-agent/sessions/` fallback),
-  // so a transient empty or partial file must not surface as an
-  // unhandled exception to the route. Returning `null` matches the
-  // pre-PR behavior (when this function went through `getSession`,
-  // which had the same read+parse envelope).
-  let session: SessionState;
-  try {
-    const content = await fs.readFile(filePath, "utf-8");
-    session = JSON.parse(content) as SessionState;
-  } catch {
-    return null;
-  }
-
-  const trimmed = title.trim();
-  if (trimmed) {
-    session.title = trimmed;
-  } else {
-    delete session.title;
-  }
-
-  await fs.writeFile(filePath, JSON.stringify(session, null, 2));
-  return getSession(projectPath, sessionId);
+  return updateSession(projectPath, sessionId, (session) => {
+    const trimmed = title.trim();
+    if (trimmed) session.title = trimmed;
+    else delete session.title;
+  });
 }
 
 interface EventHistory {
@@ -631,19 +683,37 @@ export async function readEventHistoryTail(
 }
 
 /**
- * Ensure session and event directories exist, then save/update a
- * session file. The read-path `duplicates` diagnostic (issue #437) is
- * stripped so the file stays in a shape any provider can round-trip.
+ * Create a session or apply only turn-owned fields to the latest record.
+ * Title (including a cleared title), archive status, provider payloads and
+ * creation options belong to the stored session once it exists.
  */
 export async function saveSession(
   projectPath: string,
-  session: SessionState
-): Promise<void> {
-  const filePath = sessionFilePath(projectPath, session.id);
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const persisted: SessionState = { ...session };
-  delete persisted.duplicates;
-  await fs.writeFile(filePath, JSON.stringify(persisted, null, 2));
+  turn: Omit<SessionState, "model"> & { model?: string }
+) {
+  return withSessionFile(projectPath, turn.id, async (file, existing) => {
+    const session: SessionState = existing ? {
+      ...existing,
+      workingDirectory: turn.workingDirectory,
+      worktreeId: turn.worktreeId ?? existing.worktreeId,
+      model: turn.model ?? existing.model,
+      reasoningEffort: turn.reasoningEffort ?? existing.reasoningEffort,
+      serviceTier: turn.serviceTier ?? existing.serviceTier,
+      provider: turn.provider ?? existing.provider,
+      providerThreadId: turn.providerThreadId ?? existing.providerThreadId,
+      mode: turn.mode ?? existing.mode,
+      // A turn can wait behind a more recent activity update.
+      lastActiveAt: Date.parse(existing.lastActiveAt) > Date.parse(turn.lastActiveAt)
+        ? existing.lastActiveAt
+        : turn.lastActiveAt,
+    } : { ...turn, model: turn.model ?? "" };
+    if (!turn.unstarted) {
+      delete session.unstarted;
+      delete session.coordinatorHandoff;
+    }
+    await replaceSession(file, session);
+    return { existing, title: session.title };
+  });
 }
 
 /**
@@ -660,34 +730,26 @@ export async function createUnstartedSession(
   sessionId: string = randomUUID()
 ): Promise<string> {
   const now = new Date().toISOString();
-  try {
-    await saveSession(worktree.path, {
-      id: sessionId,
-      title,
-      workingDirectory: worktree.path,
-      worktreeId: worktree.id,
-      ...options,
-      messages: [],
-      createdAt: now,
-      lastActiveAt: now,
-      status: "active",
-      unstarted: true,
-    });
-  } catch (error) {
-    try {
-      await fs.rm(sessionFilePath(worktree.path, sessionId), { force: true });
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "Session creation and cleanup failed");
-    }
-    throw error;
-  }
+  await saveSession(worktree.path, {
+    id: sessionId,
+    title,
+    workingDirectory: worktree.path,
+    worktreeId: worktree.id,
+    ...options,
+    messages: [],
+    createdAt: now,
+    lastActiveAt: now,
+    status: "active",
+    unstarted: true,
+  });
   return sessionId;
 }
 
 /* Used only to roll back an unpublished replacement; never remove a started session. */
 export async function removeUnstartedSession(projectPath: string, sessionId: string): Promise<void> {
-  const session = await getSession(projectPath, sessionId);
-  if (session?.unstarted) await fs.rm(sessionFilePath(projectPath, sessionId), { force: true });
+  await withSessionFile(projectPath, sessionId, async (file, session) => {
+    if (session?.unstarted) await fs.rm(file, { force: true });
+  });
 }
 
 /** Append a single event to the JSONL events file. */

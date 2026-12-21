@@ -32,6 +32,7 @@
     ],
     "asarUnpack": [
       "node_modules/node-pty/**/*",
+      "node_modules/fs-native-extensions/prebuilds/**/*.node",
       "dist/electron/**/*",
       "dist/client/**/*",
       "dist/cli/**/*"
@@ -82,6 +83,7 @@
     "cron-parser": "^4.9.0",
     "diff": "^9.0.0",
     "express": "^5.1.0",
+    "fs-native-extensions": "^1.6.0",
     "highlight.js": "^11.11.1",
     "lucide-react": "^1.7.0",
     "mermaid": "^11.17.2",
