@@ -15,10 +15,6 @@ import {
   type ControllerLinkTarget,
 } from "../../../shared/conversation-links.ts";
 import { sharedDedupeUserMessageEvents } from "../../../shared/events-dedupe.ts";
-import {
-  stitchPaginatedEvents,
-  TAIL_DEDUPE_OVERLAP,
-} from "../../../shared/events-pagination.ts";
 import type { PullRequest } from "../../../shared/controller.ts";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -147,7 +143,9 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
-import { useComposerSubmission } from "../lib/useComposerSubmission.ts";
+import { useComposerState } from "../lib/useComposerState.ts";
+import { useSerialPolling } from "../lib/useSerialPolling.ts";
+import { useTranscriptPaging } from "../lib/useTranscriptPaging.ts";
 import { historyDirection, moveHistory, sentMessages } from "../lib/composer-history.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
 import {
@@ -3852,7 +3850,6 @@ export function SessionView({
   const pendingSentMessageRef = useRef("");
   const streamGenerationRef = useRef(0);
   const [pendingAttachments, setPendingAttachments] = useState<SessionAttachment[]>([]);
-  const [composerAttachments, setComposerAttachments] = useState<ComposerAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   // Index of the composer attachment currently shown in the full-size image
   // preview. `null` keeps the dialog closed (#360). Each attachment is keyed
@@ -3931,19 +3928,6 @@ export function SessionView({
   // one. Cleared once the first page resolves; refetches during
   // streaming / dismiss / approval do not re-trigger this.
   const [initialEventsLoading, setInitialEventsLoading] = useState(false);
-  // True while a "load earlier" page request (issue #404) is in
-  // flight — i.e. the user has scrolled to the top of the timeline
-  // and we're fetching the next-older page to prepend. Renders an
-  // inline indicator at the top of the transcript instead of the
-  // centered spinner, so the user's reading position stays visible.
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
-  // `true` once the user has scrolled past the oldest event currently
-  // loaded. When the transcript is paginated, a long conversation
-  // only has the LAST page in memory; once the user has scrolled
-  // back to the top, we set this to `true` and never set it back so
-  // the page-load trigger doesn't re-fire on every nudge of the
-  // scrollbar. Reset by the session-switch effect above.
-  const [reachedTranscriptStart, setReachedTranscriptStart] = useState(false);
   // Page size for the initial tail-paginated read. 100 is enough
   // for a screenful of turns and keeps the dedupe cost trivial; a
   // scrolled-up fetch uses the same value so adjacent pages are
@@ -4121,9 +4105,6 @@ export function SessionView({
   // first skill rides through the single-valued `skillName` transport; the
   // rest ride as `[/skill: name]` markers prepended to the message text.
   const [availableSkills, setAvailableSkills] = useState<AgentSkill[]>([]);
-  const [activeSkills, setActiveSkills] = useState<AgentSkill[]>(
-    initialComposerDraft.skills
-  );
   const [skillPopoverOpen, setSkillPopoverOpen] = useState(false);
   const [skillHighlightIndex, setSkillHighlightIndex] = useState(0);
   // Ref to the highlighted skill option so keyboard navigation can scroll it
@@ -4132,39 +4113,20 @@ export function SessionView({
   // Caret position in the composer, used to scan the token under the caret so
   // the `/` picker opens from any position (not only the start of the input).
   const [caretPos, setCaretPos] = useState(0);
-  // File/directory mentions. The `@` picker is the data-source side of the
-  // composer (issue #312): the chips render above the textarea, the
-  // resolved paths ride through to the backend on send, and the
-  // deterministic `<mentions>` block the backend builds is persisted to
-  // history so session replays are reproducible.
-  const [activeMentions, setActiveMentions] = useState<FileMention[]>([]);
-  // Line-range selection chips (issue #416): the user clicks lines in
-  // a rendered diff and the gesture becomes a chip carrying the path,
-  // the range, and a client-captured preview. The chip stack is
-  // independent of `activeMentions` because the two have different
-  // wire shapes (`path:start-end` vs `path`) and different preview
-  // pipelines; merging them would have meant a single backend
-  // resolver that branches on shape, which is harder to reason about
-  // than two resolvers that produce two adjacent blocks.
-  const [activeSelections, setActiveSelections] = useState<SelectionMention[]>(
-    []
-  );
-  const composerContext = useMemo(
-    () => ({ composerAttachments, activeSkills, activeMentions, activeSelections }),
-    [composerAttachments, activeSkills, activeMentions, activeSelections],
-  );
+  // Composer content (issue #563): text with history browsing and
+  // submission receipts, skill chips, `@` file/directory mentions (#312),
+  // line-range selection chips (#416) and attachments. A new draft key
+  // reloads the stored draft before rendering the new view; this view's
+  // agent and run options reset in the same pass.
   const {
     textDraft, message, setMessage, history, setHistory,
     beginSubmission, clearSubmittedText, currentSubmission,
-  } = useComposerSubmission(composerDraftKey, initialComposerDraft, composerContext);
-  // Reset composer options before rendering the new view. SessionView stays
-  // mounted across conversation switches within a worktree.
-  const [draftViewKey, setDraftViewKey] = useState(composerDraftKey);
-  if (draftViewKey !== composerDraftKey) {
-    const draft = loadComposerDraft(composerDraftKey);
-    setDraftViewKey(composerDraftKey);
-    setMessage(draft.text);
-    setActiveSkills(draft.skills);
+    composerAttachments, setComposerAttachments,
+    activeSkills, setActiveSkills,
+    activeMentions, setActiveMentions,
+    activeSelections, setActiveSelections,
+    composerContext, hasComposerContext, hasComposerContent,
+  } = useComposerState<ComposerAttachment>(composerDraftKey, initialComposerDraft, (draft) => {
     setProviderResolved(!sessionId);
     setPreferredProvider(draft.provider ?? "anita");
     setPreferredModel(sessionId ? "" : draft.model ?? "");
@@ -4172,7 +4134,7 @@ export function SessionView({
     setSelectedServiceTier(draft.serviceTier ?? "flex");
     setShowProviderPicker(false);
     setShowModelPicker(false);
-  }
+  });
   const [mentionPopoverOpen, setMentionPopoverOpen] = useState(false);
   const [mentionHighlightIndex, setMentionHighlightIndex] = useState(0);
   const [mentionCandidates, setMentionCandidates] = useState<
@@ -4184,6 +4146,18 @@ export function SessionView({
   const pendingCaretRef = useRef<number | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  // "Load earlier" paging over the tail-paginated transcript (issues #404,
+  // #563): scroll-to-top loads, reading-position preservation and the
+  // viewport-underflow autoload.
+  const { loadingEarlier, resetPaging, loadIfAtTop } = useTranscriptPaging({
+    sessionId,
+    events,
+    initialLoading: initialEventsLoading,
+    scrollContainerRef,
+    fetchOlder: (pageSessionId, before) =>
+      fetchEventsPage(projectId, pageSessionId, { limit: PAGE_SIZE, before, worktreeId }),
+    commit: commitEvents,
+  });
   const stickToBottomRef = useRef(true);
   const terminalRef = useRef<TerminalHandle | null>(null);
   const terminalRefs = useRef<Record<string, TerminalHandle | null>>({});
@@ -4232,8 +4206,6 @@ export function SessionView({
       target.sessionId === context.sessionId
     );
   };
-  const hasComposerContext = activeSkills.length > 0 || composerAttachments.length > 0;
-  const hasComposerContent = Boolean(message.trim()) || hasComposerContext;
   const enqueueInFlight = useRef(false);
   const preferredProviderAvailable = agentProviders.some(
     (provider) => provider.id === preferredProvider
@@ -4844,8 +4816,7 @@ export function SessionView({
       // the last-page read — measured in tens of ms even for a 1000-turn
       // conversation, but the spinner still helps on slow disks.
       setInitialEventsLoading(true);
-      setLoadingEarlier(false);
-      setReachedTranscriptStart(false);
+      resetPaging();
       setSessionTranscript({ sessionId, events: [] });
       Promise.allSettled([
         fetchSession(projectId, sessionId, worktreeId),
@@ -4911,8 +4882,7 @@ export function SessionView({
       setStreamItems([]);
       setStreaming(false);
       setInitialEventsLoading(false);
-      setLoadingEarlier(false);
-      setReachedTranscriptStart(false);
+      resetPaging();
     }
     setActiveStreamSessionId(sessionId ?? null);
     setUserInputDraft({});
@@ -5005,166 +4975,133 @@ export function SessionView({
   // the streaming state (the event poller then shows progress), and keep the
   // queue list fresh as it drains. We never set streaming false here; the
   // streaming-gated poller owns that.
-  useEffect(() => {
-    if (!sessionId) return;
-    let cancelled = false;
-    let inFlight = false;
-    const tick = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        if (eventSourceRef.current || streamingRef.current) {
-          void refreshQueue();
-          return;
-        }
-        const runtimes = await fetchActiveRuntimes();
-        if (cancelled) return;
-        const active = runtimes.some(
-          (entry) => entry.sessionId === sessionId && entry.active
-        );
-        if (active) {
-          nativeSteerStateRef.current = "unknown";
-          setStreaming(true);
-        }
-        void refreshQueue();
-      } catch {
-        // Ignore transient polling failures.
-      } finally {
-        inFlight = false;
-      }
-    };
-    const interval = window.setInterval(tick, 2000);
-    void tick();
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [sessionId, refreshQueue]);
-
-  useEffect(() => {
-    if (!sessionId) return;
-    if (!streaming) return;
-    // While our own SSE is feeding this view, let it drive updates. Once it
-    // closes (e.g. the live turn ended but the server keeps draining the
-    // queue), `ownStreamActive` flips false and this effect re-runs to poll
-    // events for the server-driven runs (#113).
-    if (
-      ownStreamActive &&
-      targetMatchesStreamContext(sendContextRef.current, {
-        projectId,
-        worktreeId,
-        sessionId,
-      })
-    ) {
+  useSerialPolling(async (isCurrent) => {
+    if (eventSourceRef.current || streamingRef.current) {
+      void refreshQueue();
       return;
     }
+    try {
+      const runtimes = await fetchActiveRuntimes();
+      if (!isCurrent()) return;
+      const active = runtimes.some(
+        (entry) => entry.sessionId === sessionId && entry.active
+      );
+      if (active) {
+        nativeSteerStateRef.current = "unknown";
+        setStreaming(true);
+      }
+      void refreshQueue();
+    } catch {
+      // Ignore transient polling failures.
+    }
+  }, { enabled: !!sessionId, intervalMs: 2000, immediate: true }, [sessionId, refreshQueue]);
 
-    let cancelled = false;
-    let inFlight = false;
-    const poll = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      const streamGeneration = streamGenerationRef.current;
-      try {
-        // Read the coordinator transcript after sampling runtime. Otherwise
-        // a final idle sample can stop polling with a pre-completion history.
-        const runtimeRequest = fetchActiveRuntimes();
-        if (isCoordinator) await runtimeRequest;
-        // Read placement before history. If a row has drained, the subsequent
-        // history read can replace the bubble in the same render.
-        const placement = pendingTurn && !enqueueInFlight.current
-          ? await fetchQueueSnapshot(projectId, sessionId, pendingTurn.id)
-          : undefined;
-        const [evts, runtimes] = await Promise.all([
-          fetchEvents(projectId, sessionId, worktreeId),
-          runtimeRequest,
-        ]);
-        if (cancelled || streamGeneration !== streamGenerationRef.current) return;
-        commitEvents(sessionId, evts);
-        const replacePending = placement?.waiting || placement?.pending === false;
-        if (placement && replacePending) {
-          queueRevision.current += 1;
-          setQueue(placement.queue);
-          setOptimistic(undefined);
-        }
-        const isActive = runtimes.some(
-          (entry) => entry.sessionId === sessionId && entry.active,
-        );
-        if (isActive) {
-          nativeSteerStateRef.current = "unknown";
-        }
-        if (!isActive) {
-          // An emulated steer (Claude/Anita) on a run this component is only
-          // watching via polling — not its own SSE — resumes here once the
-          // stopped process goes inactive.
-          if (
-            steerInProgressRef.current &&
-            pendingSteerRef.current &&
-            pendingSteerRef.current.sessionId === sessionId &&
-            sessionId
-          ) {
-            const pendingSteer = pendingSteerRef.current;
-            const steerText = pendingSteer.text;
-            pendingSteerRef.current = null;
-            steerInProgressRef.current = false;
-            setSteerInProgress(false);
-            streamingRef.current = false;
-            void startAgentStream(
-              steerText,
-              steerText,
-              undefined,
-              sessionId,
-              undefined,
-              undefined,
-              { skillName: undefined },
-              // Chips snapshotted in `handleSteer` (issues #312, #416).
-              pendingSteer.mentions,
-              pendingSteer.selections
-            );
-            return;
-          }
-          // A receipt can precede provider startup. Keep polling through
-          // idle samples until the matching event (or skip error) arrives.
-          if (!pendingTurn || replacePending || settledSubmissions(evts).has(pendingTurn.id)) {
-            setStreaming(false);
-          }
-          setPendingMessage((current) =>
-            pendingMessageAfterRefresh(
-              current, evts, pendingMessageAfterEventIdRef.current, pendingSentMessageRef.current
-            )
+  // While our own SSE is feeding this view, let it drive updates. Once it
+  // closes (e.g. the live turn ended but the server keeps draining the
+  // queue), `ownStreamActive` flips false and this polls events for the
+  // server-driven runs (#113).
+  const ownStreamFeedsView =
+    ownStreamActive &&
+    targetMatchesStreamContext(sendContextRef.current, {
+      projectId,
+      worktreeId,
+      sessionId,
+    });
+  useSerialPolling(async (isCurrent) => {
+    if (!sessionId) return;
+    const streamGeneration = streamGenerationRef.current;
+    try {
+      // Read the coordinator transcript after sampling runtime. Otherwise
+      // a final idle sample can stop polling with a pre-completion history.
+      const runtimeRequest = fetchActiveRuntimes();
+      if (isCoordinator) await runtimeRequest;
+      // Read placement before history. If a row has drained, the subsequent
+      // history read can replace the bubble in the same render.
+      const placement = pendingTurn && !enqueueInFlight.current
+        ? await fetchQueueSnapshot(projectId, sessionId, pendingTurn.id)
+        : undefined;
+      const [evts, runtimes] = await Promise.all([
+        fetchEvents(projectId, sessionId, worktreeId),
+        runtimeRequest,
+      ]);
+      if (!isCurrent() || streamGeneration !== streamGenerationRef.current) return;
+      commitEvents(sessionId, evts);
+      const replacePending = placement?.waiting || placement?.pending === false;
+      if (placement && replacePending) {
+        queueRevision.current += 1;
+        setQueue(placement.queue);
+        setOptimistic(undefined);
+      }
+      const isActive = runtimes.some(
+        (entry) => entry.sessionId === sessionId && entry.active,
+      );
+      if (isActive) {
+        nativeSteerStateRef.current = "unknown";
+      }
+      if (!isActive) {
+        // An emulated steer (Claude/Anita) on a run this component is only
+        // watching via polling — not its own SSE — resumes here once the
+        // stopped process goes inactive.
+        if (
+          steerInProgressRef.current &&
+          pendingSteerRef.current &&
+          pendingSteerRef.current.sessionId === sessionId &&
+          sessionId
+        ) {
+          const pendingSteer = pendingSteerRef.current;
+          const steerText = pendingSteer.text;
+          pendingSteerRef.current = null;
+          steerInProgressRef.current = false;
+          setSteerInProgress(false);
+          streamingRef.current = false;
+          void startAgentStream(
+            steerText,
+            steerText,
+            undefined,
+            sessionId,
+            undefined,
+            undefined,
+            { skillName: undefined },
+            // Chips snapshotted in `handleSteer` (issues #312, #416).
+            pendingSteer.mentions,
+            pendingSteer.selections
           );
-          if (
-            pendingMessageAfterRefresh(
-              pendingMessageRef.current,
-              evts,
-              pendingMessageAfterEventIdRef.current,
-              pendingSentMessageRef.current
-            ) === null
-          ) {
-            setPendingAttachments([]);
-            setStreamItems((prev) => hideReplayedStreamItems(
-              prev.filter((item) => (item.type === "user_message" || item.type === "error") && item.eventId),
-              evts,
-            ));
-          }
+          return;
         }
-      } catch {
-        if (!cancelled && !isCoordinator && streamGeneration === streamGenerationRef.current) {
+        // A receipt can precede provider startup. Keep polling through
+        // idle samples until the matching event (or skip error) arrives.
+        if (!pendingTurn || replacePending || settledSubmissions(evts).has(pendingTurn.id)) {
           setStreaming(false);
         }
-      } finally {
-        inFlight = false;
+        setPendingMessage((current) =>
+          pendingMessageAfterRefresh(
+            current, evts, pendingMessageAfterEventIdRef.current, pendingSentMessageRef.current
+          )
+        );
+        if (
+          pendingMessageAfterRefresh(
+            pendingMessageRef.current,
+            evts,
+            pendingMessageAfterEventIdRef.current,
+            pendingSentMessageRef.current
+          ) === null
+        ) {
+          setPendingAttachments([]);
+          setStreamItems((prev) => hideReplayedStreamItems(
+            prev.filter((item) => (item.type === "user_message" || item.type === "error") && item.eventId),
+            evts,
+          ));
+        }
       }
-    };
-    const interval = window.setInterval(() => {
-      void poll();
-    }, 1500);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [projectId, sessionId, worktreeId, streaming, ownStreamActive, composerReady, isCoordinator, pendingTurn?.id]);
+    } catch {
+      if (isCurrent() && !isCoordinator && streamGeneration === streamGenerationRef.current) {
+        setStreaming(false);
+      }
+    }
+  }, {
+    enabled: !!sessionId && streaming && !ownStreamFeedsView,
+    intervalMs: 1500,
+  }, [projectId, sessionId, worktreeId, composerReady, isCoordinator, pendingTurn?.id]);
 
   // Track current session and manage stream visibility on session switch
   useLayoutEffect(() => {
@@ -5282,141 +5219,13 @@ export function SessionView({
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
   }, [pendingMessage, pendingTurn?.id]);
 
-  // Bumped on every session change. In-flight "load earlier" fetches
-  // snapshot the current generation when they start; a late-arriving
-  // page whose generation no longer matches is discarded so we don't
-  // paint events for the wrong session.
-  const sessionGenerationRef = useRef(0);
-  useEffect(() => {
-    sessionGenerationRef.current += 1;
-  }, [sessionId]);
-
-  // Shared "load earlier one page" helper. Both the scroll-to-top
-  // trigger in `handleScroll` and the viewport-underflow effect below
-  // call into this so the stitch / scroll-position preservation /
-  // session-cancel logic lives in one spot. Returns a Promise that
-  // resolves once the state has been applied (or the latch flipped)
-  // so the overflow effect can chain back-to-back fetches.
-  //
-  // PR review P1 round 2 from chatgpt-codex-connector on #405:
-  // when the initial tail-only page is shorter than the viewport
-  // (e.g. the tail is a collapsed `WorkingBlock` of tool calls),
-  // the scroll handler never fires because there's nothing to
-  // scroll. We also auto-need on overflow below; both call sites
-  // share this helper so the dedupe / scroll-preserve / session-
-  // cancel logic stays in lockstep.
-  //
-  // `eventsRef` is read inside the function so the chained
-  // overflow-loop sees the latest `events` after each `setEvents`
-  // commit (not the value captured at fetch start). Without the
-  // ref the chain would build on a stale snapshot and mis-stitch
-  // the seam.
-  const loadEarlierOnePage = async (): Promise<boolean> => {
-    const el = scrollContainerRef.current;
-    if (!el || !sessionId) return false;
-    const currentEvents = eventsRef.current;
-    const anchor = currentEvents[0]?.id;
-    if (!anchor) return false;
-    const myGeneration = sessionGenerationRef.current;
-    setLoadingEarlier(true);
-    // Snapshot the scroll height *before* the prepend so we can
-    // restore the user's reading position: after the new page is
-    // prepended the same scrollTop now sits further down the
-    // timeline. We re-apply on the next frame so the prepend has
-    // actually landed in the DOM. (The auto-load effect doesn't
-    // care about scrollTop — the user is at scrollTop=0 already —
-    // but the scroll handler does, and sharing the helper means
-    // the auto-load also gracefully handles the case where the
-    // user scrolled down a tiny bit before the next render.)
-    const previousScrollHeight = el.scrollHeight;
-    try {
-      const page = await fetchEventsPage(projectId, sessionId, {
-        limit: PAGE_SIZE,
-        before: anchor,
-        worktreeId,
-      });
-      if (myGeneration !== sessionGenerationRef.current) {
-        // Session switched mid-fetch — discard so we don't paint
-        // events for the wrong session.
-        return false;
-      }
-      if (page.length === 0) {
-        setReachedTranscriptStart(true);
-        return false;
-      }
-      // Read the live events again (the awaited fetch may have
-      // raced with another chain iteration) so the seam context
-      // matches the in-flight `events` we'll prepend against.
-      const liveEvents = eventsRef.current;
-      const stitch = stitchPaginatedEvents(
-        page,
-        liveEvents.slice(0, TAIL_DEDUPE_OVERLAP),
-      );
-      if (stitch.noMoreOlderEvents) {
-        setReachedTranscriptStart(true);
-        return false;
-      }
-      commitEvents(sessionId, (prev) => {
-        // Drop the loaded-page head entries consumed by dedupe so
-        // the seam collapses to a single canonical event. The
-        // merged event lives in `stitch.newPage` (the round-1
-        // fix preserved it; the round-2 fix here also drops the
-        // duplicate echo from the loaded page). The functional
-        // updater + ref means the chained overflow-loop sees the
-        // committed value at each step.
-        //
-        // `consumedHeadIds` is empty when no dedupe happened, so
-        // the head is preserved verbatim — the round-1 behavior.
-        const tail = prev.filter((e) => !stitch.consumedHeadIds.has(e.id));
-        return [...stitch.newPage, ...tail];
-      });
-      // Restore the user's reading position. The auto-load effect
-      // and the scroll handler both benefit when the user is
-      // somewhere in the middle of the timeline. We no-op when
-      // scrollTop is already 0 (the common auto-load case) because
-      // there's nothing to preserve.
-      requestAnimationFrame(() => {
-        const after = scrollContainerRef.current;
-        if (!after) return;
-        if (after.scrollTop === 0) return;
-        const heightDelta = after.scrollHeight - previousScrollHeight;
-        after.scrollTop = after.scrollTop + heightDelta;
-      });
-      return true;
-    } catch {
-      // Swallow — the user can scroll again to retry. Don't
-      // set reachedTranscriptStart; the failure is recoverable.
-      return false;
-    } finally {
-      if (myGeneration === sessionGenerationRef.current) {
-        setLoadingEarlier(false);
-      }
-    }
-  };
-
   const handleScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     stickToBottomRef.current = distanceFromBottom < 80;
-    // Trigger a tail-paginated "load earlier" fetch when the user
-    // reaches the top of the currently-loaded page (issue #404).
-    // `el.scrollTop <= 32` is the practical "I scrolled to the top"
-    // band; using a small threshold so the fetch fires before the
-    // user starts complaining about a stalled scroll. We guard
-    // against re-entry: `reachedTranscriptStart` flips true on the
-    // first fetch that returned an empty result (no more events in
-    // the file), so subsequent scrolls to the top do nothing.
-    if (
-      sessionId &&
-      !reachedTranscriptStart &&
-      !loadingEarlier &&
-      !initialEventsLoading &&
-      el.scrollTop <= 32 &&
-      events.length > 0
-    ) {
-      void loadEarlierOnePage();
-    }
+    // Load the next-older page at the top of the loaded tail (issue #404).
+    loadIfAtTop(el);
   };
 
   /**
@@ -5440,68 +5249,6 @@ export function SessionView({
     stickToBottomRef.current = true;
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, []);
-
-  // Viewport-underflow auto-load (PR review P1 round 2 from
-  // chatgpt-codex-connector on #405). The initial tail-only page can
-  // be shorter than the viewport — `groupEventsForRender` collapses
-  // consecutive tool/reasoning events into a single short working
-  // group, so even a long session can paint a tail shorter than the
-  // screen. When that happens the scroll container has no scrollbar,
-  // no scroll events fire, and the user is stranded looking at just
-  // the bottom of the timeline with no way to reach older events.
-  //
-  // After every render that touches `events` we measure the scroll
-  // container's overflow. If it isn't (or barely) overflowing, kick
-  // off another `loadEarlierOnePage`. The chain runs until either
-  // (a) the container overflows (visible scrollbar appears, the
-  // user can scroll to the top), (b) `reachedTranscriptStart`
-  // latches (the file's head is reached), or (c) we hit a defensive
-  // max-page cap so the chain can't run forever on an
-  // infinite-growing session.
-  //
-  // The cap defaults to 10 pages × PAGE_SIZE events = 1000 events,
-  // which matches the issue #404 acceptance-criteria reference point
-  // ("a 1000-turn conversation paints within ~250ms"). Sessions
-  // longer than 1000 events still get the first PAGE_SIZE painted
-  // fast; the user sees a "Load earlier" affordance below the cap
-  // ceiling (the scroll handler) to continue manually.
-  const AUTOLOAD_MAX_PAGES = 10;
-  const autoloadInFlightRef = useRef(false);
-  useEffect(() => {
-    if (!sessionId) return;
-    if (initialEventsLoading) return;
-    if (reachedTranscriptStart) return;
-    if (events.length === 0) return;
-    if (autoloadInFlightRef.current) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    // A scrollHeight within 1px of clientHeight means no
-    // overflow — the user can't scroll up to trigger the
-    // scroll handler. `> 1` (rather than `> 0`) defends against
-    // sub-pixel rounding in the browser's layout pass.
-    const overflows = el.scrollHeight - el.clientHeight > 1;
-    if (overflows) return;
-    autoloadInFlightRef.current = true;
-    (async () => {
-      let pages = 0;
-      try {
-        while (pages < AUTOLOAD_MAX_PAGES) {
-          const container = scrollContainerRef.current;
-          if (!container) break;
-          if (container.scrollHeight - container.clientHeight > 1) {
-            // The newest render already overflows (the previous
-            // page made it big enough). Stop the chain.
-            break;
-          }
-          pages += 1;
-          const more = await loadEarlierOnePage();
-          if (!more) break;
-        }
-      } finally {
-        autoloadInFlightRef.current = false;
-      }
-    })();
-  }, [events, initialEventsLoading, sessionId]);
 
   // Poll git diff for the Changes tab
   useEffect(() => {
