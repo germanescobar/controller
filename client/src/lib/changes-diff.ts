@@ -15,8 +15,13 @@
  *   - Each source reports `loading`, `ready` or `error`. A failed
  *     request keeps the last known files and is never treated as a
  *     confirmed empty diff.
- *   - Changes only auto-closes when *both* sources are `ready` and
- *     both returned no files.
+ *   - Changes only auto-closes when *both* sources are `ready`, idle
+ *     and empty. When one source's changes disappear, the other
+ *     source must also confirm empty with a request started after
+ *     that point. Otherwise an old "branch is empty" result could
+ *     confirm closure the moment the local diff goes empty, for
+ *     example right after committing the last local edit on a feature
+ *     branch, before the branch diff picks up the new commit.
  */
 
 export type DiffSourceStatus = "loading" | "ready" | "error";
@@ -25,6 +30,18 @@ export interface DiffSourceState<T> {
   status: DiffSourceStatus;
   /** Last successfully loaded files. Kept across errors. */
   files: T[];
+  /** A request for this source is in flight. */
+  pending: boolean;
+  /** Logical time the current or most recent request started. */
+  requestedAt: number;
+  /** Logical time the request behind `files` started (-1 if none). */
+  loadedRequestedAt: number;
+  /**
+   * An empty result only confirms this source when its request
+   * started after this time. Set when the *other* source's changes
+   * disappear.
+   */
+  freshAfter: number;
 }
 
 export interface ChangesDiffState<T> {
@@ -32,20 +49,28 @@ export interface ChangesDiffState<T> {
   key: string;
   local: DiffSourceState<T>;
   branch: DiffSourceState<T>;
+  /** Logical clock, advanced on every request start and result. */
+  clock: number;
 }
 
 export type DiffSourceName = "local" | "branch";
 
 export type DiffSourceUpdate<T> =
+  | { type: "started" }
   | { type: "loaded"; files: T[] }
   | { type: "failed" };
 
 export function initialDiffSourceState<T>(): DiffSourceState<T> {
-  return { status: "loading", files: [] };
+  return { status: "loading", files: [], pending: false, requestedAt: -1, loadedRequestedAt: -1, freshAfter: -1 };
 }
 
 export function initialChangesDiffState<T>(key: string): ChangesDiffState<T> {
-  return { key, local: initialDiffSourceState(), branch: initialDiffSourceState() };
+  return {
+    key,
+    local: initialDiffSourceState(),
+    branch: initialDiffSourceState(),
+    clock: 0,
+  };
 }
 
 export function changesDiffKey(projectId: string, worktreeId: string | undefined): string {
@@ -72,27 +97,55 @@ export function applyDiffSourceUpdate<T>(
 ): ChangesDiffState<T> {
   const current = changesDiffStateFor(state, key);
   const previous = current[source];
-  const next: DiffSourceState<T> = update.type === "loaded"
-    ? { status: "ready", files: update.files }
-    : { status: "error", files: previous.files };
-  return { ...current, [source]: next };
+  const now = current.clock;
+  const clock = now + 1;
+  switch (update.type) {
+    case "started":
+      return { ...current, clock, [source]: { ...previous, pending: true, requestedAt: now } };
+    case "loaded": {
+      const other: DiffSourceName = source === "local" ? "branch" : "local";
+      const changesDisappeared = previous.files.length > 0 && update.files.length === 0;
+      return {
+        ...current,
+        clock,
+        [other]: changesDisappeared
+          ? { ...current[other], freshAfter: now }
+          : current[other],
+        [source]: {
+          ...previous,
+          status: "ready",
+          files: update.files,
+          pending: false,
+          loadedRequestedAt: previous.requestedAt,
+        },
+      };
+    }
+    case "failed":
+      return { ...current, clock, [source]: { ...previous, status: "error", pending: false } };
+  }
 }
 
 export function hasChanges<T>(state: Pick<ChangesDiffState<T>, "local" | "branch">): boolean {
   return state.local.files.length > 0 || state.branch.files.length > 0;
 }
 
+function sourceConfirmsEmpty<T>(source: DiffSourceState<T>): boolean {
+  return (
+    source.status === "ready" &&
+    !source.pending &&
+    source.files.length === 0 &&
+    source.loadedRequestedAt > source.freshAfter
+  );
+}
+
 /**
- * True only when both sources successfully confirmed an empty diff.
- * Loading or failed sources are unknown, not empty.
+ * True only when both sources confirmed an empty diff, neither is
+ * refreshing, and neither result predates the other source's changes
+ * disappearing. Loading, refreshing, failed or outdated results are
+ * unknown, not empty.
  */
 export function isConfirmedEmpty<T>(state: Pick<ChangesDiffState<T>, "local" | "branch">): boolean {
-  return (
-    state.local.status === "ready" &&
-    state.branch.status === "ready" &&
-    state.local.files.length === 0 &&
-    state.branch.files.length === 0
-  );
+  return sourceConfirmsEmpty(state.local) && sourceConfirmsEmpty(state.branch);
 }
 
 export interface DiffSourcePoller {
@@ -118,6 +171,7 @@ export function createDiffSourcePoller<T>(options: {
       const requestId = ++sequence;
       inFlight = controller;
       const isCurrent = () => !disposed && requestId === sequence && !controller.signal.aborted;
+      options.onUpdate({ type: "started" });
       void (async () => {
         let update: DiffSourceUpdate<T>;
         try {
