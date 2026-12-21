@@ -298,17 +298,43 @@ test("stale, nested-only and invalid-envelope cursors return an empty page", asy
       makeEvent(2, { data: { id: "evt-ghost" } }),
       makeEvent(3),
     ]);
+    // A stale cursor scans the whole file, so it sees the damaged record.
     for (const before of ["evt-missing", "evt-ghost", "evt-broken", "turn 3"]) {
-      assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 5, before }), { events: [], incomplete: false }, before);
+      assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 5, before }), { events: [], incomplete: true }, before);
     }
-    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: "evt-3" }), [makeEvent(1), makeEvent(2, { data: { id: "evt-ghost" } })]);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 5, before: "evt-3" }), {
+      events: [makeEvent(1), makeEvent(2, { data: { id: "evt-ghost" } })],
+      incomplete: true,
+    });
   });
 });
 
 test("an invalid record with the cursor id falls through to an older valid event", async () => {
   await withTempProject(async (dir) => {
     writeEvents(dir, "s-tail", [makeEvent(1), makeEvent(2), { id: "evt-2", data: [] }, makeEvent(3)]);
-    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: "evt-2" }), [makeEvent(1)]);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 5, before: "evt-2" }), { events: [makeEvent(1)], incomplete: true });
+  });
+});
+
+test("damage between the cursor and EOF still marks valid and stale cursor pages incomplete", async () => {
+  await withTempProject(async (dir) => {
+    const older = makeEvent(1);
+    const anchor = makeEvent(2);
+    // Torn JSON and an invalid envelope newer than the anchor, in a file
+    // large enough that the damage and the anchor sit in different windows.
+    const filler = Array.from({ length: 400 }, (_, i) => makeEvent(100 + i, { data: { text: "z".repeat(300) } }));
+    writeEvents(dir, "s-tail", [older, anchor, ...filler, '{"id":"evt-torn"']);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-2" }), { events: [older], incomplete: true });
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-stale" }), { events: [], incomplete: true });
+    writeEvents(dir, "s-tail", [older, anchor, { id: "evt-bad", data: {} }, ...filler]);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-2" }), { events: [older], incomplete: true });
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-stale" }), { events: [], incomplete: true });
+    // Damage older than the returned page is outside the scan and does not count.
+    writeEvents(dir, "s-tail", ['{"torn"', older, anchor, ...filler]);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-2" }), { events: [older], incomplete: false });
+    writeEvents(dir, "s-tail", [older, anchor, ...filler]);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-2" }), { events: [older], incomplete: false });
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 1, before: "evt-stale" }), { events: [], incomplete: false });
   });
 });
 
@@ -321,7 +347,7 @@ test("cursors survive truncation and torn records; a truncated-away cursor is st
     const lines = events.slice(0, 40).map(e => JSON.stringify(e));
     writeFileSync(file, lines.join("\n") + "\n" + JSON.stringify(events[40]).slice(0, 20));
     assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 10, before: "evt-45" }), []);
-    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 3, before: "evt-39" }), { events: events.slice(36, 39), incomplete: false });
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 3, before: "evt-39" }), { events: events.slice(36, 39), incomplete: true });
     assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 3 }), { events: events.slice(37, 40), incomplete: true });
     writeFileSync(file, "");
     assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 3, before: "evt-39" }), []);
@@ -376,7 +402,7 @@ test("a failed scanner's late exit cannot reject requests sent to its replacemen
     const { statSync } = await import("node:fs");
     const size = statSync(file).size;
     const start = Buffer.byteLength(events.slice(0, 5).map(e => JSON.stringify(e) + "\n").join(""));
-    const anchor = { start, end: start + Buffer.byteLength(JSON.stringify(events[5])) };
+    const anchor = { line: { start, end: start + Buffer.byteLength(JSON.stringify(events[5])) }, incomplete: false };
     assert.deepEqual(await findCursorLine(file, size, "evt-5"), anchor);
     const failed = currentCursorScanWorker();
     assert.ok(failed);

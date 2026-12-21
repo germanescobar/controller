@@ -5,82 +5,65 @@ import { Worker } from "node:worker_threads";
  * (issue #561). A deep or stale cursor means scanning the whole transcript;
  * doing that on the server's event loop blocked every other request.
  *
- * The worker only parses lines whose bytes contain the JSON-encoded id, and
- * a candidate is accepted only when the parsed record's TOP-LEVEL `id` is
- * the cursor, so a nested `data.id` (or text quoting the id) can never
- * shadow the real event. Memory is bounded by one read window plus the
- * candidate line being verified.
- *
- * Ids are matched in the canonical `JSON.stringify` encoding, which is how
- * `appendEvent` writes them.
+ * The worker walks records backwards from `end`, validating each one with
+ * the same envelope check the main thread uses. A record matches only when
+ * its TOP-LEVEL `id` is the cursor, so a nested `data.id` can never shadow
+ * the real event. Damaged records in the scanned suffix are reported as
+ * `incomplete`, preserving the history-incomplete signal for paged reads.
+ * Memory is bounded by one 64 KiB read window plus the current record.
  */
-const SOURCE = String.raw`
+
+/**
+ * A readable event envelope. Must stay self-contained: its source is also
+ * embedded in the scanner worker.
+ */
+export function isEventEnvelope(event: unknown): boolean {
+  const value = event as Record<string, unknown> | null;
+  return typeof value?.id === "string" && value.id !== "" &&
+    typeof value.sessionId === "string" && typeof value.timestamp === "string" &&
+    typeof value.type === "string" && value.type !== "" &&
+    !!value.data && typeof value.data === "object" && !Array.isArray(value.data);
+}
+
+const SOURCE = `
 const { parentPort } = require("node:worker_threads");
 const fs = require("node:fs");
 const CHUNK = 64 * 1024;
+const isEventEnvelope = ${isEventEnvelope.toString()};
 
-function readAt(fd, pos, len) {
-  const buf = Buffer.allocUnsafe(len);
-  const n = fs.readSync(fd, buf, 0, len, pos);
-  return n === len ? buf : buf.subarray(0, n);
-}
-
-function lineStart(fd, at) {
-  let pos = at;
-  while (pos > 0) {
-    const from = Math.max(0, pos - CHUNK);
-    const nl = readAt(fd, from, pos - from).lastIndexOf(10);
-    if (nl >= 0) return from + nl + 1;
-    pos = from;
-  }
-  return 0;
-}
-
-function lineEnd(fd, at, end) {
-  let pos = at;
-  while (pos < end) {
-    const buf = readAt(fd, pos, Math.min(CHUNK, end - pos));
-    if (!buf.length) return pos;
-    const nl = buf.indexOf(10);
-    if (nl >= 0) return pos + nl;
-    pos += buf.length;
-  }
-  return end;
-}
-
-function topLevelId(fd, start, end) {
-  try {
-    const value = JSON.parse(readAt(fd, start, end - start).toString("utf8"));
-    return value && typeof value === "object" && !Array.isArray(value) ? value.id : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
+// Returns { line, incomplete } where line is the newest record in [0, end)
+// whose top-level id is before, or null when none exists.
 function find(file, end, before) {
-  const needle = Buffer.from(JSON.stringify(before), "utf8");
-  const windowSize = Math.max(CHUNK, needle.length * 2);
   const fd = fs.openSync(file, "r");
+  let incomplete = false;
+  const check = (bytes, start) => {
+    const text = bytes.toString("utf8");
+    if (!text.trim()) return null;
+    let event;
+    try { event = JSON.parse(text); } catch { incomplete = true; return null; }
+    if (!isEventEnvelope(event)) { incomplete = true; return null; }
+    return event.id === before ? { start, end: start + bytes.length } : null;
+  };
   try {
-    let hi = end;
-    while (hi >= needle.length) {
-      const lo = Math.max(0, hi - windowSize);
-      const buf = readAt(fd, lo, hi - lo);
-      if (buf.length !== hi - lo) throw new Error("Short read of session history");
-      const match = buf.lastIndexOf(needle, buf.length - needle.length);
-      if (match >= 0) {
-        const at = lo + match;
-        const start = lineStart(fd, at);
-        const stop = lineEnd(fd, at, end);
-        if (topLevelId(fd, start, stop) === before) return { start, end: stop };
-        hi = start;
-        continue;
+    let position = end;
+    let pending = Buffer.alloc(0);
+    while (position > 0) {
+      const size = Math.min(position, CHUNK);
+      position -= size;
+      const chunk = Buffer.allocUnsafe(size);
+      if (fs.readSync(fd, chunk, 0, size, position) !== size) throw new Error("Short read of session history");
+      const bytes = pending.length ? Buffer.concat([chunk, pending]) : chunk;
+      let stop = bytes.length;
+      while (stop > 0) {
+        const newline = bytes.lastIndexOf(10, stop - 1);
+        if (newline < 0) break;
+        const line = check(bytes.subarray(newline + 1, stop), position + newline + 1);
+        if (line) return { line, incomplete };
+        stop = newline;
       }
-      if (lo === 0) break;
-      // Overlap so an id straddling the window edge is still found.
-      hi = lo + needle.length - 1;
+      pending = bytes.subarray(0, stop);
     }
-    return null;
+    return { line: check(pending, 0), incomplete };
   } finally {
     fs.closeSync(fd);
   }
@@ -96,8 +79,9 @@ parentPort.on("message", ({ id, file, end, before }) => {
 `;
 
 export interface CursorLine { start: number; end: number }
+export interface CursorScan { line: CursorLine | null; incomplete: boolean }
 
-type Pending = { resolve: (line: CursorLine | null) => void; reject: (error: Error) => void };
+type Pending = { resolve: (scan: CursorScan) => void; reject: (error: Error) => void };
 type Scanner = { worker: Worker; pending: Map<number, Pending> };
 
 let current: Scanner | undefined;
@@ -116,12 +100,12 @@ function scanner(): Scanner {
     worker.unref();
     void worker.terminate().catch(() => {});
   };
-  worker.on("message", (message: { id: number; result?: CursorLine | null; error?: string; code?: string }) => {
+  worker.on("message", (message: { id: number; result?: CursorScan; error?: string; code?: string }) => {
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
     if (!pending.size) worker.unref();
-    if (message.error === undefined) request.resolve(message.result ?? null);
+    if (message.error === undefined) request.resolve(message.result!);
     else request.reject(Object.assign(new Error(message.error), { code: message.code }));
   });
   worker.on("error", fail);
@@ -137,10 +121,11 @@ export function currentCursorScanWorker(): Worker | undefined {
 }
 
 /**
- * Byte range of the newest line in `[0, end)` whose top-level id is
- * `before`, or null when no such line exists. `end` must be a line boundary.
+ * Byte range of the newest valid event in `[0, end)` whose top-level id is
+ * `before` (null when none exists), plus whether any record scanned to find
+ * it was damaged. `end` must be a line boundary.
  */
-export function findCursorLine(file: string, end: number, before: string): Promise<CursorLine | null> {
+export function findCursorLine(file: string, end: number, before: string): Promise<CursorScan> {
   const { worker, pending } = scanner();
   const id = nextId++;
   return new Promise((resolve, reject) => {

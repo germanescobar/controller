@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tryLock } from "fs-native-extensions";
 import { withLock, readJsonRegistry, RegistryParseError } from "./json-registry.js";
 import { assertSafeId, isSafeId, projectStoreDir } from "./paths.js";
-import { findCursorLine } from "./event-cursor-scan.js";
+import { findCursorLine, isEventEnvelope } from "./event-cursor-scan.js";
 import { getProjects } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
 import {
@@ -583,12 +583,7 @@ function decodeEvent(line: string, history: EventHistory): AgentEvent | undefine
   if (!line.trim()) return;
   try {
     const event = JSON.parse(line);
-    if (typeof event?.id === "string" && event.id &&
-        typeof event.sessionId === "string" && typeof event.timestamp === "string" &&
-        typeof event.type === "string" && event.type &&
-        event.data && typeof event.data === "object" && !Array.isArray(event.data)) {
-      return event;
-    }
+    if (isEventEnvelope(event)) return event;
   } catch {
     // A torn write affects only this line. Keep scanning for later records.
   }
@@ -634,9 +629,9 @@ export async function getEventsTail(
 
 /**
  * Scan backwards until we have limit readable events older than the optional
- * anchor. The anchor is located in a worker by its top-level id (#561); only
- * the returned page is decoded here, so `incomplete` covers just that page.
- * A missing or stale anchor yields an empty page.
+ * anchor. The anchor is located in a worker by its top-level id (#561), which
+ * also reports damaged records between the anchor and EOF, so `incomplete`
+ * covers every record scanned. A missing or stale anchor yields an empty page.
  */
 export async function readEventHistoryTail(
   projectPath: string, sessionId: string, { limit = 0, before }: TailOptions
@@ -668,9 +663,10 @@ export async function readEventHistoryTail(
   try {
     let position = (await file.stat()).size;
     if (before !== undefined) {
-      const anchor = await locateAnchor(filePath, position, before, readExactly);
-      if (!anchor) return history;
-      position = anchor;
+      const scan = await locateAnchor(filePath, position, before);
+      if (scan.incomplete) history.incomplete = true;
+      if (scan.start === undefined) return history;
+      position = scan.start;
     }
     let pending: Buffer = Buffer.alloc(0);
     while (position > 0 && history.events.length < limit) {
@@ -697,22 +693,14 @@ export async function readEventHistoryTail(
 
 /* Start offset of the newest valid event whose top-level id is `before`. */
 async function locateAnchor(
-  filePath: string, end: number, before: string,
-  readExactly: (position: number, size: number) => Promise<Buffer>
-): Promise<number | undefined> {
-  while (end > 0) {
-    let line;
-    try {
-      line = await findCursorLine(filePath, end, before);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    if (!line) return;
-    // The worker matched the id; the envelope must also be a valid event.
-    const bytes = await readExactly(line.start, line.end - line.start);
-    if (decodeEvent(bytes.toString("utf8"), { events: [], incomplete: false })?.id === before) return line.start;
-    end = line.start;
+  filePath: string, end: number, before: string
+): Promise<{ start?: number; incomplete: boolean }> {
+  try {
+    const { line, incomplete } = await findCursorLine(filePath, end, before);
+    return { start: line?.start, incomplete };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { incomplete: false };
+    throw error;
   }
 }
 
