@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tryLock } from "fs-native-extensions";
 import { withLock, readJsonRegistry, RegistryParseError } from "./json-registry.js";
 import { assertSafeId, isSafeId, projectStoreDir } from "./paths.js";
+import { findCursorLine } from "./event-cursor-scan.js";
 import { getProjects } from "./projects.js";
 import { getProjectWorktrees, type Worktree } from "./worktrees.js";
 import {
@@ -631,40 +632,52 @@ export async function getEventsTail(
   return (await readEventHistoryTail(projectPath, sessionId, options)).events;
 }
 
-/** Scan backwards until we have limit readable events older than the optional anchor. */
+/**
+ * Scan backwards until we have limit readable events older than the optional
+ * anchor. The anchor is located in a worker by its top-level id (#561); only
+ * the returned page is decoded here, so `incomplete` covers just that page.
+ * A missing or stale anchor yields an empty page.
+ */
 export async function readEventHistoryTail(
   projectPath: string, sessionId: string, { limit = 0, before }: TailOptions
 ): Promise<EventHistory> {
   if (limit <= 0) throw new Error("getEventsTail requires a positive limit");
   if (before === "") throw new Error("getEventsTail `before` must be a non-empty event id");
   const history: EventHistory = { events: [], incomplete: false };
+  const filePath = eventsFilePath(projectPath, sessionId);
   let file;
   try {
-    file = await fs.open(eventsFilePath(projectPath, sessionId), "r");
+    file = await fs.open(filePath, "r");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return history;
     throw error;
   }
 
-  let collecting = before === undefined;
+  async function readExactly(position: number, size: number): Promise<Buffer> {
+    const chunk = Buffer.allocUnsafe(size);
+    const { bytesRead } = await file!.read(chunk, 0, size, position);
+    if (bytesRead !== size) throw new Error("Short read of session history");
+    return chunk;
+  }
+
   function consume(bytes: Buffer) {
     const event = decodeEvent(bytes.toString("utf8"), history);
-    if (!event) return;
-    if (collecting) history.events.push(event);
-    else if (event.id === before) collecting = true;
+    if (event) history.events.push(event);
   }
 
   try {
     let position = (await file.stat()).size;
+    if (before !== undefined) {
+      const anchor = await locateAnchor(filePath, position, before, readExactly);
+      if (!anchor) return history;
+      position = anchor;
+    }
     let pending: Buffer = Buffer.alloc(0);
     while (position > 0 && history.events.length < limit) {
       const size = Math.min(position, 64 * 1024);
       position -= size;
-      const chunk = Buffer.allocUnsafe(size);
-      const { bytesRead } = await file.read(chunk, 0, size, position);
-      if (bytesRead !== size) throw new Error("Short read of session history");
       // Join partial lines before decoding so a split UTF-8 character survives.
-      const bytes = Buffer.concat([chunk, pending]);
+      const bytes = Buffer.concat([await readExactly(position, size), pending]);
       let end = bytes.length;
       while (end > 0 && history.events.length < limit) {
         const newline = bytes.lastIndexOf(0x0a, end - 1);
@@ -680,6 +693,27 @@ export async function readEventHistoryTail(
   }
   history.events.reverse();
   return history;
+}
+
+/* Start offset of the newest valid event whose top-level id is `before`. */
+async function locateAnchor(
+  filePath: string, end: number, before: string,
+  readExactly: (position: number, size: number) => Promise<Buffer>
+): Promise<number | undefined> {
+  while (end > 0) {
+    let line;
+    try {
+      line = await findCursorLine(filePath, end, before);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    if (!line) return;
+    // The worker matched the id; the envelope must also be a valid event.
+    const bytes = await readExactly(line.start, line.end - line.start);
+    if (decodeEvent(bytes.toString("utf8"), { events: [], incomplete: false })?.id === before) return line.start;
+    end = line.start;
+  }
 }
 
 /**

@@ -264,3 +264,106 @@ test("complete final JSON needs no newline and invalid envelopes cannot become r
     assert.deepEqual(await readEventHistoryTail(dir, id, { limit: 2 }), { events, incomplete: true });
   });
 });
+
+/* Issue #561: cursor matching, stale cursors, truncation and repeated paging. */
+function writeEvents(dir: string, id: string, events: unknown[], suffix = "\n"): string {
+  const file = eventsFilePath(dir, id);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, events.map(e => typeof e === "string" ? e : JSON.stringify(e)).join("\n") + suffix);
+  return file;
+}
+
+test("a nested data.id or quoted id never shadows the top-level cursor event", async () => {
+  await withTempProject(async (dir) => {
+    // Each newer event nests the previous ids (data.id and a nested string),
+    // so the first byte match scanning backwards is never the anchor.
+    const events = Array.from({ length: 32000 }, (_, i) => makeEvent(i, {
+      type: "tool_result",
+      data: { id: `evt-${i - 1}`, parent: { ref: `evt-${i - 2}` } },
+    }));
+    writeEvents(dir, "s-tail", events);
+    const page = await getEventsTail(dir, "s-tail", { limit: 100, before: "evt-31000" });
+    assert.deepEqual(page.map(e => e.id), events.slice(30900, 31000).map(e => e.id));
+    const deep = await getEventsTail(dir, "s-tail", { limit: 100, before: "evt-100" });
+    assert.deepEqual(deep.map(e => e.id), events.slice(0, 100).map(e => e.id));
+  });
+});
+
+test("stale, nested-only and invalid-envelope cursors return an empty page", async () => {
+  await withTempProject(async (dir) => {
+    writeEvents(dir, "s-tail", [
+      makeEvent(1),
+      { id: "evt-broken", sessionId: "s-tail" },
+      makeEvent(2, { data: { id: "evt-ghost" } }),
+      makeEvent(3),
+    ]);
+    for (const before of ["evt-missing", "evt-ghost", "evt-broken", "turn 3"]) {
+      assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 5, before }), { events: [], incomplete: false }, before);
+    }
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: "evt-3" }), [makeEvent(1), makeEvent(2, { data: { id: "evt-ghost" } })]);
+  });
+});
+
+test("an invalid record with the cursor id falls through to an older valid event", async () => {
+  await withTempProject(async (dir) => {
+    writeEvents(dir, "s-tail", [makeEvent(1), makeEvent(2), { id: "evt-2", data: [] }, makeEvent(3)]);
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: "evt-2" }), [makeEvent(1)]);
+  });
+});
+
+test("cursors survive truncation and torn records; a truncated-away cursor is stale", async () => {
+  await withTempProject(async (dir) => {
+    const events = Array.from({ length: 50 }, (_, i) => makeEvent(i));
+    const file = writeEvents(dir, "s-tail", events);
+    assert.equal((await getEventsTail(dir, "s-tail", { limit: 10, before: "evt-45" })).length, 10);
+    // Truncate mid-record: evt-45 and newer are gone, leaving a torn line.
+    const lines = events.slice(0, 40).map(e => JSON.stringify(e));
+    writeFileSync(file, lines.join("\n") + "\n" + JSON.stringify(events[40]).slice(0, 20));
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 10, before: "evt-45" }), []);
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 3, before: "evt-39" }), { events: events.slice(36, 39), incomplete: false });
+    assert.deepEqual(await readEventHistoryTail(dir, "s-tail", { limit: 3 }), { events: events.slice(37, 40), incomplete: true });
+    writeFileSync(file, "");
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 3, before: "evt-39" }), []);
+    rmSync(file);
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 3, before: "evt-39" }), []);
+  });
+});
+
+test("repeated paging walks the whole transcript exactly once", async () => {
+  await withTempProject(async (dir) => {
+    const events = Array.from({ length: 2500 }, (_, i) => makeEvent(i, { data: { id: `evt-${i + 1}`, text: "x".repeat(i % 300) } }));
+    writeEvents(dir, "s-tail", events);
+    const seen: AgentEvent[] = [];
+    let before: string | undefined;
+    for (;;) {
+      const page = await getEventsTail(dir, "s-tail", { limit: 97, before });
+      if (!page.length) break;
+      seen.unshift(...page);
+      before = page[0].id;
+    }
+    assert.deepEqual(seen, events);
+    const concurrent = await Promise.all(["evt-2000", "evt-1000", "evt-10"].map(before => getEventsTail(dir, "s-tail", { limit: 5, before })));
+    assert.deepEqual(concurrent.map(page => page[0].id), ["evt-1995", "evt-995", "evt-5"]);
+  });
+});
+
+test("a cursor id straddling the 64KiB scan window and very long ids are found", async () => {
+  await withTempProject(async (dir) => {
+    const target = makeEvent(2, { id: "evt-straddle" });
+    const targetLine = JSON.stringify(target);
+    const needleStart = targetLine.indexOf('"evt-straddle"');
+    const prefix = JSON.stringify(makeEvent(1)) + "\n";
+    const fillerBase = JSON.stringify(makeEvent(3, { data: { text: "" } })).length;
+    // Place the window edge (size - 64KiB) 3 bytes into the quoted id.
+    const fillerLength = 65536 + needleStart + 3 - targetLine.length - 2 - fillerBase;
+    const filler = makeEvent(3, { data: { text: "y".repeat(fillerLength) } });
+    const file = writeEvents(dir, "s-tail", [makeEvent(1), target, filler]);
+    const { statSync } = await import("node:fs");
+    assert.equal(statSync(file).size - 65536, prefix.length + needleStart + 3);
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: "evt-straddle" }), [makeEvent(1)]);
+
+    const longId = "L".repeat(200 * 1024);
+    writeEvents(dir, "s-tail", [makeEvent(1), makeEvent(2, { id: longId }), makeEvent(3, { data: { id: longId } })]);
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: longId }), [makeEvent(1)]);
+  });
+});
