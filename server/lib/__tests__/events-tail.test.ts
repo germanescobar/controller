@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { appendEvent, eventsFilePath, getEvents, getEventsTail, readEventHistory, readEventHistoryTail, type AgentEvent } from "../sessions.js";
 import { projectStoreDir } from "../paths.js";
+import { currentCursorScanWorker, findCursorLine } from "../event-cursor-scan.js";
 
 /*
  * Tests for the tail-paginated events helper introduced in issue #404.
@@ -365,5 +366,31 @@ test("a cursor id straddling the 64KiB scan window and very long ids are found",
     const longId = "L".repeat(200 * 1024);
     writeEvents(dir, "s-tail", [makeEvent(1), makeEvent(2, { id: longId }), makeEvent(3, { data: { id: longId } })]);
     assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 5, before: longId }), [makeEvent(1)]);
+  });
+});
+
+test("a failed scanner's late exit cannot reject requests sent to its replacement", async () => {
+  await withTempProject(async (dir) => {
+    const events = Array.from({ length: 10 }, (_, i) => makeEvent(i));
+    const file = writeEvents(dir, "s-tail", events);
+    const { statSync } = await import("node:fs");
+    const size = statSync(file).size;
+    const start = Buffer.byteLength(events.slice(0, 5).map(e => JSON.stringify(e) + "\n").join(""));
+    const anchor = { start, end: start + Buffer.byteLength(JSON.stringify(events[5])) };
+    assert.deepEqual(await findCursorLine(file, size, "evt-5"), anchor);
+    const failed = currentCursorScanWorker();
+    assert.ok(failed);
+    // A request in flight on the failing worker is rejected with its error.
+    const orphan = findCursorLine(file, size, "evt-9");
+    failed.emit("error", new Error("scanner crashed"));
+    await assert.rejects(orphan, /scanner crashed/);
+    // The next request gets a replacement; the old worker's exit arrives late.
+    const retried = findCursorLine(file, size, "evt-5");
+    const replacement = currentCursorScanWorker();
+    assert.ok(replacement && replacement !== failed);
+    failed.emit("exit", 1);
+    assert.deepEqual(await retried, anchor);
+    assert.equal(currentCursorScanWorker(), replacement);
+    assert.deepEqual(await getEventsTail(dir, "s-tail", { limit: 2, before: "evt-5" }), events.slice(3, 5));
   });
 });

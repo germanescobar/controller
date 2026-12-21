@@ -98,32 +98,42 @@ parentPort.on("message", ({ id, file, end, before }) => {
 export interface CursorLine { start: number; end: number }
 
 type Pending = { resolve: (line: CursorLine | null) => void; reject: (error: Error) => void };
+type Scanner = { worker: Worker; pending: Map<number, Pending> };
 
-let worker: Worker | undefined;
+let current: Scanner | undefined;
 let nextId = 0;
-const pending = new Map<number, Pending>();
 
-function scanner(): Worker {
-  if (worker) return worker;
-  const created = new Worker(SOURCE, { eval: true });
+function scanner(): Scanner {
+  if (current) return current;
+  // Requests belong to the worker they were sent to, so a failed worker's
+  // late `exit` cannot reject requests already sent to its replacement.
+  const owned: Scanner = { worker: new Worker(SOURCE, { eval: true }), pending: new Map() };
+  const { worker, pending } = owned;
   const fail = (error: Error) => {
-    if (worker === created) worker = undefined;
+    if (current === owned) current = undefined;
     for (const request of pending.values()) request.reject(error);
     pending.clear();
+    worker.unref();
+    void worker.terminate().catch(() => {});
   };
-  created.on("message", (message: { id: number; result?: CursorLine | null; error?: string; code?: string }) => {
+  worker.on("message", (message: { id: number; result?: CursorLine | null; error?: string; code?: string }) => {
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
-    if (!pending.size) created.unref();
+    if (!pending.size) worker.unref();
     if (message.error === undefined) request.resolve(message.result ?? null);
     else request.reject(Object.assign(new Error(message.error), { code: message.code }));
   });
-  created.on("error", fail);
-  created.on("exit", (code) => fail(new Error(`Session history scanner exited with code ${code}`)));
-  created.unref();
-  worker = created;
-  return created;
+  worker.on("error", fail);
+  worker.on("exit", (code) => fail(new Error(`Session history scanner exited with code ${code}`)));
+  worker.unref();
+  current = owned;
+  return owned;
+}
+
+/** Test hook: the worker serving new scans, if one is running. */
+export function currentCursorScanWorker(): Worker | undefined {
+  return current?.worker;
 }
 
 /**
@@ -131,12 +141,12 @@ function scanner(): Worker {
  * `before`, or null when no such line exists. `end` must be a line boundary.
  */
 export function findCursorLine(file: string, end: number, before: string): Promise<CursorLine | null> {
-  const target = scanner();
+  const { worker, pending } = scanner();
   const id = nextId++;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
     // Keep the process alive only while a scan is outstanding.
-    target.ref();
-    target.postMessage({ id, file, end, before });
+    worker.ref();
+    worker.postMessage({ id, file, end, before });
   });
 }
