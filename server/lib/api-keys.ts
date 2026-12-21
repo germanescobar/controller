@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { lock } from "proper-lockfile";
+import { readJsonRegistry, RegistryParseError, withLock, writeJsonRegistry } from "./json-registry.js";
 import { apiKeysFile, ensureOrchestratorHome } from "./paths.js";
 
 /**
@@ -85,99 +87,112 @@ const REMOVED_PROVIDER_IDS = ["openai", "groq"];
  */
 type ApiKeyStore = Record<string, Record<string, string>>;
 
-async function readStore(): Promise<ApiKeyStore> {
-  try {
-    const content = await fs.readFile(apiKeysFile(), "utf-8");
-    const raw = JSON.parse(content) as unknown;
-    const normalized = normalizeStore(raw);
-    const cleaned = await pruneRemovedProviders(normalized);
-    // If normalization mutated the shape (e.g., dropped a removed provider
-    // that only existed in the legacy single-value format), persist the
-    // rewrite so the on-disk file matches the in-memory view.
-    if (raw && typeof raw === "object" && !arraysEqualKeys(raw, cleaned)) {
-      await writeStore(cleaned);
+type StoredProviders = Record<string, string | Record<string, string>>;
+
+// Validate the whole snapshot before pruning anything. A partially valid
+// document must never replace the last good backup.
+function validateStore(raw: unknown): StoredProviders {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Invalid provider settings");
+  }
+  for (const [id, entry] of Object.entries(raw)) {
+    if (typeof entry === "string") {
+      if (REMOVED_PROVIDER_IDS.includes(id) || getProvider(id)?.fields.length === 1) continue;
+      throw new Error("Invalid single-field provider");
     }
-    return cleaned;
-  } catch {
-    return {};
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      Array.isArray(entry) ||
+      Object.values(entry).some((value) => typeof value !== "string")
+    ) {
+      throw new Error("Invalid provider fields");
+    }
   }
+  return raw as StoredProviders;
 }
 
-function arraysEqualKeys(raw: unknown, store: ApiKeyStore): boolean {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-  const rawKeys = Object.keys(raw as Record<string, unknown>).sort();
-  const storeKeys = Object.keys(store).sort();
-  if (rawKeys.length !== storeKeys.length) return false;
-  for (let i = 0; i < rawKeys.length; i += 1) {
-    if (rawKeys[i] !== storeKeys[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Accept the legacy `Record<providerId, string>` shape (single value per
- * provider) and the newer `Record<providerId, Record<fieldId, string>>`
- * shape, returning the new shape. Empty / non-object values are dropped.
- */
-function normalizeStore(raw: unknown): ApiKeyStore {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const result: ApiKeyStore = {};
-  for (const [providerId, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value === "string") {
-      // Legacy single-value shape: store under the provider's lone field.
-      if (!value) continue;
-      const provider = PROVIDERS.find((p) => p.id === providerId);
-      if (!provider || provider.fields.length !== 1) continue;
-      result[providerId] = { [provider.fields[0].id]: value };
+function normalizeStore(raw: StoredProviders): ApiKeyStore {
+  const store: ApiKeyStore = Object.create(null);
+  for (const [id, entry] of Object.entries(raw)) {
+    if (REMOVED_PROVIDER_IDS.includes(id)) continue;
+    const provider = getProvider(id);
+    if (typeof entry === "string") {
+      if (entry && provider) store[id] = { [provider.fields[0].id]: entry };
       continue;
     }
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-    const fields: Record<string, string> = {};
-    for (const [fieldId, fieldValue] of Object.entries(value as Record<string, unknown>)) {
-      if (typeof fieldValue === "string" && fieldValue.length > 0) {
-        fields[fieldId] = fieldValue;
-      }
-    }
-    if (Object.keys(fields).length > 0) {
-      result[providerId] = fields;
-    }
+    const fields = Object.entries(entry).filter(
+      ([field, value]) => value && (!provider || getField(provider, field))
+    );
+    if (fields.length) store[id] = Object.fromEntries(fields);
   }
-  return result;
-}
-
-/** Drop keys for removed providers, persisting the change when one is found. */
-async function pruneRemovedProviders(store: ApiKeyStore): Promise<ApiKeyStore> {
-  const hadRemoved = REMOVED_PROVIDER_IDS.some((id) => id in store);
-  let mutated = hadRemoved;
-  if (hadRemoved) {
-    for (const id of REMOVED_PROVIDER_IDS) {
-      delete store[id];
-    }
-  }
-  // Drop fields belonging to providers whose definitions have been removed,
-  // and drop any field ids that no longer exist on their provider.
-  for (const provider of PROVIDERS) {
-    const entry = store[provider.id];
-    if (!entry) continue;
-    const valid = new Set(provider.fields.map((f) => f.id));
-    for (const fieldId of Object.keys(entry)) {
-      if (!valid.has(fieldId)) {
-        delete entry[fieldId];
-        mutated = true;
-      }
-    }
-    if (Object.keys(entry).length === 0) {
-      delete store[provider.id];
-      mutated = true;
-    }
-  }
-  if (mutated) await writeStore(store);
   return store;
 }
 
-async function writeStore(store: ApiKeyStore) {
-  await ensureOrchestratorHome();
-  await fs.writeFile(apiKeysFile(), JSON.stringify(store, null, 2));
+async function secureExistingFile(file: string): Promise<void> {
+  const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!stat) return;
+  if (!stat.isFile()) throw new Error(`Expected a regular provider settings file at ${file}`);
+  if ((stat.mode & 0o777) !== 0o600) await fs.chmod(file, 0o600);
+}
+
+export class InvalidProviderSettingsError extends Error {
+  constructor() {
+    super("Invalid provider settings. No valid backup available.");
+  }
+}
+
+async function loadSnapshot(file: string, backup: string) {
+  try {
+    const options = { defaultValue: null, validate: validateStore };
+    const primary = await readJsonRegistry<StoredProviders | null>(file, { ...options, backup });
+    if (primary.value !== null) return primary;
+    // Only a genuinely new installation may start with an empty store.
+    const { value } = await readJsonRegistry<StoredProviders | null>(backup, options);
+    return { value, fromBackup: value !== null };
+  } catch (error) {
+    // JSON.parse diagnostics can quote secret bytes. Do not attach the cause.
+    if (error instanceof RegistryParseError) {
+      throw new InvalidProviderSettingsError();
+    }
+    throw error;
+  }
+}
+
+// Even reads may repair or migrate the file. Serialize the entire operation
+// locally and across Controller processes sharing the same home.
+async function accessStore(edit?: (store: ApiKeyStore) => void): Promise<ApiKeyStore> {
+  const file = apiKeysFile();
+  const backup = file + ".bak";
+  return withLock(file, async () => {
+    await ensureOrchestratorHome();
+    const release = await lock(file, {
+      realpath: false,
+      // Allow a crashed writer’s default 10-second lock lease to expire.
+      retries: { retries: 120, minTimeout: 20, maxTimeout: 100 },
+    });
+    try {
+      await secureExistingFile(file);
+      await secureExistingFile(backup);
+      const { value, fromBackup } = await loadSnapshot(file, backup);
+      const store = normalizeStore(value ?? {});
+      edit?.(store);
+      if (fromBackup || JSON.stringify(value ?? {}) !== JSON.stringify(store)) {
+        // Commit the validated previous snapshot atomically too. During
+        // recovery the backup is the only good copy and must stay untouched.
+        if (value && !fromBackup) {
+          await writeJsonRegistry(backup, value, { backup: false });
+        }
+        await writeJsonRegistry(file, store, { backup: false });
+        if (fromBackup) console.warn(`Recovered provider settings from ${backup}`);
+      }
+      return store;
+    } finally {
+      await release();
+    }
+  });
 }
 
 function getProvider(providerId: string): ProviderConfig | undefined {
@@ -199,7 +214,7 @@ export async function getApiKeyField(
   const provider = getProvider(providerId);
   if (!provider) return null;
   if (!getField(provider, fieldId)) return null;
-  const store = await readStore();
+  const store = await accessStore();
   return store[providerId]?.[fieldId] ?? null;
 }
 
@@ -214,18 +229,16 @@ export async function setApiKeyField(
   if (!getField(provider, fieldId)) {
     throw new Error(`Unknown field: ${providerId}.${fieldId}`);
   }
-  const store = await readStore();
   const trimmed = value.trim();
-  if (!store[providerId]) store[providerId] = {};
-  if (trimmed.length === 0) {
-    delete store[providerId][fieldId];
-  } else {
-    store[providerId][fieldId] = trimmed;
-  }
-  if (Object.keys(store[providerId]).length === 0) {
-    delete store[providerId];
-  }
-  await writeStore(store);
+  await accessStore((store) => {
+    if (trimmed) {
+      store[providerId] ??= {};
+      store[providerId][fieldId] = trimmed;
+    } else if (store[providerId]) {
+      delete store[providerId][fieldId];
+      if (!Object.keys(store[providerId]).length) delete store[providerId];
+    }
+  });
 }
 
 /** Removes a single field on a provider. The provider entry stays if other fields exist. */
@@ -236,14 +249,7 @@ export async function deleteApiKeyField(
   const provider = getProvider(providerId);
   if (!provider) return;
   if (!getField(provider, fieldId)) return;
-  const store = await readStore();
-  if (store[providerId]) {
-    delete store[providerId][fieldId];
-    if (Object.keys(store[providerId]).length === 0) {
-      delete store[providerId];
-    }
-    await writeStore(store);
-  }
+  await setApiKeyField(providerId, fieldId, "");
 }
 
 /**
@@ -285,7 +291,7 @@ export async function deleteApiKey(providerId: string): Promise<void> {
 
 /** Returns provider IDs that have at least one field configured. */
 export async function getConfiguredProviders(): Promise<string[]> {
-  const store = await readStore();
+  const store = await accessStore();
   return Object.keys(store).filter(
     (id) => store[id] && Object.keys(store[id]).length > 0
   );
@@ -293,7 +299,7 @@ export async function getConfiguredProviders(): Promise<string[]> {
 
 /** Build env vars object for all configured provider fields. */
 export async function getApiKeyEnvVars(): Promise<Record<string, string>> {
-  const store = await readStore();
+  const store = await accessStore();
   const env: Record<string, string> = {};
   for (const provider of PROVIDERS) {
     const entry = store[provider.id];

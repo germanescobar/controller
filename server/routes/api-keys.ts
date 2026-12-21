@@ -1,6 +1,7 @@
-import { Router } from "express";
+import { Router, type ErrorRequestHandler } from "express";
 import {
   PROVIDERS,
+  InvalidProviderSettingsError,
   getApiKeyField,
   setApiKeyField,
   deleteApiKeyField,
@@ -99,3 +100,17 @@ apiKeysRouter.delete("/:providerId/:fieldId", async (req, res) => {
   await deleteApiKeyField(providerId, fieldId);
   res.json({ ok: true });
 });
+
+// Only the corruption error is safe to display. Filesystem and lock errors
+// can contain local paths and other internal details.
+const providerSettingsError: ErrorRequestHandler = (error, req, res, next) => {
+  if (res.headersSent || error instanceof URIError) return next(error);
+  const message = error instanceof InvalidProviderSettingsError
+    ? error.message
+    : req.method === "GET" || req.method === "HEAD"
+      ? "Could not read provider settings."
+      : "Could not save provider settings.";
+  res.status(500).json({ error: message });
+};
+
+apiKeysRouter.use(providerSettingsError);
