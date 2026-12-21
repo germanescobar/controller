@@ -273,3 +273,7 @@ schedules, and queued turns with the legacy `plan` value run in normal mode
 without manual repair. Historical transcripts and provider planning events,
 structured questions, and approval handling remain available. Other providers
 retain their existing behavior.
+
+Codex async questions appear as selectable options with space for a custom
+answer. Choose an option and click **Continue** to send it to the same thread.
+Controller steers the active turn or queues the answer if the turn has ended.

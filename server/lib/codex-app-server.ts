@@ -103,7 +103,6 @@ export interface CodexAppServerManagerOptions {
 
 interface PendingUserInputRequest {
   requestId: JsonRpcId;
-  itemId: string;
   questions: AgentUserInputQuestion[];
 }
 
@@ -357,6 +356,9 @@ export class CodexAppServerManager {
     }
 
     const request = runtime.pendingUserInput;
+    if (request.questions.some(({ id }) => !Object.hasOwn(answers, id))) {
+      throw new Error("Answers do not match the pending Codex request");
+    }
     runtime.pendingUserInput = undefined;
 
     const normalizedAnswers = Object.fromEntries(
@@ -579,14 +581,6 @@ export class CodexAppServerManager {
   }
 
   private emit(runtime: SessionRuntime, event: AgentStreamEvent) {
-    if (event.type === "user.input_requested") {
-      runtime.pendingUserInput = {
-        requestId: runtime.pendingUserInput?.requestId ?? "",
-        itemId: event.id,
-        questions: event.questions,
-      };
-    }
-
     for (const listener of runtime.listeners) {
       listener(event);
     }
@@ -677,7 +671,6 @@ export class CodexAppServerManager {
           if (mappedEvent?.type === "user.input_requested") {
             runtime.pendingUserInput = {
               requestId: message.id,
-              itemId: mappedEvent.id,
               questions: mappedEvent.questions,
             };
             this.emit(runtime, mappedEvent);

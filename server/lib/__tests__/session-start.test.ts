@@ -2336,3 +2336,51 @@ echo '{"type":"run.completed","sessionId":"real-thread"}'
     assert.ok(!session?.unstarted);
   });
 });
+
+for (const outcome of ["steered", "turn-ended"] as const) {
+  test(`Codex async answer reaches the provider thread once (${outcome})`, async (t) => {
+    const sessionId = "controller-session";
+    await withSessionStartEnv(
+      ({ projectPath }) => plantParentSession(projectPath, sessionId, "codex"),
+      async ({ baseUrl, projectPath, worktreeId }) => {
+        const { getSession, saveSession, appendEvent, getEvents } = await import("../sessions.js");
+        const { markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+        const { listQueue, pauseQueue, getQueuePause } = await import("../session-queue.js");
+        const { codexAppServerManager } = await import("../codex-app-server.js");
+        const session = await getSession(projectPath, sessionId);
+        assert.ok(session);
+        await saveSession(projectPath, { ...session, providerThreadId: "thread-1" });
+        await appendEvent(projectPath, sessionId, {
+          id: "event-1", sessionId, timestamp: new Date().toISOString(), type: "user_input_requested",
+          data: {
+            delivery: "async", itemId: "call_1",
+            questions: [{ id: "call_1:0", header: "Question", question: "Choose?" }],
+          },
+        });
+        // Hold the runtime active during the terminal race so the queue
+        // remains inspectable until the dispatch loop would take over.
+        markSessionActive(sessionId);
+        t.after(() => clearSessionRuntime(sessionId));
+        await pauseQueue(sessionId, "user_input");
+        const steer = t.mock.method(codexAppServerManager, "steerSession", async () => outcome);
+        const answer = (id: string) => fetch(
+          `${baseUrl}/sessions/${sessionId}/user-input?worktreeId=${worktreeId}`,
+          {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ answers: { [id]: "Option B" } }),
+          }
+        );
+        assert.equal((await answer("stale:0")).status, 400);
+        const responses = await Promise.all([answer("call_1:0"), answer("call_1:0")]);
+        assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
+        const text = "Choose?\nAnswer: Option B";
+        assert.deepEqual(steer.mock.calls.map((call) => call.arguments), [["thread-1", text]]);
+        const queue = await listQueue(sessionId);
+        assert.deepEqual(queue.map((item) => item.text), outcome === "steered" ? [] : [text]);
+        assert.equal(await getQueuePause(sessionId), null);
+        const events = await getEvents(projectPath, sessionId);
+        assert.equal(events.filter((event) => event.type === "user_input_response").length, 1);
+      }
+    );
+  });
+}

@@ -2122,7 +2122,22 @@ const EventBlock = memo(function EventBlock({
     if (hiddenPendingUserInputEventId === event.id) return null;
     const questions = ((data.questions as UserInputQuestion[] | undefined) ?? []).filter(Boolean);
     if (questions.length === 0) return null;
+    if (data.delivery === "async") {
+      return <div className="text-sm">{questions.map((q) => <p key={q.id}>{q.question}</p>)}</div>;
+    }
     return <UserInputRequestedBlock questions={questions} />;
+  }
+
+  if (event.type === "user_input_response" && data.delivery === "async") {
+    // Queued answers already appear as user messages when dispatched.
+    if (data.queued || !data.answers || typeof data.answers !== "object") return null;
+    return (
+      <div className="flex justify-end">
+        <div className="whitespace-pre-wrap rounded-2xl bg-secondary px-4 py-3 text-sm">
+          {Object.values(data.answers).join("\n")}
+        </div>
+      </div>
+    );
   }
 
   // A pending approval renders interactively from the bottom action area (see
@@ -7604,19 +7619,9 @@ export function SessionView({
         (item): item is Extract<StreamItem, { type: "user_input_requested" }> =>
           item.type === "user_input_requested"
       ) ?? null;
-  const latestStructuredInputRequest =
-    latestStructuredInputRequestFromStream
-      ? latestStructuredInputRequestFromStream
-      : (() => {
-          const pendingRequest = getLatestPendingUserInputRequest(events);
-          return pendingRequest
-            ? {
-                type: "user_input_requested" as const,
-                id: pendingRequest.eventId,
-                questions: pendingRequest.questions,
-              }
-            : null;
-        })();
+  const pendingRequest = getLatestPendingUserInputRequest(events);
+  const latestStructuredInputRequest = latestStructuredInputRequestFromStream ??
+    (pendingRequest && { id: pendingRequest.eventId, questions: pendingRequest.questions });
   const showPendingMessage = pendingMessageAfterRefresh(
     pendingMessage,
     events,
@@ -8235,9 +8240,7 @@ export function SessionView({
                           : undefined
                       }
                       branching={branching}
-                      hiddenPendingUserInputEventId={
-                        visibleStreamItems.length === 0 ? latestStructuredInputRequest?.id : null
-                      }
+                      hiddenPendingUserInputEventId={pendingRequest?.eventId}
                     />
                   );
                 })}
@@ -8488,7 +8491,7 @@ export function SessionView({
                 </div>
               )}
 
-              {visibleStreamItems.length === 0 && latestStructuredInputRequest && (
+              {!latestStructuredInputRequestFromStream && latestStructuredInputRequest && (
                 <div className="mt-4">
                   <UserInputRequestedBlock
                     answers={userInputDraft}
