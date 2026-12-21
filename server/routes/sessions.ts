@@ -29,8 +29,9 @@ import {
   getSessionSummaries,
   getProjectSessionSummaries,
   getSession,
-  getEvents,
-  getEventsTail,
+  readEventHistory,
+  readEventHistoryTail,
+  hasDeliveryReceipt,
   archiveSession,
   updateSessionTitle,
   saveSession,
@@ -1077,7 +1078,11 @@ sessionsRouter.post("/:projectId/sessions/branch", async (req, res) => {
   // session file itself on some paths) and Controller only ever passes
   // it through, so duplicating the transcript there would create a
   // second copy to keep in sync for no reader's benefit.
-  const allSourceEvents = await getEvents(worktreePath, sourceSessionId);
+  const { events: allSourceEvents, incomplete } = await readEventHistory(worktreePath, sourceSessionId);
+  if (incomplete) {
+    res.status(409).json({ error: "Cannot branch from incomplete session history." });
+    return;
+  }
   // `upToEventId` cuts the transcript after the named event
   // (inclusive), so branching from the third of ten responses yields a
   // session containing three. An id we can't find is a client bug
@@ -1673,9 +1678,15 @@ async function launchSessionStream(
     const existingSession = await getSession(worktree.path, controllerSessionId);
     if (existingSession?.unstarted) {
       branchedFirstTurn = true;
-      branchedTranscript = existingSession.coordinatorHandoff || renderSourceTranscriptForAgent(
-        messagesFromEvents(await getEvents(worktree.path, controllerSessionId))
-      );
+      branchedTranscript = existingSession.coordinatorHandoff || "";
+      if (!branchedTranscript) {
+        const history = await readEventHistory(worktree.path, controllerSessionId);
+        if (history.incomplete) {
+          res.status(409).json({ error: "Cannot replay incomplete session history." });
+          return;
+        }
+        branchedTranscript = renderSourceTranscriptForAgent(messagesFromEvents(history.events));
+      }
       resumeSessionId = undefined;
     } else if (existingSession?.providerThreadId) {
       // Second and later turns on a branched session: resume the
@@ -2779,20 +2790,22 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
   let launchError: string | undefined;
   const request = makeHeadlessStreamRequest(projectId, worktreeId, sessionId, next);
   const verification: VerificationTurn | undefined = next.verification ? { message: next } : undefined;
-  if (verification) {
-    const worktree = await resolveWorktree(projectId, worktreeId);
-    const delivered = worktree && next.verification?.notify &&
-      (await getEvents(worktree.path, sessionId)).some((event) => event.id === next.id);
-    if (delivered || !worktree || !await verificationIsCurrent(next)) {
-      await removeFromQueue(sessionId, next.id);
-      await advanceSessionQueue(projectId, worktreeId, sessionId);
-      return;
-    }
-    verificationTurns.set(request, verification);
-  }
   const reply = !verification ? coordinatorTurn(sessionId, next.id, next.provider) : undefined;
-  if (!verification) queuedTurns.set(request, { sessionId, message: next, reply });
   try {
+    if (verification) {
+      const worktree = await resolveWorktree(projectId, worktreeId);
+      // Discard stale work even when its transcript is damaged. An uncertain
+      // receipt must reach the failure handler so lease release won't retry it.
+      if (!worktree || !await verificationIsCurrent(next) ||
+          (next.verification?.notify && await hasDeliveryReceipt(worktree.path, sessionId, next.id))) {
+        await removeFromQueue(sessionId, next.id);
+        await advanceSessionQueue(projectId, worktreeId, sessionId);
+        return;
+      }
+      verificationTurns.set(request, verification);
+    } else {
+      queuedTurns.set(request, { sessionId, message: next, reply });
+    }
     await startSessionStream(request, sink.res);
   } catch (error) {
     if (error instanceof CodexWriterConflictError && next.provider === "codex") {
@@ -3724,7 +3737,7 @@ sessionsRouter.post(
       const session = await getSession(worktree.path, req.params.sessionId);
       const providerId = session?.provider;
       if (providerId === "claude") {
-        const events = await getEvents(worktree.path, req.params.sessionId);
+        const events = await getReplayEvents(worktree.path, req.params.sessionId);
         const resume = buildClaudeUserInputResume(events, answers);
         await appendEvent(worktree.path, req.params.sessionId, {
           id: randomUUID(),
@@ -4776,7 +4789,7 @@ sessionsRouter.post(
       const pending =
         consumePendingApproval(req.params.sessionId, requestId) ??
         findPendingApproval(
-          await getEvents(worktree.path, req.params.sessionId),
+          await getReplayEvents(worktree.path, req.params.sessionId),
           requestId
         );
       if (!pending) {
@@ -4849,6 +4862,13 @@ function buildCodexFollowUp(session: SessionState | null, message: string): Queu
   };
 }
 
+// A missing response could make an old question or approval appear pending.
+async function getReplayEvents(worktreePath: string, sessionId: string) {
+  const history = await readEventHistory(worktreePath, sessionId);
+  if (history.incomplete) throw new Error("Cannot replay incomplete session history.");
+  return history.events;
+}
+
 /* Async questions are notifications, not JSON-RPC requests. Serialize the
  * pending check with delivery and the response event so a double submit
  * cannot steer twice or enqueue a second turn after the first one ends. */
@@ -4859,7 +4879,7 @@ async function submitCodexAnswers(
 ): Promise<boolean> {
   const threadId = session.providerThreadId ?? session.id;
   return withSessionQueueTransaction(session.id, async (queue) => {
-    const events = await getEvents(worktreePath, session.id);
+    const events = await getReplayEvents(worktreePath, session.id);
     const pending = events.reverse().find((event) =>
       event.type === "user_input_requested" || event.type === "user_input_response"
     );
@@ -5342,8 +5362,9 @@ sessionsRouter.get(
       // Default: full transcript, byte-equivalent to the pre-pagination
       // endpoint. Existing callers (tests, CLI, branch probe) are not
       // affected.
-      const events = await getEvents(worktree.path, req.params.sessionId);
-      res.json(dedupeUserMessageEvents(events));
+      const history = await readEventHistory(worktree.path, req.params.sessionId);
+      if (history.incomplete) res.set("X-Controller-History-Incomplete", "true");
+      res.json(dedupeUserMessageEvents(history.events));
       return;
     }
     // Paginated read. The response carries the last `limit` events in
@@ -5356,11 +5377,13 @@ sessionsRouter.get(
     // `TAIL_DEDUPE_OVERLAP` events of its currently-loaded page,
     // runs dedupe over the concatenation, and trims the overlap
     // before prepending.
-    const rawPage = await getEventsTail(worktree.path, req.params.sessionId, {
+    const page = await readEventHistoryTail(worktree.path, req.params.sessionId, {
       limit: limit + TAIL_DEDUPE_OVERLAP,
       before: typeof before === "string" ? before : undefined,
     });
-    res.json(rawPage);
+    // A page can only report damage encountered in the scanned suffix.
+    if (page.incomplete) res.set("X-Controller-History-Incomplete", "true");
+    res.json(page.events);
   }
 );
 
