@@ -112,14 +112,13 @@ printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}","timestamp":"
 }
 
 async function waitForRun(projectPath: string, sessionId: string): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  const startedAt = Date.now();
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const events = await getEvents(projectPath, sessionId);
     if (
-      Date.now() - startedAt > 500 &&
       events.some((event) => event.type === "user_message") &&
-      !getSessionRuntime(sessionId).active
+      !getSessionRuntime(sessionId).active &&
+      !await hasLiveSessionRunLease(sessionId)
     ) return;
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
   }
@@ -547,7 +546,9 @@ exec sleep 10
     };
     await send("running");
     const deadline = Date.now() + 5000;
-    while (!(await getEvents(projectPath, sessionId)).some(event => event.type === "user_message")) {
+    // The CLI user echo precedes run.started. Wait for the actual
+    // acknowledgment before stopping the running submission.
+    while ((await listQueue(sessionId)).some(item => item.submissionId === "running")) {
       if (Date.now() > deadline) assert.fail("provider did not start");
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -645,3 +646,151 @@ echo '{"type":"run.failed","sessionId":"${sessionId}","error":"Quota exhausted"}
     assert.deepEqual(await queuedBlockers(), []);
   });
 });
+
+for (const origin of ["user", "wake"] as const) {
+  for (const stage of ["selected", "dispatching", "acknowledged"] as const) {
+    test(`${origin} recovery after a server crash while ${stage}`, async () => {
+      await withDispatchEnv(async ({ sessionId, projectId, worktreeId, projectPath, startsFile }) => {
+        const { runDueWakes } = await import("../wakes.js");
+        const { withSessionQueueTransaction } = await import("../session-queue.js");
+        const item = await enqueue(sessionId, {
+          origin, text: "once", visibleText: "once", provider: "claude", model: "", mode: "default",
+          attachmentIds: [], ...(origin === "wake" ? { runAt: new Date(0).toISOString() } : { submissionId: "retry" }),
+        });
+        // A normal resume echoes the user message before Claude's init.
+        // Keep the provider alive across the simulated dispatcher crash.
+        await fs.writeFile(path.join(path.dirname(startsFile), "bin", "claude"), `#!/usr/bin/env bash
+owner=$PPID
+echo start >> '${startsFile}'
+${stage === "dispatching" ? "" : `echo '{"type":"system","subtype":"init","session_id":"${sessionId}"}'`}
+${stage === "selected" ? `echo '{"type":"result","subtype":"success","session_id":"${sessionId}"}'` :
+  'while [ "$SECONDS" -lt 30 ] && kill -0 "$owner" 2>/dev/null; do sleep 0.05; done'}
+`, { mode: 0o755 });
+        const childCode = `
+          import { existsSync } from "node:fs";
+          import { claimSessionRunStart } from "${new URL("../session-runtime.ts", import.meta.url)}";
+          import { dequeueFirst, getQueuePause, listQueue } from "${new URL("../session-queue.ts", import.meta.url)}";
+          import { getEvents } from "${new URL("../sessions.ts", import.meta.url)}";
+          import { advanceSessionQueueFromConsumer } from "${new URL("../../routes/sessions.ts", import.meta.url)}";
+          const id = ${JSON.stringify(sessionId)};
+          if ("${stage}" === "selected") {
+            if (!await claimSessionRunStart(id)) throw Error("lease unavailable");
+            await dequeueFirst(id, { claim: true });
+          } else {
+            await advanceSessionQueueFromConsumer(${JSON.stringify(projectId)}, ${JSON.stringify(worktreeId)}, id);
+            while (!existsSync(${JSON.stringify(startsFile)}) || !(await getEvents(${JSON.stringify(projectPath)}, id)).length ||
+              ("${stage}" === "acknowledged" && (await listQueue(id)).length)) {
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+          }
+          await getQueuePause(id); // Wait for any in-flight queue rename to release its lock.
+          process.kill(process.pid, "SIGKILL");
+        `;
+        await assert.rejects(run(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", childCode],
+          { timeout: 20_000 }), { signal: "SIGKILL" });
+        const remaining = await listQueue(sessionId);
+        if (stage === "acknowledged") assert.deepEqual(remaining, []);
+        else {
+          assert.deepEqual(remaining, [{ ...item, claim: stage }]);
+          assert.equal(await removeFromQueue(sessionId, item.id), false);
+        }
+
+        // Expire the crashed process's heartbeat without a 30s sleep.
+        const stale = new Date(Date.now() - 60_000);
+        await fs.utimes(path.join(sessionQueuesDir(), sessionId + ".run.lock"), stale, stale);
+        const deps = { advanceSessionQueue: advanceSessionQueueFromConsumer };
+        const recover = () => origin === "user" ? runQueueRecovery(deps) : runDueWakes(new Date(), deps);
+        await Promise.all([recover(), recover()]);
+        if (stage === "selected") await waitForRun(projectPath, sessionId);
+        await recover();
+        assert.deepEqual(await listQueue(sessionId), []);
+        assert.equal((await fs.readFile(startsFile, "utf8")).trim(), "start");
+        const events = await getEvents(projectPath, sessionId);
+        assert.equal(events.filter(event => event.type === "user_message").length, 1);
+        const errors = events.filter(event => event.type === "error");
+        assert.equal(errors.length, stage === "dispatching" ? 1 : 0);
+        if (errors.length) assert.match(String(errors[0].data.text), /Delivery uncertain.*once/);
+        if (item.submissionId) {
+          assert.equal(await withSessionQueueTransaction(sessionId, queue => queue.hasSubmission("retry")), true);
+        }
+      });
+    });
+  }
+}
+
+for (const outcome of ["start", "rejection"] as const) {
+  for (const boundary of ["before persistence", "after acknowledgment"] as const) {
+    test(`queued Codex ${outcome} survives a crash ${boundary}`, async () => {
+      await withDispatchEnv(async ({ sessionId, projectId, worktreeId, projectPath }) => {
+        const { createUnstartedSession, getSession } = await import("../sessions.js");
+        const { withSessionQueueTransaction } = await import("../session-queue.js");
+        await createUnstartedSession({ id: worktreeId, path: projectPath }, "First turn",
+          { provider: "codex", model: "" }, sessionId);
+        const item = await enqueue(sessionId, {
+          origin: "user", submissionId: "codex-first", text: "once", visibleText: "once",
+          provider: "codex", model: "", mode: "default", attachmentIds: [],
+        });
+        // Kill the dispatcher at the actual storage boundary. Both paths
+        // already wrote a user echo, which alone cannot retire the claim.
+        const childCode = `
+          import fs from "node:fs/promises";
+          import { codexAppServerManager } from "${new URL("../codex-app-server.ts", import.meta.url)}";
+          import { sessionQueueFile } from "${new URL("../paths.ts", import.meta.url)}";
+          import { advanceSessionQueueFromConsumer } from "${new URL("../../routes/sessions.ts", import.meta.url)}";
+          const id = ${JSON.stringify(sessionId)};
+          const crash = () => process.kill(process.pid, "SIGKILL");
+          codexAppServerManager.startPlanTurn = async (_, emit) => {
+            if ("${outcome}" === "rejection") throw new Error("Authentication required");
+            emit({ type: "run.started", sessionId: "new-thread", timestamp: new Date().toISOString() });
+            return { sessionId: "new-thread", done: Promise.resolve() };
+          };
+          if ("${boundary}" === "before persistence") {
+            const { writeFile, appendFile } = fs;
+            fs.writeFile = async (file, data, ...args) => {
+              if (String(file).endsWith("/sessions/" + id + ".json") &&
+                  JSON.parse(data).providerThreadId === "new-thread") crash();
+              return writeFile(file, data, ...args);
+            };
+            fs.appendFile = async (file, data, ...args) => {
+              if (String(data).includes('"type":"run.failed"')) crash();
+              return appendFile(file, data, ...args);
+            };
+          } else {
+            const { rename } = fs;
+            fs.rename = async (from, to) => {
+              await rename(from, to);
+              if (to === sessionQueueFile(id) && (await fs.readFile(to, "utf8")) === "[]") crash();
+            };
+          }
+          await advanceSessionQueueFromConsumer(${JSON.stringify(projectId)}, ${JSON.stringify(worktreeId)}, id);
+        `;
+        await assert.rejects(run(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", childCode],
+          { timeout: 20_000 }), { signal: "SIGKILL" });
+        const acknowledged = boundary === "after acknowledgment";
+        assert.deepEqual(await listQueue(sessionId), acknowledged ? [] : [{ ...item, claim: "dispatching" }]);
+        const session = await getSession(projectPath, sessionId);
+        if (acknowledged && outcome === "start") {
+          assert.equal(session?.providerThreadId, "new-thread");
+          assert.ok(!session.unstarted);
+        } else {
+          assert.equal(session?.unstarted, true);
+        }
+        const expected = acknowledged && outcome === "rejection" ? ["user_message", "run.failed"] : ["user_message"];
+        assert.deepEqual((await getEvents(projectPath, sessionId)).map(event => event.type), expected);
+
+        const stale = new Date(Date.now() - 60_000);
+        for (const suffix of acknowledged ? [".run.lock", ".lock"] : [".run.lock"]) {
+          await fs.utimes(path.join(sessionQueuesDir(), sessionId + suffix), stale, stale);
+        }
+        const deps = { advanceSessionQueue: advanceSessionQueueFromConsumer };
+        await runQueueRecovery(deps);
+        await runQueueRecovery(deps);
+        assert.deepEqual(await listQueue(sessionId), []);
+        assert.equal(await withSessionQueueTransaction(sessionId, queue => queue.hasSubmission("codex-first")), true);
+        const events = await getEvents(projectPath, sessionId);
+        assert.deepEqual(events.map(event => event.type), acknowledged ? expected : [...expected, "error"]);
+        if (!acknowledged) assert.match(String(events.at(-1)?.data.text), /Delivery uncertain/);
+      });
+    });
+  }
+}

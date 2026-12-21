@@ -107,6 +107,7 @@ import {
   listQueue,
   removeFromQueue,
   dequeueFirst,
+  beginQueuedDispatch,
   firstReadyQueuedMessage,
   nextQueuedMessage,
   deferQueuedMessage,
@@ -1522,6 +1523,7 @@ function createTurnFailureRecorder(
         await appendEvent(cwd, sessionId, {
           id, sessionId, timestamp, type: "run.failed", data: { error: text, verificationId: verification?.message.id },
         });
+        await acknowledgeDispatch(req);
       } catch (error) {
         console.error(`[session] Could not save failure for ${sessionId}:`, error);
       }
@@ -2007,6 +2009,7 @@ async function launchSessionStream(
   const commentLaunch = controllerSessionId ? undefined : registerTaskCommentLaunch(requestedTaskId);
   let child: ReturnType<typeof provider.spawn>;
   try {
+    await beginDispatch(req);
     child = provider.spawn({
       message: agentMessage,
       cwd: worktree.path,
@@ -2155,7 +2158,6 @@ async function launchSessionStream(
     // event with empty attachments; the GET /events endpoint collapses
     // consecutive duplicates with the same text.
     if (!userMessageWritten && !notification) {
-      userMessageWritten = true;
       const skillMarker = parseSkillMarker(historyText);
       await appendEvent(worktreePath, sessionId, {
         id: randomUUID(),
@@ -2172,6 +2174,7 @@ async function launchSessionStream(
           ),
         },
       });
+      userMessageWritten = true;
     }
     // Merge with existing session file (preserve title/createdAt from earlier messages).
     // Apply the requested title only to a brand-new session. Existing titles,
@@ -2484,6 +2487,7 @@ async function launchSessionStream(
           ? event.sessionId
           : undefined,
       });
+      await acknowledgeDispatch(req);
     } else if (event.type === "run.completed" || event.type === "run.cancelled") {
       runTerminated = true;
       runCancelled ||= event.type === "run.cancelled";
@@ -2727,6 +2731,18 @@ async function finishVerificationTurn(turn: VerificationTurn, projectId: string,
 
 const queuedTurns = new WeakMap<Request, { sessionId: string; message: QueuedMessage; reply?: ReturnType<typeof coordinatorTurn> }>();
 
+async function beginDispatch(req: Request) {
+  const queued = queuedTurns.get(req);
+  if (queued) await beginQueuedDispatch(queued.sessionId, queued.message.id);
+}
+
+async function acknowledgeDispatch(req: Request) {
+  const queued = queuedTurns.get(req);
+  if (!queued) return;
+  await removeFromQueue(queued.sessionId, queued.message.id, { acknowledge: true });
+  queuedTurns.delete(req);
+}
+
 function activeSubmissionId(req: Request) {
   const message = queuedTurns.get(req)?.message;
   return message?.origin === "user" ? message.submissionId : undefined;
@@ -2758,7 +2774,7 @@ async function advanceSessionQueue(
   let next: QueuedMessage | null;
   try {
     next = await dequeueFirst(sessionId, {
-      retainCodex: true,
+      claim: true,
       onSelected: (message) => startingTurns.set(sessionId, message),
     });
   } catch (error) {
@@ -2767,6 +2783,14 @@ async function advanceSessionQueue(
   }
   if (!next) return;
   try {
+    if (next.claim === "dispatching") {
+      // We own the lease now. The previous owner could have reached the
+      // provider even if no transcript event made it to disk.
+      if (!await recordQueueAdvanceFailure(projectId, worktreeId, sessionId, next)) return;
+      await removeFromQueue(sessionId, next.id, { acknowledge: true });
+      await advanceSessionQueue(projectId, worktreeId, sessionId);
+      return;
+    }
     await runQueuedTurn(projectId, worktreeId, sessionId, next);
   } finally {
     if (startingTurns.get(sessionId) === next) startingTurns.delete(sessionId);
@@ -2819,9 +2843,6 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
     return;
   }
 
-  // Permanent failures consume the retained item just as other providers do.
-  if (next.provider === "codex") await removeFromQueue(sessionId, next.id);
-
   // If the replay actually started a run, that run's own completion handler
   // advances the queue again — nothing more to do here.
   if (sink.didStart() && !threw) return;
@@ -2833,7 +2854,8 @@ async function runQueuedTurn(projectId: string, worktreeId: string, sessionId: s
   // failure and drain the next message. We do not re-enqueue the bad item:
   // a permanently-broken item would otherwise retry forever.
   markSessionInactive(sessionId);
-  await recordQueueAdvanceFailure(projectId, worktreeId, sessionId, next, launchError ?? sink.error());
+  if (!await recordQueueAdvanceFailure(projectId, worktreeId, sessionId, next, launchError ?? sink.error())) return;
+  await acknowledgeDispatch(request);
   await advanceSessionQueue(projectId, worktreeId, sessionId);
 }
 
@@ -2896,7 +2918,10 @@ async function releaseRunLeaseAndDrain(
 
   try {
     if (await getQueuePause(sessionId)) return;
-    if (!firstReadyQueuedMessage(await listQueue(sessionId))) return;
+    const next = firstReadyQueuedMessage(await listQueue(sessionId));
+    // If settlement failed, leave the durable claim to the recovery tick
+    // instead of spinning on the same storage error.
+    if (!next || next.claim) return;
     const located = await locateSessionById(sessionId);
     if (!located) return;
     void scheduleSessionQueueAdvance(located.projectId, located.worktreeId, sessionId);
@@ -2927,27 +2952,36 @@ async function recordQueueAdvanceFailure(
   sessionId: string,
   message: QueuedMessage,
   reason?: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const worktree = await resolveWorktree(projectId, worktreeId);
-    if (!worktree) return;
+    if (!worktree) return false;
+    const uncertain = message.claim === "dispatching";
+    // A crash between writing the warning and retiring the claim must
+    // not produce another warning on the next recovery tick.
+    if (uncertain && (await getEvents(worktree.path, sessionId)).some(event =>
+      event.id === message.id && event.type === "error")) return true;
     const preview =
       message.visibleText.length > 80
         ? `${message.visibleText.slice(0, 80)}…`
         : message.visibleText;
     await appendEvent(worktree.path, sessionId, {
-      id: randomUUID(),
+      id: message.verification ? randomUUID() : message.id,
       sessionId,
       timestamp: new Date().toISOString(),
       type: "error",
       data: {
         submissionId: message.submissionId,
         verificationId: message.verification ? message.id : undefined,
-        text: reason ?? `Skipped a queued message that could not be started: "${preview}"`,
+        text: uncertain
+          ? `Delivery uncertain for queued ${message.origin === "wake" ? "wake" : "message"} "${preview}". Controller stopped during startup. Check the session before resending. This turn was not retried.`
+          : reason ?? `Skipped a queued message that could not be started: "${preview}"`,
       },
     });
+    return true;
   } catch (error) {
     console.error(`[session] Could not persist queue failure for ${sessionId}:`, error);
+    return false;
   }
 }
 
@@ -3187,7 +3221,6 @@ async function streamCodexPlanSession(
       metadata: { projectId, worktreeId, isCoordinator },
     });
     if (!userMessageWritten && !notification) {
-      userMessageWritten = true;
       const skillMarker = parseSkillMarker(historyText);
       await appendEvent(worktreePath, sessionId, {
         id: randomUUID(),
@@ -3204,14 +3237,7 @@ async function streamCodexPlanSession(
           ),
         },
       });
-    }
-
-    // A client observing the queue drain must already be able to replay
-    // the accepted user turn, even while the provider is still running.
-    const queued = queuedTurns.get(req);
-    if (queued) {
-      await removeFromQueue(queued.sessionId, queued.message.id);
-      queuedTurns.delete(req);
+      userMessageWritten = true;
     }
 
     // A startup rejection can record the submitted message without ever
@@ -3336,6 +3362,10 @@ async function streamCodexPlanSession(
           await persistSessionStart(streamSessionId || event.sessionId, {
             providerThreadId: branchedFirstTurn ? event.sessionId : undefined,
           });
+          // Startup rejection also calls persistSessionStart to echo the
+          // message. Only a persisted start (including the thread ID) or
+          // the failure recorder's durable run.failed can retire the claim.
+          await acknowledgeDispatch(req);
         } else if (
           event.type !== "run.completed" &&
           event.type !== "thread.status" &&
@@ -3366,6 +3396,8 @@ async function streamCodexPlanSession(
   });
 
   try {
+    const apiKeyEnv = await getApiKeyEnvVars();
+    await beginDispatch(req);
     const turn = await codexAppServerManager.startPlanTurn(
       {
         message,
@@ -3374,7 +3406,7 @@ async function streamCodexPlanSession(
         // `CONTROLLER_SESSION_ID` for resumed sessions, omit it for
         // brand-new ones (issue #353).
         env: {
-          ...(await getApiKeyEnvVars()),
+          ...apiKeyEnv,
           // The *Controller* id, not the provider thread id — those
           // diverge on a branched session (issue #382).
           ...controllerAgentEnv({
@@ -3788,7 +3820,7 @@ sessionsRouter.get(
         const snapshot = await withSessionQueueTransaction(sessionId, async (transaction) => {
           const items = await transaction.list();
           const item = items.find(entry => entry.submissionId === submissionId);
-          // Non-Codex dispatch can remove the row before writing history.
+          // Acknowledgment can remove the row while the turn is still active.
           const running = startingTurns.get(sessionId)?.submissionId === submissionId ||
             getSessionRuntime(sessionId).submissionId === submissionId;
           return {

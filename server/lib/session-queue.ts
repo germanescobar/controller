@@ -20,6 +20,8 @@ import {
 export interface QueuedMessage {
   id: string;
   submissionId?: string;
+  /** Only the run lease owner may advance or settle a claimed turn. */
+  claim?: "selected" | "dispatching";
   verification?: { taskId: string; attempt: string; notify: boolean; failure?: { id: string; text: string } };
   /** Backoff for a retryable pre-start provider conflict. */
   retryAfter?: string;
@@ -70,7 +72,7 @@ export interface QueuedMessage {
 }
 
 /** Fields the caller supplies; `id` and `createdAt` are assigned on enqueue. */
-export type QueuedMessageInput = Omit<QueuedMessage, "id" | "createdAt">;
+export type QueuedMessageInput = Omit<QueuedMessage, "id" | "createdAt" | "claim">;
 export type QueuePauseReason = "cancelled" | "user_input";
 
 export interface SessionQueueTransaction {
@@ -159,12 +161,13 @@ export function getQueuePause(sessionId: string): Promise<QueuePauseReason | nul
 /** Remove a queued message by id. Returns true if an item was removed. */
 export async function removeFromQueue(
   sessionId: string,
-  messageId: string
+  messageId: string,
+  options: { acknowledge?: boolean } = {}
 ): Promise<boolean> {
   return withLock(sessionId, async () => {
     const queue = await readQueue(sessionId);
     const index = queue.findIndex((message) => message.id === messageId);
-    if (index === -1) return false;
+    if (index === -1 || (queue[index].claim && !options.acknowledge)) return false;
     await rememberSubmission(sessionId, queue[index]);
     queue.splice(index, 1);
     await writeQueue(sessionId, queue);
@@ -192,7 +195,7 @@ export async function resolveQueuedMessage<T>(
   return withLock(sessionId, async () => {
     const queue = await readQueue(sessionId);
     const index = queue.findIndex((message) => message.id === messageId);
-    if (index === -1) {
+    if (index === -1 || queue[index].claim) {
       return { message: null, removed: false };
     }
 
@@ -219,24 +222,25 @@ export function isQueuedMessageReady(message: QueuedMessage, now = Date.now()): 
   return !message.runAt || Date.parse(message.runAt) <= now;
 }
 
-/** Remove and return the first ready queued message, or null if none is ready.
- *
- * Deferred wakes retain their queue position until due, but cannot block
- * later ready messages. Selection and removal share the per-session lock.
- * With retainCodex, the caller must hold the cross-process run lease and
- * acknowledge with removeFromQueue on run.started. Pre-start conflicts can
- * then leave the original record durable and in position for a later retry.
- */
+/** Claim under the cross-process run lease. A previous owner's selection
+ * is safe to resume, but a handoff must be reconciled without replay.
+ * Verification has its own durable settlement and retry protocol. */
 export async function dequeueFirst(
   sessionId: string,
-  options: { retainCodex?: boolean; onSelected?: (message: QueuedMessage) => void } = {}
+  options: { claim?: boolean; onSelected?: (message: QueuedMessage) => void } = {}
 ): Promise<QueuedMessage | null> {
   return withLock(sessionId, async () => {
     if (await readQueuePause(sessionId)) return null;
     const queue = await readQueue(sessionId);
     const first = firstReadyQueuedMessage(queue);
     if (!first) return null;
-    if (!options.retainCodex || (first.provider !== "codex" && !first.verification)) {
+    if (options.claim) {
+      if (!first.verification && !first.claim) {
+        first.claim = "selected";
+        await writeQueue(sessionId, queue);
+      }
+    } else {
+      if (first.claim) return null;
       await rememberSubmission(sessionId, first);
       queue.splice(queue.indexOf(first), 1);
       await writeQueue(sessionId, queue);
@@ -246,10 +250,23 @@ export async function dequeueFirst(
   });
 }
 
+/** Last durable write before calling a provider that may accept the turn. */
+export function beginQueuedDispatch(sessionId: string, messageId: string): Promise<void> {
+  return withLock(sessionId, async () => {
+    const queue = await readQueue(sessionId);
+    const message = queue.find(item => item.id === messageId);
+    if (message?.claim !== "selected") throw new Error("Queued turn lost its selection");
+    message.claim = "dispatching";
+    await writeQueue(sessionId, queue);
+  });
+}
+
 /* Human messages and deliberate sends retain precedence over automation,
  * with FIFO within each group. Backoff holds the selected item's position
  * within that order while the previous provider owner is exiting. */
 export function nextQueuedMessage(queue: QueuedMessage[], now = Date.now()): QueuedMessage | null {
+  const claimed = queue.find(message => message.claim);
+  if (claimed) return claimed;
   const messaging = queue.find(message =>
     (message.origin == null || message.origin === "user" || message.origin === "send") &&
     isQueuedMessageReady(message, now));
@@ -287,6 +304,7 @@ export function deferQueuedMessage(sessionId: string, messageId: string, retryAf
     const queue = await readQueue(sessionId);
     const message = queue.find(message => message.id === messageId);
     if (!message) throw new Error(`Queued message ${messageId} disappeared before retry`);
+    delete message.claim;
     message.retryAfter = retryAfter;
     await writeQueue(sessionId, queue);
   });
