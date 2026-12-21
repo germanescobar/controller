@@ -154,6 +154,12 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
       if (entry && typeof entry.path === "string") candidates.add(path.resolve(entry.path));
     }
   }
+  const projects = await readJson(path.join(from, "projects.json"));
+  if (Array.isArray(projects)) {
+    for (const project of projects) {
+      if (project && typeof project.path === "string") candidates.add(path.resolve(project.path));
+    }
+  }
   for (const projectDir of await listDirs(path.join(from, "worktrees"))) {
     for (const name of await listDirs(projectDir)) candidates.add(name);
   }
@@ -234,6 +240,10 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
     rewrittenFiles.push({ path: relocate(path.relative(from, file), renamedStore), original, rewritten });
   }
 
+  // Layouts where both ends of a Git worktree link move with the home (a
+  // main repository inside it) are refused rather than half-repaired: the
+  // move would break links in both directions.
+  const unsupported: string[] = [];
   const linkedCheckouts: LinkedCheckout[] = [];
   for (const checkoutPath of [...candidates].sort()) {
     if (!isInside(checkoutPath, from)) continue;
@@ -245,10 +255,11 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
       continue; // Checkout is gone; nothing for Git to repair.
     }
     if (stat.isDirectory()) {
-      warnings.push(
-        `${path.relative(from, checkoutPath)} is a main repository inside the home; ` +
-          "run `git worktree repair` for its linked worktrees after the move."
-      );
+      // A standalone repository moves safely; one with linked worktrees
+      // records their paths, and they record its path.
+      if ((await listDirs(path.join(dotGitPath, "worktrees"))).length > 0) {
+        unsupported.push(`${checkoutPath} is a main repository with linked worktrees`);
+      }
       continue;
     }
     const dotGit = await fs.readFile(dotGitPath, "utf-8");
@@ -259,7 +270,7 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
     }
     const adminDir = path.resolve(checkoutPath, match[1].trim());
     if (isInside(adminDir, from)) {
-      warnings.push(`${path.relative(from, checkoutPath)} points at a repository inside the home; skipped.`);
+      unsupported.push(`${checkoutPath} is linked to a repository inside the home`);
       continue;
     }
     if (!(await isDirectory(adminDir))) {
@@ -276,6 +287,14 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
       gitdir = null;
     }
     linkedCheckouts.push({ relativePath: path.relative(from, checkoutPath), dotGit, adminDir, gitdir });
+  }
+
+  if (unsupported.length > 0) {
+    throw new HomeMigrationError(
+      "This home contains Git repositories whose worktree links would break in both directions if moved:\n" +
+        unsupported.map((line) => `  - ${line}`).join("\n") +
+        `\nNothing was changed. Keep the existing home with CONTROLLER_HOME=${from} instead (see README).`
+    );
   }
 
   return { from, to, backupDir, storeRenames, rewrittenFiles, linkedCheckouts, warnings };
@@ -397,7 +416,7 @@ export async function rollbackControllerHome(
     }
     if (edited.length > 0) {
       throw new HomeMigrationError(
-        `These files changed after the migration and would be overwritten: ${edited.join(", ")}. ` +
+        `These files changed or were deleted after the migration and would be overwritten: ${edited.join(", ")}. ` +
           "Re-run with --force to restore them anyway."
       );
     }
@@ -416,10 +435,14 @@ export async function rollbackControllerHome(
 
   for (const file of manifest.rewrittenFiles) {
     const original = await fs.readFile(path.join(backupDir, FILES_DIR, file.path), "utf-8");
-    // A failure before the rename means the file still sits at its
-    // pre-migration store path with original content, so skip it.
     const target = path.join(root, file.path);
-    if (await exists(target)) await restoreText(target, original);
+    // Files inside a store that was never renamed still sit at the old
+    // store path with original content. Anything else is restored, even if
+    // it was deleted after the migration.
+    const store = storeDirOf(file.path);
+    if (store && !(await exists(path.join(root, store)))) continue;
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await restoreText(target, original);
   }
 
   for (const rename of [...manifest.storeRenames].reverse()) {
@@ -486,6 +509,12 @@ function rewriteStrings(value: unknown, map: (value: string) => string): { value
     return { value: next, changed };
   }
   return { value, changed: false };
+}
+
+/** `projects/<store>` for a home-relative path inside a store, else null. */
+function storeDirOf(relative: string): string | null {
+  const parts = relative.split(path.sep);
+  return parts[0] === "projects" && parts.length > 2 ? path.join(parts[0], parts[1]) : null;
 }
 
 /** Apply store renames to a home-relative path (`projects/<store>/…`). */

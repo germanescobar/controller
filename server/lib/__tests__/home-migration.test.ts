@@ -345,6 +345,80 @@ test("refuses unsafe destinations and a running Controller", async () => {
   }
 });
 
+test("forced rollback restores records deleted after the migration", async () => {
+  const fx = await makeFixture();
+  try {
+    const before = await snapshot(fx.from);
+    await migrateControllerHome({ from: fx.from, to: fx.to, backupDir: fx.backup });
+    // A top-level registry and a record inside a re-keyed store.
+    await fs.rm(path.join(fx.to, "worktrees.json"));
+    const newStore = path.join(fx.to, "projects", projectStoreDirName(fx.newCheckout));
+    await fs.rm(path.join(newStore, "sessions", "s-feature.json"));
+
+    await assert.rejects(rollbackControllerHome(fx.backup), /worktrees\.json/);
+    await rollbackControllerHome(fx.backup, { force: true });
+    assert.deepEqual(await snapshot(fx.from), before);
+    await withHome(fx.from, async () => {
+      assert.deepEqual((await getSessions(fx.oldCheckout)).map((s) => s.workingDirectory), [fx.oldCheckout]);
+    });
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("refuses, without changes, a home holding a main repository with linked worktrees", async () => {
+  const fx = await makeFixture();
+  try {
+    // A repository inside the home whose linked worktree is also inside it:
+    // moving the home breaks the link in both directions.
+    const innerRepo = path.join(fx.from, "worktrees", PROJECT_ID, "inner");
+    await fs.mkdir(innerRepo);
+    git(innerRepo, "init", "-q", "-b", "main");
+    await fs.writeFile(path.join(innerRepo, "a.txt"), "a\n");
+    git(innerRepo, "add", ".");
+    git(innerRepo, "commit", "-q", "-m", "init");
+    const innerLinked = path.join(fx.from, "worktrees", PROJECT_ID, "inner-feature");
+    git(innerRepo, "worktree", "add", "-q", "-b", "feature", innerLinked);
+    const before = await snapshot(fx.from);
+
+    for (const dryRun of [true, false]) {
+      await assert.rejects(
+        migrateControllerHome({ from: fx.from, to: fx.to, backupDir: fx.backup, dryRun }),
+        (error: unknown) =>
+          error instanceof HomeMigrationError &&
+          error.message.includes(`${innerRepo} is a main repository with linked worktrees`) &&
+          error.message.includes(`${innerLinked} is linked to a repository inside the home`) &&
+          error.message.includes(`CONTROLLER_HOME=${fx.from}`)
+      );
+    }
+    assert.deepEqual(await snapshot(fx.from), before);
+    await assert.rejects(fs.access(fx.to));
+    await assert.rejects(fs.access(fx.backup));
+    assert.doesNotMatch(git(innerRepo, "worktree", "list", "--porcelain"), /prunable/);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("a standalone repository inside the home moves without refusal", async () => {
+  const fx = await makeFixture();
+  try {
+    const standalone = path.join(fx.from, "worktrees", PROJECT_ID, "standalone");
+    await fs.mkdir(standalone);
+    git(standalone, "init", "-q", "-b", "main");
+    await fs.writeFile(path.join(standalone, "a.txt"), "a\n");
+    git(standalone, "add", ".");
+    git(standalone, "commit", "-q", "-m", "init");
+
+    await migrateControllerHome({ from: fx.from, to: fx.to, backupDir: fx.backup });
+    const moved = path.join(fx.to, "worktrees", PROJECT_ID, "standalone");
+    assert.equal(git(moved, "rev-parse", "--show-toplevel").trim(), moved);
+    assert.doesNotMatch(worktreeList(fx.repo), /prunable/);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 function escape(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

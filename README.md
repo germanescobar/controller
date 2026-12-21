@@ -64,7 +64,7 @@ export CONTROLLER_HOME=~/coding-orchestrator
 
 Set it wherever you start Controller (shell profile, launch script). The value must resolve to the exact old path.
 
-**Option 2 — migrate to the platform home.** Quit Controller and let any agent runs finish, then run the migration from a checkout of this repository. It refuses to run while a Controller server or agent run is live, and refuses to merge into an existing destination:
+**Option 2 — migrate to the platform home.** Quit Controller and let any agent runs finish, then run the migration from a checkout of this repository. It refuses to run while a Controller server or agent run is live, refuses to merge into an existing destination, and refuses (changing nothing) when the home contains a main Git repository with linked worktrees, because moving it would break those links in both directions. Use option 1 for that layout:
 
 ```sh
 # Preview: lists store re-keys, rewritten records, and checkouts to repair
@@ -80,7 +80,7 @@ The migration renames the directory (same filesystem only), re-keys the session 
 npm run migrate-home -- --rollback ~/controller-home-backup
 ```
 
-Rollback refuses to overwrite records that changed after the migration unless you pass `--force`. Remove the backup directory once you're satisfied.
+Rollback refuses to overwrite records that changed or were deleted after the migration unless you pass `--force`, which restores them from the backup. Remove the backup directory once you're satisfied.
 
 Limitation: agent CLIs keep their own transcripts outside Controller, and Claude Code keys them by working directory, so after a migration it may not resume a conversation started at the old path. Controller's own transcript is preserved. Use option 1 if native resume of old Claude sessions matters.
 
