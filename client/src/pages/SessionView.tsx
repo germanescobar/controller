@@ -147,6 +147,15 @@ import {
   type LineRange,
   type SelectionMention,
 } from "../../../shared/diff-selection.ts";
+import {
+  applyDiffSourceUpdate,
+  changesDiffKey,
+  changesDiffStateFor,
+  createDiffSourcePoller,
+  initialChangesDiffState,
+  isConfirmedEmpty,
+  type ChangesDiffState,
+} from "../lib/changes-diff.ts";
 import { useComposerSubmission } from "../lib/useComposerSubmission.ts";
 import { historyDirection, moveHistory, sentMessages } from "../lib/composer-history.ts";
 import { modelProviderLabel } from "../lib/model-labels.ts";
@@ -4054,9 +4063,17 @@ export function SessionView({
   const [recentFilePaths, setRecentFilePaths] = useState<string[]>([]);
   const [fileFinderOpen, setFileFinderOpen] = useState(false);
   const MAX_RECENT_FILES = 8;
-  const [gitDiffFiles, setGitDiffFiles] = useState<DiffFile[]>([]);
-  const [gitDiffLoaded, setGitDiffLoaded] = useState(false);
-  const [branchDiffFiles, setBranchDiffFiles] = useState<DiffFile[]>([]);
+  // Local + branch diffs for the Changes tab (issue #562). State is
+  // keyed by worktree so a previous worktree's files are never shown
+  // or used to decide whether Changes should close.
+  const changesKey = changesDiffKey(projectId, worktreeId);
+  const [changesDiffState, setChangesDiffState] = useState<ChangesDiffState<DiffFile>>(
+    () => initialChangesDiffState(changesKey),
+  );
+  const changesDiff = changesDiffStateFor(changesDiffState, changesKey);
+  const gitDiffFiles = changesDiff.local.files;
+  const branchDiffFiles = changesDiff.branch.files;
+  const changesConfirmedEmpty = isConfirmedEmpty(changesDiff);
   // Open PR for the worktree's current branch (issue #387). `null`
   // means "no PR" — the tab hides itself in that case. `undefined`
   // means we haven't loaded yet, so the tab is also hidden to avoid
@@ -5503,41 +5520,32 @@ export function SessionView({
     })();
   }, [events, initialEventsLoading, sessionId]);
 
-  // Poll git diff for the Changes tab
+  // Poll the local and branch diffs for the Changes tab (issue #562).
+  // Each source keeps at most one request in flight; tearing down the
+  // effect (worktree switch, polling toggled) aborts pending requests
+  // and drops late responses.
   useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      fetchGitDiff(projectId, worktreeId)
-        .then(({ diff }) => {
-          if (!cancelled) {
-            setGitDiffFiles(parseFullGitDiff(diff));
-            setGitDiffLoaded(true);
-          }
-        })
-        .catch(() => { if (!cancelled) setGitDiffLoaded(true); });
+    const key = changesDiffKey(projectId, worktreeId);
+    const pollers = ([
+      ["local", (signal: AbortSignal) => fetchGitDiff(projectId, worktreeId, signal), 3000],
+      ["branch", (signal: AbortSignal) => fetchBranchDiff(projectId, worktreeId, signal), 5000],
+    ] as const).map(([source, fetchDiff, intervalMs]) => {
+      const poller = createDiffSourcePoller<DiffFile>({
+        fetchDiff,
+        parse: parseFullGitDiff,
+        onUpdate: (update) =>
+          setChangesDiffState((prev) => applyDiffSourceUpdate(prev, key, source, update)),
+      });
+      poller.poll();
+      const interval = shouldPollChanges ? setInterval(() => poller.poll(), intervalMs) : null;
+      return { poller, interval };
+    });
+    return () => {
+      for (const { poller, interval } of pollers) {
+        poller.dispose();
+        if (interval) clearInterval(interval);
+      }
     };
-    load();
-    if (!shouldPollChanges) {
-      return () => { cancelled = true; };
-    }
-    const interval = setInterval(load, 3000);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, [projectId, worktreeId, shouldPollChanges]);
-
-  // Poll branch diff for the Changes tab (PR view)
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      fetchBranchDiff(projectId, worktreeId)
-        .then(({ diff }) => { if (!cancelled) setBranchDiffFiles(parseFullGitDiff(diff)); })
-        .catch(() => {});
-    };
-    load();
-    if (!shouldPollChanges) {
-      return () => { cancelled = true; };
-    }
-    const interval = setInterval(load, 5000);
-    return () => { cancelled = true; clearInterval(interval); };
   }, [projectId, worktreeId, shouldPollChanges]);
 
   // Poll the branch's PR, in any state (issues #387, #436). Two-tier cadence:
@@ -5596,13 +5604,15 @@ export function SessionView({
     }
   }, [task, rightTab, mobilePanel]);
 
-  // Auto-switch away from Changes tab when there are no changes
+  // Auto-switch away from Changes only once both the local and the
+  // branch diff confirmed there are no changes. Loading or failed
+  // sources are unknown, not empty (issue #562).
   useEffect(() => {
-    if (gitDiffLoaded && gitDiffFiles.length === 0 && branchDiffFiles.length === 0 && rightTab === "changes") {
-      setRightTab("terminal");
+    if (changesConfirmedEmpty && (rightTab === "changes" || mobilePanel === "changes")) {
+      if (rightTab === "changes") setRightTab("terminal");
       if (mobilePanel === "changes") setMobilePanel("terminal");
     }
-  }, [gitDiffLoaded, gitDiffFiles.length, branchDiffFiles.length, rightTab, mobilePanel]);
+  }, [changesConfirmedEmpty, rightTab, mobilePanel]);
 
   const addComposerFiles = (files: FileList | File[]) => {
     const nextFiles = Array.from(files);
