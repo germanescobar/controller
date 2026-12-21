@@ -117,6 +117,7 @@ import {
   type QueuedMessage,
   type QueuedMessageInput,
 } from "../lib/session-queue.js";
+import { deliverCodexAnswer } from "../lib/codex-answer.js";
 import { acceptCodexSteer } from "../lib/codex-steer.js";
 import { locateSessionById } from "../lib/session-locator.js";
 import { findTaskBySessionId, registerTaskCommentLaunch, reserveWorktreeTask } from "../lib/tasks.js";
@@ -4869,12 +4870,11 @@ async function submitCodexAnswers(
     let queued = false;
     if (pending.data.delivery === "async") {
       const message = formatAsyncAnswers(pending, answers);
-      if (await queue.hasSubmission(pending.id)) {
-        queued = true;
-      } else if (await codexAppServerManager.steerSession(threadId, message) === "turn-ended") {
-        await queue.enqueue({ ...buildCodexFollowUp(session, message), submissionId: pending.id });
-        queued = true;
-      }
+      const delivery = await deliverCodexAnswer(
+        queue, session.id, threadId, pending.id, message,
+        () => buildCodexFollowUp(session, message)
+      );
+      queued = delivery === "queued";
     } else {
       await codexAppServerManager.submitUserInput(threadId, answers);
     }

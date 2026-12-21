@@ -440,3 +440,17 @@ test("Codex async questions use structured metadata and never invent a JSON-RPC 
   await assert.rejects(manager.submitUserInput("thread-1", { choice: "Option B" }), /not waiting/);
   manager.shutdown();
 });
+
+test("turn completion before a lost steer reply does not authorize fallback", async () => {
+  const { manager } = managerWith([(request, child) => {
+    if (request.method !== "turn/steer") return healthy(request, child);
+    child.stdout.write(JSON.stringify({
+      method: "turn/completed",
+      params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } },
+    }) + "\n");
+  }]);
+  const turn = await manager.startPlanTurn(turnOptions, () => {});
+  await assert.rejects(manager.steerSession(turn.sessionId, "Option B"), /did not answer turn\/steer/);
+  await turn.done;
+  manager.shutdown();
+});

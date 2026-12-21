@@ -204,6 +204,8 @@ function firstParsedEvent(result: AgentStreamParseResult): AgentStreamEvent | nu
 
 export class CodexWriterConflictError extends Error {}
 
+export class CodexRequestRejectedError extends Error {}
+
 export class CodexAppServerManager {
   private child: AppServerChild | null = null;
   private parser = new JsonRpcStreamParser();
@@ -327,7 +329,7 @@ export class CodexAppServerManager {
       return "turn-ended";
     }
     if (!runtime.currentTurnId) {
-      throw new Error("Turn ID not yet available");
+      throw new CodexRequestRejectedError("Turn ID not yet available");
     }
     try {
       await this.call("turn/steer", {
@@ -337,11 +339,9 @@ export class CodexAppServerManager {
       });
       return "steered";
     } catch (error) {
-      // A terminal notification can arrive while turn/steer is in flight.
-      // Once that happens the app-server no longer owns the message, so let
-      // the route preserve it as a follow-up. Other failures are genuine and
-      // must remain visible to the composer without claiming delivery.
-      if (!runtime.turnInProgress) return "turn-ended";
+      // A terminal notification alone doesn't establish whether Codex
+      // accepted the steer before a timeout or disconnect.
+      if (!runtime.turnInProgress && error instanceof CodexRequestRejectedError) return "turn-ended";
       throw error;
     }
   }
@@ -722,7 +722,7 @@ export class CodexAppServerManager {
         typeof message.error === "string"
           ? message.error
           : message.error.message ?? "Unknown app-server error";
-      pending.reject(new Error(errorMessage));
+      pending.reject(new CodexRequestRejectedError(errorMessage));
       return;
     }
 
