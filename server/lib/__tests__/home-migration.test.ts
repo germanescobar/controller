@@ -24,11 +24,12 @@ import {
   rollbackControllerHome,
 } from "../home-migration.js";
 import { projectStoreDir, projectStoreDirName } from "../paths.js";
-import { getSessions, getEvents } from "../sessions.js";
+import { getAttachment, getSessions, getEvents, saveAttachment } from "../sessions.js";
 import { createSchedule, listSchedules } from "../schedules.js";
 import { tryAcquireSharedLoopOwner } from "../shared-loop-owner.js";
 
 const PROJECT_ID = "project-1";
+const ATTACHMENT_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
 interface Fixture {
   root: string;
@@ -39,6 +40,7 @@ interface Fixture {
   oldCheckout: string;
   newCheckout: string;
   scheduleId: string;
+  attachmentId: string;
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -112,6 +114,15 @@ async function makeFixture(): Promise<Fixture> {
   const mainStore = path.join(from, "projects", projectStoreDirName(repo));
   await writeJson(path.join(mainStore, "sessions", "s-main.json"), session("s-main", repo, "wt-main"));
 
+  // Uploaded image: metadata records the absolute payload path, which
+  // embeds both the home and the store key.
+  await withHome(from, () =>
+    saveAttachment(
+      oldCheckout,
+      { id: "att-1", name: "image.png", mimeType: "image/png", size: 4, path: "", isImage: true, createdAt },
+      ATTACHMENT_BYTES
+    )
+  );
   const schedule = await withHome(from, () =>
     createSchedule(oldCheckout, PROJECT_ID, {
       worktreeId: "wt-feature",
@@ -139,6 +150,7 @@ async function makeFixture(): Promise<Fixture> {
     oldCheckout,
     newCheckout,
     scheduleId: schedule.id,
+    attachmentId: "att-1",
   };
 }
 
@@ -149,7 +161,7 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
     for (const entry of await fs.readdir(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) await walk(full);
-      else if (entry.isFile()) out[path.relative(dir, full)] = await fs.readFile(full, "utf-8");
+      else if (entry.isFile()) out[path.relative(dir, full)] = (await fs.readFile(full)).toString("base64");
     }
   };
   await walk(dir);
@@ -190,6 +202,16 @@ test("migration preserves Git backlinks, registry paths, sessions, and schedules
       assert.equal(path.basename(projectStoreDir(fx.repo)), projectStoreDirName(fx.repo));
 
       // Schedules: found through the new checkout path.
+      // Attachments: metadata follows the home and the store re-key; the
+      // payload bytes are unchanged and readable through the stored path.
+      const attachment = await getAttachment(fx.newCheckout, fx.attachmentId);
+      assert.ok(attachment);
+      assert.equal(
+        attachment.path,
+        path.join(projectStoreDir(fx.newCheckout), "attachments", fx.attachmentId, "image.png")
+      );
+      assert.deepEqual(await fs.readFile(attachment.path), ATTACHMENT_BYTES);
+
       const schedules = await listSchedules(fx.newCheckout);
       assert.deepEqual(schedules.map((s) => s.id), [fx.scheduleId]);
     });
@@ -212,6 +234,9 @@ test("rollback restores the original home, stores, and Git backlinks exactly", a
     assert.equal(manifest.status, "rolled-back");
     await assert.rejects(fs.access(fx.to), "new home is gone");
     assert.deepEqual(await snapshot(fx.from), before);
+    const restored = await withHome(fx.from, () => getAttachment(fx.oldCheckout, fx.attachmentId));
+    assert.ok(restored && restored.path.startsWith(fx.from + path.sep));
+    assert.deepEqual(await fs.readFile(restored.path), ATTACHMENT_BYTES);
     assert.equal(worktreeList(fx.repo), listBefore);
     assert.doesNotMatch(worktreeList(fx.repo), /prunable/);
 

@@ -186,8 +186,9 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
   }
   storeRenames.sort((a, b) => a.from.localeCompare(b.from));
 
-  // Controller-owned JSON records. Event logs, attachments, and lock
-  // directories are deliberately excluded.
+  // Controller-owned JSON records. Event logs, attachment payloads, and
+  // lock directories are deliberately excluded; attachment metadata is
+  // included because readers serve the absolute `path` it records.
   const jsonFiles: string[] = [];
   jsonFiles.push(...(await listFiles(from)).filter(isJsonRecord));
   for (const dir of ["tasks", "queues", "goals", "session-collisions"]) {
@@ -199,7 +200,21 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
     for (const dir of ["sessions", "schedules"]) {
       jsonFiles.push(...(await walkFiles(path.join(store, dir))).filter(isJsonRecord));
     }
+    // Only the metadata sidecar: payloads are user files, even when `.json`.
+    for (const attachmentDir of await listDirs(path.join(store, "attachments"))) {
+      const metadata = path.join(attachmentDir, "metadata.json");
+      if (await isFile(metadata)) jsonFiles.push(metadata);
+    }
   }
+
+  // Paths into a re-keyed store must follow the store rename as well as the
+  // home move (e.g. attachment metadata `path`).
+  const mapRecordPath = (value: string) => {
+    const moved = mapPath(value);
+    if (moved === value) return value;
+    const relative = path.relative(to, moved);
+    return path.join(to, relocate(relative, renamedStore));
+  };
 
   const rewrittenFiles: HomeMigrationPlan["rewrittenFiles"] = [];
   for (const file of jsonFiles) {
@@ -211,7 +226,7 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
       warnings.push(`Skipped unreadable JSON: ${path.relative(from, file)}`);
       continue;
     }
-    const { value, changed } = rewriteStrings(parsed, mapPath);
+    const { value, changed } = rewriteStrings(parsed, mapRecordPath);
     if (!changed) continue;
     const trailing = original.endsWith("\n") ? "\n" : "";
     const indent = /^[[{]\s*\n(\s+)/.exec(original)?.[1] ?? "";
@@ -551,6 +566,14 @@ async function exists(target: string): Promise<boolean> {
   try {
     await fs.lstat(target);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isFile(target: string): Promise<boolean> {
+  try {
+    return (await fs.stat(target)).isFile();
   } catch {
     return false;
   }

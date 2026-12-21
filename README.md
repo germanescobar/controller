@@ -74,7 +74,7 @@ npm run migrate-home -- --from ~/coding-orchestrator --dry-run
 npm run migrate-home -- --from ~/coding-orchestrator --backup ~/controller-home-backup
 ```
 
-The migration renames the directory (same filesystem only), re-keys the session stores of checkouts that moved, rewrites path values in Controller's JSON records (registry, session headers, schedules, tasks, queues), and runs `git worktree repair` for each linked checkout, verifying the backlink afterwards. Event logs and attachments are history and are not rewritten. If any step fails, every applied step is reverted. Before changing anything it copies each record it rewrites, plus each Git backlink it touches, into the backup directory and writes `manifest.json`. To undo, before you start using the new home:
+The migration renames the directory (same filesystem only), re-keys the session stores of checkouts that moved, rewrites path values in Controller's JSON records (registry, session headers, schedules, tasks, queues, attachment metadata) so they follow both the new home and any re-keyed store, and runs `git worktree repair` for each linked checkout, verifying the backlink afterwards. Event logs and attachment payloads are history and are not rewritten. If any step fails, every applied step is reverted. Before changing anything it copies each record it rewrites, plus each Git backlink it touches, into the backup directory and writes `manifest.json`. To undo, before you start using the new home:
 
 ```sh
 npm run migrate-home -- --rollback ~/controller-home-backup
