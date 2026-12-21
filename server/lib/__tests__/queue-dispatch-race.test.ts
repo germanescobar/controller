@@ -718,14 +718,36 @@ ${stage === "selected" ? `echo '{"type":"result","subtype":"success","session_id
   }
 }
 
+test("recovery recognizes an existing delivery warning in incomplete history", async () => {
+  await withDispatchEnv(async ({ projectPath, sessionId }) => {
+    const { appendEvent, eventsFilePath, readEventHistory } = await import("../sessions.js");
+    const { beginQueuedDispatch, dequeueFirst } = await import("../session-queue.js");
+    const item = await enqueue(sessionId, {
+      text: "once", visibleText: "once", provider: "anita", model: "", mode: "default", attachmentIds: [],
+    });
+    await dequeueFirst(sessionId, { claim: true });
+    await beginQueuedDispatch(sessionId, item.id);
+    // The previous owner wrote the warning but died before retiring its claim.
+    const warning = {
+      id: item.id, sessionId, timestamp: new Date().toISOString(), type: "error",
+      data: { text: "Delivery uncertain" },
+    } as const;
+    await appendEvent(projectPath, sessionId, warning);
+    await fs.appendFile(eventsFilePath(projectPath, sessionId), '{"torn"');
+    await runQueueRecovery({ advanceSessionQueue: advanceSessionQueueFromConsumer });
+    assert.deepEqual(await listQueue(sessionId), []);
+    assert.deepEqual(await readEventHistory(projectPath, sessionId), { incomplete: true, events: [warning] });
+  });
+});
+
 for (const outcome of ["start", "rejection"] as const) {
   for (const boundary of ["before persistence", "after acknowledgment"] as const) {
     test(`queued Codex ${outcome} survives a crash ${boundary}`, async () => {
-      await withDispatchEnv(async ({ sessionId, projectId, worktreeId, projectPath }) => {
+      await withDispatchEnv(async ({ projectId, worktreeId, projectPath }) => {
         const { createUnstartedSession, getSession } = await import("../sessions.js");
         const { withSessionQueueTransaction } = await import("../session-queue.js");
-        await createUnstartedSession({ id: worktreeId, path: projectPath }, "First turn",
-          { provider: "codex", model: "" }, sessionId);
+        const sessionId = await createUnstartedSession({ id: worktreeId, path: projectPath }, "First turn",
+          { provider: "codex", model: "" });
         const item = await enqueue(sessionId, {
           origin: "user", submissionId: "codex-first", text: "once", visibleText: "once",
           provider: "codex", model: "", mode: "default", attachmentIds: [],
@@ -745,11 +767,11 @@ for (const outcome of ["start", "rejection"] as const) {
             return { sessionId: "new-thread", done: Promise.resolve() };
           };
           if ("${boundary}" === "before persistence") {
-            const { writeFile, appendFile } = fs;
-            fs.writeFile = async (file, data, ...args) => {
-              if (String(file).endsWith("/sessions/" + id + ".json") &&
-                  JSON.parse(data).providerThreadId === "new-thread") crash();
-              return writeFile(file, data, ...args);
+            const { rename, appendFile } = fs;
+            fs.rename = async (from, to) => {
+              if (String(to).endsWith("/sessions/" + id + ".json") &&
+                  JSON.parse(await fs.readFile(from, "utf8")).providerThreadId === "new-thread") crash();
+              return rename(from, to);
             };
             fs.appendFile = async (file, data, ...args) => {
               if (String(data).includes('"type":"run.failed"')) crash();
