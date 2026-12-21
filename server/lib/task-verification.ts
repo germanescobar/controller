@@ -9,7 +9,7 @@ import { controllerCliShellPath } from "./controller-cli.js";
 import { getProject } from "./projects.js";
 import { enqueueOnce, setVerificationFailure, type QueuedMessage } from "./session-queue.js";
 import { getSessionRuntime, recordTurnReport } from "./session-runtime.js";
-import { appendEvent, createUnstartedSession, getEvents, getSession } from "./sessions.js";
+import { appendEvent, createUnstartedSession, hasDeliveryReceipt, getSession } from "./sessions.js";
 import { listTasks, mutateTask, readTask, TaskValidationError, verificationTarget } from "./tasks.js";
 import { getWorktree } from "./worktrees.js";
 
@@ -232,7 +232,7 @@ export async function publishTaskNotification(projectId: string, worktreeId: str
     const work = matchingVerification(task, message);
     if (!work) return false;
     if (!await validateNotificationRevision(task, work)) return;
-    if ((await getEvents(cwd, sessionId)).some((event) => event.id === message.id)) return false;
+    if (await hasDeliveryReceipt(cwd, sessionId, message.id)) return false;
     await appendEvent(cwd, sessionId, {
       id: message.id, sessionId, timestamp: new Date().toISOString(), type: "assistant_response", data: { proactive: true, content: [{ type: "text", text }] },
     });

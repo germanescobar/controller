@@ -7,7 +7,7 @@ import { ensureCoordinator } from "../coordinators.js";
 import { coordinatorActivity, markCoordinatorSeen } from "../coordinator-unread.js";
 import { getProject } from "../projects.js";
 import { dequeueFirst, listQueue, removeFromQueue } from "../session-queue.js";
-import { appendEvent, getEvents, getSession } from "../sessions.js";
+import { appendEvent, eventsFilePath, getEvents, getSession } from "../sessions.js";
 import { createTask, readTask } from "../tasks.js";
 import { dispatchTaskVerification, publishTaskNotification, reportVerification, verificationIsCurrent } from "../task-verification.js";
 import { plantSession, withTaskFixture } from "./task-fixtures.js";
@@ -88,7 +88,14 @@ test("independent failure stays on task, stale approval is discarded, and the du
     assert.equal((await listQueue(coordinator.sessionId)).length, 1);
     assert.equal((await coordinatorActivity(project)).coordinatorUnread, false);
     const publish = () => publishTaskNotification(project.id, "main", main, coordinator.sessionId, message, "Ready for review.");
+    const log = eventsFilePath(main, coordinator.sessionId);
+    await fs.mkdir(path.dirname(log), { recursive: true });
+    await fs.writeFile(log, '{"id":');
+    await assert.rejects(publish, /incomplete/);
+    assert.equal(await fs.readFile(log, "utf8"), '{"id":');
+    await fs.truncate(log);
     assert.equal(await publish(), true);
+    await fs.appendFile(log, '{"id":');
     // Simulate recovering with the original queue record still present.
     assert.equal(await publish(), false);
     assert.deepEqual((await getEvents(main, coordinator.sessionId)).map(({ type }) => type), ["assistant_response"]);
@@ -102,5 +109,56 @@ test("independent failure stays on task, stale approval is discarded, and the du
     await markCoordinatorSeen(project, coordinator.sessionId, "later");
     await markCoordinatorSeen(project, coordinator.sessionId, message.id);
     assert.equal((await coordinatorActivity(project)).coordinatorUnread, false);
+  });
+});
+
+test("uncertain notification delivery holds one item and lets the queue advance", async () => {
+  const { advanceSessionQueueFromConsumer } = await import("../../routes/sessions.js");
+  const { enqueueOnce, firstReadyQueuedMessage, setVerificationFailure } = await import("../session-queue.js");
+  await withTaskFixture([{ id: "main", name: "main", isMain: true }], async (fixture) => {
+    const cwd = fixture.worktreePath("main");
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "commit", "--allow-empty", "-qm", "fixture"], { cwd });
+    const { projectId } = fixture;
+    const { sessionId } = await ensureCoordinator(projectId);
+    const advance = () => advanceSessionQueueFromConsumer(projectId, "main", sessionId);
+    plantSession(fixture, "main", { id: "implementation", createdAt: new Date().toISOString() });
+    const task = await createTask({
+      projectId, worktreeId: "main", title: "Notification", description: "Check delivery",
+      primarySessionId: "implementation", createdBy: { kind: "coordinator", sessionId },
+    });
+    const { verifierId, attempt } = (await reportVerification(task.id, "ready", "Checked", "implementation")).verification!;
+    await reportVerification(task.id, "approve", "Verified", verifierId, attempt);
+    await dispatchTaskVerification(task.id, async () => {});
+    const [message] = await listQueue(sessionId);
+    assert.equal(message.verification?.notify, true);
+    const log = eventsFilePath(cwd, sessionId);
+    await fs.mkdir(path.dirname(log), { recursive: true });
+    await fs.writeFile(log, '{"id":');
+
+    await advance();
+    const [held] = await listQueue(sessionId);
+    const failure = held.verification?.failure;
+    assert.ok(failure);
+    assert.match(failure.text, /incomplete/);
+    assert.equal(firstReadyQueuedMessage([held]), null);
+
+    // A later stale notification must be discarded before checking its receipt.
+    await enqueueOnce(sessionId, "obsolete", message);
+    assert.equal(firstReadyQueuedMessage(await listQueue(sessionId))?.id, "obsolete");
+    await advance();
+    assert.deepEqual(await listQueue(sessionId), [held]);
+    const errors = await getEvents(cwd, sessionId);
+    assert.deepEqual(errors.map(e => [e.type, e.data.verificationId]), [["error", message.id]]);
+
+    // Once a receipt is recovered, retry acknowledges it without a second delivery.
+    await appendEvent(cwd, sessionId, {
+      id: message.id, sessionId, type: "assistant_response", timestamp: new Date().toISOString(), data: {},
+    });
+    await setVerificationFailure(sessionId, message.id, { retry: failure.id });
+    await advance();
+    assert.deepEqual(await listQueue(sessionId), []);
+    assert.deepEqual((await getEvents(cwd, sessionId)).map(e => e.id), [errors[0].id, message.id]);
   });
 });

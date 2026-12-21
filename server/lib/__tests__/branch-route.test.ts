@@ -845,3 +845,34 @@ test("coordinator handoff is framed in the first fresh prompt and discarded afte
     },
   );
 });
+
+test("damaged transcripts remain readable but cannot seed or start a branch", async () => {
+  await withBranchEnv(
+    async ({ projectPath, worktreeId }) => {
+      await seedSourceSession({ projectPath, worktreeId, projectId: "proj-1" });
+    },
+    async ({ baseUrl, projectPath, worktreeId }) => {
+      const { eventsFilePath } = await import("../sessions.js");
+      const post = (suffix: string, body: object) => fetch(baseUrl + "/sessions" + suffix, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      const branch = await post("/branch", { sourceSessionId: SOURCE_ID });
+      assert.equal(branch.status, 200);
+      const { sessionId } = await branch.json() as { sessionId: string };
+      await fs.appendFile(eventsFilePath(projectPath, sessionId), '\n{"id":');
+      const turn = await post("", { worktreeId, provider: "anita", message: "Replay", resumeSessionId: sessionId });
+      assert.equal(turn.status, 409);
+      assert.match(await turn.text(), /incomplete/);
+
+      await fs.appendFile(eventsFilePath(projectPath, SOURCE_ID), '\n{"id":');
+      for (const query of ["", "?limit=3"]) {
+        const response = await fetch(baseUrl + "/sessions/" + SOURCE_ID + "/events" + query);
+        assert.equal(response.headers.get("X-Controller-History-Incomplete"), "true");
+        assert.equal((await response.json() as unknown[]).length, 3);
+      }
+      const rejected = await post("/branch", { sourceSessionId: SOURCE_ID });
+      assert.equal(rejected.status, 409);
+      assert.match(await rejected.text(), /incomplete/);
+    }
+  );
+});

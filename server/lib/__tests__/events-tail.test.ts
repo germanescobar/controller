@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { appendEvent, getEventsTail, type AgentEvent } from "../sessions.js";
+import { appendEvent, eventsFilePath, getEvents, getEventsTail, readEventHistory, readEventHistoryTail, type AgentEvent } from "../sessions.js";
 import { projectStoreDir } from "../paths.js";
 
 /*
@@ -228,5 +228,39 @@ test("getEventsTail reads correctly when the line size spans a 64KiB chunk bound
     assert.equal(tail[0].id, "evt-huge");
     assert.equal(tail[0].data.text, padding);
     assert.equal(tail[1].id, "evt-small");
+  });
+});
+test("a torn tail survives append without swallowing the next event or shrinking pages", async () => {
+  await withTempProject(async (dir) => {
+    const id = "s-tail";
+    const file = eventsFilePath(dir, id);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const events = [makeEvent(1), makeEvent(2)];
+    const damaged = events.map(e => JSON.stringify(e)).join("\r\n") + '\n{"id":"evt-1"';
+    writeFileSync(file, damaged);
+    assert.deepEqual(await getEvents(dir, id), events);
+    assert.deepEqual(await readEventHistoryTail(dir, id, { limit: 2 }), { events, incomplete: true });
+    await appendEvent(dir, id, makeEvent(3));
+    const { readFile } = await import("node:fs/promises");
+    assert.equal(await readFile(file, "utf8"), damaged + "\n" + JSON.stringify(makeEvent(3)) + "\n");
+    assert.deepEqual(await readEventHistory(dir, id), { events: [...events, makeEvent(3)], incomplete: true });
+    assert.deepEqual(await getEventsTail(dir, id, { limit: 2 }), [makeEvent(2), makeEvent(3)]);
+    assert.deepEqual(await getEventsTail(dir, id, { limit: 2, before: "evt-3" }), events);
+    assert.deepEqual(await getEventsTail(dir, id, { limit: 2, before: "evt-1" }), []);
+  });
+});
+
+test("complete final JSON needs no newline and invalid envelopes cannot become receipts", async () => {
+  await withTempProject(async (dir) => {
+    const id = "s-tail";
+    const file = eventsFilePath(dir, id);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "  \r\n" + JSON.stringify(makeEvent(1)));
+    await appendEvent(dir, id, makeEvent(2));
+    const events = [makeEvent(1), makeEvent(2)];
+    assert.deepEqual(await readEventHistory(dir, id), { events, incomplete: false });
+    writeFileSync(file, events.map(e => JSON.stringify(e)).join('\nnull\n{"id":"fake"}\n'));
+    assert.deepEqual(await readEventHistory(dir, id), { events, incomplete: true });
+    assert.deepEqual(await readEventHistoryTail(dir, id, { limit: 2 }), { events, incomplete: true });
   });
 });
