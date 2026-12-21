@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   enqueue,
+  beginQueuedDispatch,
   listQueue,
   removeFromQueue,
   resolveQueuedMessage,
@@ -241,8 +242,8 @@ test("coordinator receipts survive provider handoff and are scoped to a session 
       withSessionQueueTransaction(session, (queue) => queue.hasSubmission(id));
     const message = await enqueue("s1", { ...input("again"), provider: "codex", submissionId: "first" });
     assert.equal(await seen("s1", "first"), true);
-    await dequeueFirst("s1", { retainCodex: true });
-    await removeFromQueue("s1", message.id);
+    await dequeueFirst("s1", { claim: true });
+    await removeFromQueue("s1", message.id, { acknowledge: true });
     assert.equal(await seen("s1", "first"), true);
     assert.equal(await seen("s2", "first"), false);
     assert.equal(await seen("s1", "second"), false);
@@ -251,5 +252,21 @@ test("coordinator receipts survive provider handoff and are scoped to a session 
     assert.equal(await seen("s1", "second"), true);
     await clearQueue("s1");
     assert.equal(await seen("s1", "first"), false);
+  });
+});
+
+test("a claimed turn cannot be steered, deleted or handed off a second time", async () => {
+  await withTempHome(async () => {
+    const message = await enqueue("s1", input("once"));
+    await dequeueFirst("s1", { claim: true });
+    assert.equal(await removeFromQueue("s1", message.id), false);
+    assert.equal((await resolveQueuedMessage("s1", message.id, async () => {
+      assert.fail("steer must not run");
+    })).message, null);
+    await beginQueuedDispatch("s1", message.id);
+    await assert.rejects(beginQueuedDispatch("s1", message.id), /lost its selection/);
+    assert.equal((await dequeueFirst("s1", { claim: true }))?.claim, "dispatching");
+    assert.equal(await removeFromQueue("s1", message.id, { acknowledge: true }), true);
+    assert.deepEqual(await listQueue("s1"), []);
   });
 });

@@ -83,7 +83,7 @@ test("independent failure stays on task, stale approval is discarded, and the du
     await report("approve", "Checked the full result again", verifierId, work.attempt);
     await dispatch();
     await dispatch();
-    const message = (await dequeueFirst(coordinator.sessionId, { retainCodex: true }))!;
+    const message = (await dequeueFirst(coordinator.sessionId, { claim: true }))!;
     assert.equal(message.verification?.notify, true);
     assert.equal((await listQueue(coordinator.sessionId)).length, 1);
     assert.equal((await coordinatorActivity(project)).coordinatorUnread, false);
