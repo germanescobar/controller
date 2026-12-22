@@ -135,9 +135,11 @@ voiceRouter.get("/updates", async (_req, res) => {
       ...taskTurns.map(({ id, status, sessionId, provider, detail, report }) => {
         const recorded = report?.taskId === task.id && report.projectId === task.projectId &&
           report.worktreeId === task.worktreeId ? report : undefined;
+        const includeReport = recorded && recorded.source !== "primary" && detail;
         return { ...base, event: {
           id, status, sessionId, provider, source: recorded?.source ?? voiceSessionRole(task, sessionId),
-          detail: recorded && detail ? recorded.detail + "\nFinal reply: " + detail : recorded?.detail ?? detail,
+          completionAttempt: recorded?.completionAttempt,
+          detail: includeReport ? recorded.detail + "\nFinal reply: " + detail : detail ?? recorded?.detail,
         } };
       }),
       ...transitions.map(({ id }) => ({ ...base, ready: id })),

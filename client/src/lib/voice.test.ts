@@ -203,9 +203,11 @@ test("voice reads both projects, yields to speech, announces each status once an
   done("notice");
   buffer("stopped", "notice");
 
+  const deploy = { id: "later", project: "Bravo", title: "Deploy" };
+  const completionAttempt = "deploy-attempt";
   await t.test("which agent finished uses the played batch even with a newer pending turn", async () => {
-    updates.observe([{ id: "later", project: "Bravo", title: "Deploy",
-      event: { id: "newer", status: "agent turn finished", provider: "claude" } }]);
+    updates.observe([{ ...deploy,
+      event: { id: "newer", completionAttempt, status: "agent turn finished", provider: "claude" } }]);
     const result = await recall("which-agent");
     assert.deepEqual(result.updates, JSON.parse(data));
     assert.equal(result.updates.length, 3);
@@ -227,10 +229,14 @@ test("voice reads both projects, yields to speech, announces each status once an
     assert.match(sent.at(-1)?.response.input[0].content[0].text, /Deploy/);
     created("interrupted");
     buffer("started", "interrupted");
+    updates.observe([{ ...deploy, ready: completionAttempt }]);
+    assert.deepEqual(updates.next().map(update => update.status), ["agent turn finished"]);
     transcript("interrupted", "Partial");
     done("interrupted");
     receive({ type: "input_audio_buffer.speech_started" });
     buffer("cleared", "interrupted");
+    updates.observe([{ ...deploy, event: { id: "verifier", status: "agent turn finished", completionAttempt } }]);
+    assert.equal(updates.next().length, 1);
     transcript("interrupted", "Still partial");
     assert.equal((await recall("after-interruption")).transcript, spoken);
     t.mock.timers.tick(1200);
@@ -240,6 +246,7 @@ test("voice reads both projects, yields to speech, announces each status once an
     buffer("stopped", "retry");
     receive({ type: "input_audio_buffer.speech_started" });
     done("retry", [{ type: "message", content: [{ type: "output_audio", transcript: "Deploy finished." }] }]);
+    assert.deepEqual(updates.next(), []);
     assert.equal((await recall("retried")).transcript, "Deploy finished.");
     assert.equal((await recall("older", 1)).transcript, spoken);
   });
@@ -791,4 +798,25 @@ test("brief distinguishes a pending question from answered input and commentary"
     { source: "attached agent", unavailable: true },
     { source: "attached agent", running: true },
   ]);
+});
+
+test("Voice groups only completion records for the same task and attempt", () => {
+  const task = { id: "count", project: "Demo", title: "Count the letters in Controller" };
+  const event = { id: "primary", status: "agent turn finished", completionAttempt: "one" };
+  const ready = { ...task, ready: "one" };
+  const updates = new VoiceUpdates();
+  updates.observe([]);
+  updates.observe([{ ...task, event }, ready, { ...task, event: { ...event, id: "approval" } }]);
+  assert.deepEqual(updates.next().map(update => update.id), ["count:event:primary"]);
+  updates.delivered(updates.next());
+  updates.observe([ready, { ...task, ready: "two" }, { ...ready, id: "other" },
+    { ...task, event: { id: "blocked:two", transient: true, status: "needs a decision" } }]);
+  assert.deepEqual(updates.next().map(update => update.id),
+    ["count:ready:two", "other:ready:one", "count:event:blocked:two"]);
+
+  // A completion before the call was never queued. Announce the new approval.
+  const laterCall = new VoiceUpdates();
+  laterCall.observe([{ ...task, event }]);
+  laterCall.observe([ready, { ...task, event: { ...event, id: "approval" } }]);
+  assert.deepEqual(laterCall.next().map(update => update.id), ["count:ready:one"]);
 });

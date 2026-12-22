@@ -541,3 +541,66 @@ test("voice updates snapshot each accepted review and verification report on its
     }
   });
 });
+
+test("Voice speaks one completion across the primary turn, approval and verifier turn", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { withTaskFixture } = await import("./task-fixtures.js");
+  const { createTask } = await import("../tasks.js");
+  const { reportVerification } = await import("../task-verification.js");
+  const { createTurnRecorder, markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+  const { voiceRouter } = await import("../../routes/voice.js");
+  const { VoiceUpdates } = await import("../../../client/src/lib/voice-updates.js");
+  await withTaskFixture([{ id: "feature", name: "feature", isMain: false }], async fixture => {
+    const cwd = fixture.worktreePath("feature");
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "commit", "--allow-empty", "-qm", "fixture"], { cwd });
+    const scope = { projectId: fixture.projectId, worktreeId: "feature" };
+    const primary = "count-primary";
+    const sessions = [primary];
+    const task = await createTask({ ...scope, primarySessionId: primary, title: "Count the letters in Controller",
+      description: "", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
+    const app = express();
+    app.use("/voice", voiceRouter);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    const port = (server.address() as { port: number }).port;
+    const updates = new VoiceUpdates();
+    const poll = async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/voice/updates`);
+      assert.equal(response.status, 200);
+      updates.observe(await response.json());
+    };
+    const finish = (sessionId: string, text: string) => {
+      const record = createTurnRecorder("codex", scope);
+      record(sessionId, { type: "assistant.text", text });
+      record(sessionId, { type: "run.completed", status: "completed", sessionId,
+        stopReason: "completed", timestamp: new Date().toISOString() });
+    };
+    try {
+      await poll();
+      markSessionActive(primary, { metadata: scope });
+      const { verifierId, attempt } = (await reportVerification(task.id, "ready", "Counted mentally", primary)).verification!;
+      sessions.push(verifierId);
+      finish(primary, "Controller has 10 letters.");
+      await poll();
+      const first = updates.next();
+      assert.equal(first.length, 1);
+      assert.equal(first[0].detail, "Controller has 10 letters.");
+      updates.delivered(first);
+      markSessionActive(verifierId, { metadata: scope });
+      await reportVerification(task.id, "approve", "Verified ten letters", verifierId, attempt);
+      await poll();
+      finish(verifierId, "I verified and approved the count.");
+      await poll();
+      assert.deepEqual(updates.next(), []);
+      markSessionActive(primary, { metadata: scope });
+      finish(primary, "Which word should I count next?");
+      await poll();
+      assert.deepEqual(updates.next().map(update => update.detail), ["Which word should I count next?"]);
+    } finally {
+      for (const id of sessions) clearSessionRuntime(id);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});

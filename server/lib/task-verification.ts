@@ -35,7 +35,7 @@ async function fingerprint(task: Task, cwd: string): Promise<string> {
 }
 
 export async function reportVerification(taskId: string, action: Action, text: string, sessionId?: string, attempt?: string) {
-  const runtime = sessionId && action !== "ready" ? getSessionRuntime(sessionId) : undefined;
+  const runtime = sessionId ? getSessionRuntime(sessionId) : undefined;
   let accepted = false;
   const saved = await mutateTask(taskId, async (task) => {
     if (task.doneAt || task.createdBy.kind !== "coordinator" || !task.primarySessionId) {
@@ -51,6 +51,7 @@ export async function reportVerification(taskId: string, action: Action, text: s
       const verifierId = current?.verifierId ?? randomUUID();
       task.verification = { revision, attempt: randomUUID(), evidence: text, verifierId, stage: "verify" };
       if (!task.sessionIds.includes(verifierId)) task.sessionIds.push(verifierId);
+      accepted = true;
       return;
     }
     if (!current || current.attempt !== attempt) {
@@ -83,14 +84,15 @@ export async function reportVerification(taskId: string, action: Action, text: s
   });
   // Only publish a report after its write succeeds. Revision mismatches
   // request fresh evidence without accepting the submitted findings.
-  if (runtime && accepted && action !== "ready") {
+  if (runtime && accepted) {
     const label = {
-      pass: "Review passed", fail: "Review failed", review: "Independent review requested",
+      ready: "Implementation ready", pass: "Review passed", fail: "Review failed", review: "Independent review requested",
       approve: "Verification approved", revise: "Revision requested", blocked: "Verification blocked",
     }[action];
     recordTurnReport(runtime, {
       taskId, projectId: saved.projectId, worktreeId: saved.worktreeId,
-      source: action === "pass" || action === "fail" ? "reviewer" : "verifier",
+      source: action === "ready" ? "primary" : action === "pass" || action === "fail" ? "reviewer" : "verifier",
+      completionAttempt: action === "ready" || action === "approve" ? saved.verification!.attempt : undefined,
       detail: label + ": " + text,
     });
   }

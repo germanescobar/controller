@@ -51,6 +51,11 @@ sessions:
 | **In Review** | Otherwise. The agent finished and you should check the result. |
 | **Done** | You (or the task's agent) marked it done. |
 
+During a Voice call, once Voice queues a task completion, approval of that
+same attempt won’t trigger another spoken announcement. The coordinator still
+posts the review update in chat. You can ask Voice to repeat the last played
+notification.
+
 If a provider fails during verification, Controller keeps the failed turn
 and shows the reason in the **Task** tab. Other queued messages can still run.
 After fixing the provider issue, select **Retry verification** to run that

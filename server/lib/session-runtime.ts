@@ -198,7 +198,7 @@ export function recordPendingApproval(
 // runtime snapshot and consume them once, even if the turn ends unsuccessfully.
 type VoiceReport = {
   taskId: string; projectId: string; worktreeId: string;
-  source: "reviewer" | "verifier"; detail: string;
+  source: "primary" | "reviewer" | "verifier"; detail: string; completionAttempt?: string;
 };
 const turnReports = new WeakMap<SessionRuntimeState, VoiceReport>();
 
