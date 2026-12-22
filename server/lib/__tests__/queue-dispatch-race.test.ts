@@ -126,7 +126,8 @@ async function queueDiagnostics(projectPath: string, sessionId: string, startsFi
     runtime: { active: runtime.active, submissionId: runtime.submissionId },
     liveLease: await settle(() => hasLiveSessionRunLease(sessionId)),
     queue: await settle(async () => (await listQueue(sessionId)).map((item) => ({
-      origin: item.origin, text: item.text, submissionId: item.submissionId, claim: item.claim,
+      origin: item.origin, text: item.text.slice(0, 80), submissionId: item.submissionId, claim: item.claim,
+      retryAfter: item.retryAfter, verificationFailure: item.verification?.failure,
     }))),
     queueFiles: await settle(() => fs.readdir(sessionQueuesDir())),
     events: await settle(async () => (await getEvents(projectPath, sessionId)).map((event) => event.type)),

@@ -5531,7 +5531,13 @@ test("retired goal commands have no CLI implementation", async () => {
   assert.equal(cli.runGoal, undefined);
 });
 
-test("new explicit Plan requests fail for both provider flag aliases", () => {
+test("new explicit Plan requests fail for both provider flag aliases", (t) => {
+  // The CLI discovers a server before validating arguments. Give it an
+  // unreachable loopback URL and a throwaway HOME so it can neither fail on
+  // a fresh machine (CI) nor fall back to a developer's live app (#566).
+  const home = mkdtempSync(path.join(os.tmpdir(), "controller cli plan "));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, CONTROLLER_HOME: home, CONTROLLER_SERVER_URL: "http://127.0.0.1:9" };
   for (const provider of ["codex", "claude"]) {
     for (const flag of ["--provider", "--agent"]) {
       for (const args of [
@@ -5539,7 +5545,7 @@ test("new explicit Plan requests fail for both provider flag aliases", () => {
         ["sessions", "wake", "session-1", "hello"],
         ["schedules", "add", "--worktree", "wt-1", "--prompt", "hello", "--at", "2026-12-08T00:00:00Z"],
       ]) {
-        const result = spawnSync(process.execPath, [path.join(repoRoot, "cli/controller"), ...args, flag, provider, "--mode", "plan"], { encoding: "utf8" });
+        const result = spawnSync(process.execPath, [path.join(repoRoot, "cli/controller"), ...args, flag, provider, "--mode", "plan"], { encoding: "utf8", env });
         assert.notEqual(result.status, 0);
         assert.match(result.stderr, /Plan mode is no longer supported/);
       }

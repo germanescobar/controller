@@ -375,6 +375,17 @@ test("HTTP worktree deletion tears down terminals without a websocket", async ()
       assert.equal(refused.status, 409);
       assert.equal(ptyManager.isLive(key), true);
       await fs.rm(path.join(checkout, "dirty"));
+      // A foreground command blocks even a forced delete. Wait for the shell
+      // to actually start it: a slow interactive shell used to let this test
+      // pass only because `sleep` had not started yet (issue #566).
+      await waitUntil(() => ptyManager.isCommandRunning(key), "sleep to start");
+      const busy = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}?force=1`, { method: "DELETE" });
+      assert.equal(busy.status, 409);
+      assert.deepEqual((await busy.json()).runningTerminalIds, ["server"]);
+      assert.equal(ptyManager.isLive(key), true);
+      // An idle terminal is torn down with the worktree.
+      ptyManager.interrupt(key);
+      await waitUntil(() => !ptyManager.isCommandRunning(key), "sleep to stop");
       const removed = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}?force=1`, { method: "DELETE" });
       assert.equal(removed.status, 200, await removed.text());
       assert.equal(ptyManager.isLive(key), false);
@@ -422,3 +433,11 @@ test("manual listener sets the indicator without changing Run-button state", asy
     } finally { ptyManager.killByPrefix(prefix); }
   });
 });
+
+async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
