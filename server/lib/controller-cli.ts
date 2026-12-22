@@ -31,10 +31,13 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mergePathEntries } from "./shell-env.js";
 import { orchestratorHome } from "./paths.js";
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+const execFileAsync = promisify(execFile);
 
 /** Source `cli` dir, remapped out of `app.asar` to the unpacked copy when packaged. */
 function cliSourceDir(): string {
@@ -183,8 +186,226 @@ export async function writeControllerRuntimeFile(port: number): Promise<void> {
 }
 
 /**
- * Copy the unified CLI (and the `controller-browser` alias) to their stable
- * install paths and publish the server URL. Idempotent; safe on every startup.
+ * Oldest `node` the launcher accepts when the bundled runtime is unavailable.
+ * The CLI needs global `fetch` and `AbortSignal.timeout` and is installed as
+ * an explicit `.mjs` module, so it does not depend on ESM syntax detection.
+ */
+export const CONTROLLER_CLI_MIN_NODE_MAJOR = 18;
+
+/**
+ * Directories a Finder/Dock/desktop-launched app inherits on macOS and Linux
+ * before any login shell runs. The startup self-check runs the installed CLI
+ * with exactly this PATH, so it proves the CLI works without NVM, Homebrew, or
+ * any other user-managed `node` (issue #565).
+ */
+/** How long a launcher waits for a concurrent AppImage extraction to finish. */
+const APPIMAGE_LOCK_TIMEOUT_SECONDS = 300;
+
+export const GUI_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/**
+ * Runtime sources bundled with this Controller build. The server runs inside
+ * the Electron main process in packaged builds, so `process.execPath` is the
+ * app binary, which behaves as Node under `ELECTRON_RUN_AS_NODE=1` (in dev it
+ * is `node` itself and ignores the variable).
+ *
+ * An AppImage's `execPath` lives in a mount that disappears when the app
+ * quits, so the launcher also records the stable `$APPIMAGE` file. It never
+ * runs the CLI *through* the AppImage runtime: that needs FUSE, mounts the
+ * image on every call, and in extract-and-run mode (no FUSE) prints every
+ * extracted path to stdout ahead of the CLI's output. Instead it extracts the
+ * image once, silently, into `appImage.cacheDir` and runs the extracted
+ * binary directly.
+ */
+export interface ControllerCliRuntimeSources {
+  bundledRuntime: string;
+  appImage?: { file: string; executable: string; cacheDir: string };
+}
+
+export function controllerCliRuntimeSources(): ControllerCliRuntimeSources {
+  const appImage = process.env.APPIMAGE?.trim();
+  return {
+    bundledRuntime: process.execPath,
+    ...(appImage && appImage !== process.execPath
+      ? {
+          appImage: {
+            file: appImage,
+            executable: path.basename(process.execPath),
+            cacheDir: path.join(controllerCliRoot(), "runtime-cache", "appimage"),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * POSIX `sh` launcher installed as `<bin>/controller` (issue #565).
+ *
+ * The CLI used to be installed with a `#!/usr/bin/env node` shebang, which
+ * fails with `env: node: No such file or directory` whenever the caller's
+ * PATH has no `node` — the default for GUI-launched apps and sanitized agent
+ * shells. The launcher runs the CLI module with the runtime bundled in the
+ * Controller app first (for an AppImage: the live mount, then a cached
+ * extraction of the `.AppImage` file), falls back to a supported `node` on
+ * PATH, and otherwise exits 127 with a diagnostic that names what it tried
+ * and how to fix it. Only the CLI writes to stdout, so JSON output stays
+ * machine-readable. `controller --runtime` prints the runtime it would use.
+ */
+export function renderControllerCliLauncher(
+  options: { cliModule: string } & ControllerCliRuntimeSources
+): string {
+  const min = CONTROLLER_CLI_MIN_NODE_MAJOR;
+  const appImage = options.appImage;
+  const appImageBlock = appImage
+    ? `
+# AppImage fallback: extract the image once (output discarded), keyed by its
+# size and mtime, and run the extracted binary directly.
+APPIMAGE_FILE=${shellQuote(appImage.file)}
+APPIMAGE_CACHE=${shellQuote(appImage.cacheDir)}
+APPIMAGE_EXE=${shellQuote(appImage.executable)}
+appimage_status="missing; was Controller moved, updated, or deleted?"
+# Runs while holding the cache lock: nothing else writes the cache, so drop
+# stale copies and crashed stagings, extract, and publish to the absent target.
+extract_appimage() {
+  [ -x "$extracted" ] && return 0
+  for old in "$APPIMAGE_CACHE"/* "$APPIMAGE_CACHE"/.staging-*; do
+    [ -e "$old" ] && rm -rf "$old"
+  done
+  staging="$APPIMAGE_CACHE/.staging-$$"
+  if mkdir "$staging" &&
+    (cd "$staging" && "$APPIMAGE_FILE" --appimage-extract </dev/null >/dev/null 2>&1) &&
+    [ -x "$staging/squashfs-root/$APPIMAGE_EXE" ]; then
+    mv "$staging" "$APPIMAGE_CACHE/$stamp"
+  fi
+  rm -rf "$staging"
+}
+if [ -f "$APPIMAGE_FILE" ]; then
+  stamp=$(stat -c '%s-%Y' "$APPIMAGE_FILE" 2>/dev/null || stat -f '%z-%m' "$APPIMAGE_FILE" 2>/dev/null)
+  extracted="$APPIMAGE_CACHE/$stamp/squashfs-root/$APPIMAGE_EXE"
+  if [ -n "$stamp" ] && ! [ -x "$extracted" ] && mkdir -p "$APPIMAGE_CACHE"; then
+    # One extraction at a time, so concurrent cold starts wait for the winner
+    # and reuse its copy instead of each publishing ~the unpacked app size.
+    # flock (util-linux) is released by the kernel if a holder dies; without
+    # it, an atomic mkdir lock naming its owner's pid is the fallback.
+    if command -v flock >/dev/null 2>&1; then
+      (
+        flock -w ${APPIMAGE_LOCK_TIMEOUT_SECONDS} 9 || exit 1
+        extract_appimage
+      ) 9>"$APPIMAGE_CACHE/.lock"
+    else
+      lock="$APPIMAGE_CACHE/.lock.d"
+      waited=0
+      locked=
+      while :; do
+        if mkdir "$lock" 2>/dev/null; then
+          locked=1
+          break
+        fi
+        owner=$(cat "$lock/pid" 2>/dev/null)
+        if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+          rm -rf "$lock"
+          continue
+        fi
+        [ -x "$extracted" ] || [ "$waited" -ge ${APPIMAGE_LOCK_TIMEOUT_SECONDS} ] && break
+        sleep 1
+        waited=$((waited + 1))
+      done
+      if [ -n "$locked" ]; then
+        echo $$ > "$lock/pid"
+        extract_appimage
+        rm -rf "$lock"
+      fi
+    fi
+  fi
+  if [ -n "$stamp" ] && [ -f "$extracted" ] && [ -x "$extracted" ]; then
+    if [ "$1" = "--runtime" ]; then
+      printf 'bundled %s (extracted from %s)\\n' "$extracted" "$APPIMAGE_FILE"
+      exit 0
+    fi
+    ELECTRON_RUN_AS_NODE=1 exec "$extracted" "$CLI_MODULE" "$@"
+  fi
+  appimage_status="could not be extracted to $APPIMAGE_CACHE"
+fi
+`
+    : "";
+  const appImageReport = appImage
+    ? `  echo "  AppImage: $APPIMAGE_FILE ($appimage_status)"\n`
+    : "";
+  return `#!/bin/sh
+# Controller CLI launcher, generated by Controller on every startup (issue #565).
+# Local edits are overwritten. Run 'controller --runtime' to see which
+# JavaScript runtime it uses.
+CLI_MODULE=${shellQuote(options.cliModule)}
+BUNDLED_RUNTIME=${shellQuote(options.bundledRuntime)}
+
+if [ -f "$BUNDLED_RUNTIME" ] && [ -x "$BUNDLED_RUNTIME" ]; then
+  if [ "$1" = "--runtime" ]; then
+    printf 'bundled %s\\n' "$BUNDLED_RUNTIME"
+    exit 0
+  fi
+  ELECTRON_RUN_AS_NODE=1 exec "$BUNDLED_RUNTIME" "$CLI_MODULE" "$@"
+fi
+${appImageBlock}
+node_status="not found on PATH"
+if command -v node >/dev/null 2>&1; then
+  node_version=$(node -p 'process.versions.node' 2>/dev/null)
+  node_major=\${node_version%%.*}
+  case "$node_major" in
+    ''|*[!0-9]*) node_status="found at $(command -v node) but did not report a version" ;;
+    *)
+      if [ "$node_major" -ge ${min} ]; then
+        if [ "$1" = "--runtime" ]; then
+          printf 'node %s v%s\\n' "$(command -v node)" "$node_version"
+          exit 0
+        fi
+        exec node "$CLI_MODULE" "$@"
+      fi
+      node_status="v$node_version at $(command -v node) is older than the required v${min}"
+      ;;
+  esac
+fi
+
+{
+  echo "Error: the Controller CLI could not find a JavaScript runtime."
+  echo "  Bundled runtime: $BUNDLED_RUNTIME (missing; was Controller moved, updated, or uninstalled?)"
+${appImageReport}  echo "  node: $node_status"
+  echo "Fix: open Controller once from its current location so it rewrites this launcher,"
+  echo "or install Node.js ${min} or newer and make sure node is on PATH."
+} >&2
+exit 127
+`;
+}
+
+/** `controller-browser` is a deprecated alias that forwards to `controller browser`. */
+export function renderControllerBrowserAlias(controllerLauncher: string): string {
+  return `#!/bin/sh
+# Deprecated alias for \`controller browser\` (issue #109), generated by Controller.
+exec ${shellQuote(controllerLauncher)} browser "$@"
+`;
+}
+
+/** Replace `dest` atomically so an agent running the CLI never sees a half-written file. */
+async function writeFileAtomic(dest: string, content: string | Buffer, mode: number): Promise<void> {
+  const temp = `${dest}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fs.writeFile(temp, content, { mode });
+    await fs.chmod(temp, mode);
+    await fs.rename(temp, dest);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Install the unified CLI to its stable path and publish the server URL.
+ * Idempotent; safe on every startup.
+ *
+ * The CLI module lands at `<bin>/controller.mjs` (an explicit ES module, so
+ * it never depends on Node's syntax detection) next to the `sh` launcher at
+ * `<bin>/controller` that agents invoke, plus the `controller-browser` alias.
+ * The module stays in `bin/` because the CLI resolves its runtime file as a
+ * sibling of its own directory.
  *
  * The runtime file is now written *inside* `server.listen`'s callback with
  * the actual bound port (see `writeControllerRuntimeFile`); this entry
@@ -195,12 +416,20 @@ export async function writeControllerRuntimeFile(port: number): Promise<void> {
 export async function installControllerCli(): Promise<void> {
   const binDir = path.dirname(controllerCliInstalledPath());
   await fs.mkdir(binDir, { recursive: true });
+  // Resolve symlinks (macOS `/var` → `/private/var`, a symlinked home) so the
+  // path the launcher passes matches `import.meta.url`, which the CLI compares
+  // against `argv[1]` to decide whether it is the entry point.
+  const realBinDir = await fs.realpath(binDir);
+  const cliModule = path.join(realBinDir, "controller.mjs");
+  const launcher = path.join(realBinDir, "controller");
 
-  for (const name of ["controller", "controller-browser"]) {
-    const dest = path.join(binDir, name);
-    await fs.copyFile(path.join(cliSourceDir(), name), dest);
-    await fs.chmod(dest, 0o755);
-  }
+  await writeFileAtomic(cliModule, await fs.readFile(path.join(cliSourceDir(), "controller")), 0o644);
+  await writeFileAtomic(
+    launcher,
+    renderControllerCliLauncher({ cliModule, ...controllerCliRuntimeSources() }),
+    0o755
+  );
+  await writeFileAtomic(path.join(realBinDir, "controller-browser"), renderControllerBrowserAlias(launcher), 0o755);
 
   // Best-effort: remove the `~/.local/bin/controller` workaround the issue
   // originally documented. Only targets symlinks/files whose `realpath` lands
@@ -209,6 +438,64 @@ export async function installControllerCli(): Promise<void> {
   await removeLegacyControllerSymlinks().catch(() => {});
 
   await writeControllerRuntimeFile(serverPort());
+}
+
+export interface ControllerCliCheck {
+  ok: boolean;
+  checkedAt: string;
+  launcher: string;
+  /** PATH the check ran with: what a GUI-launched app inherits. */
+  path: string;
+  /** `bundled <path>` or `node <path> v<version>`, as printed by `controller --runtime`. */
+  runtime?: string;
+  error?: string;
+  remediation?: string;
+}
+
+function controllerCliCheckFile(): string {
+  return path.join(controllerCliRoot(), "controller-cli-check.json");
+}
+
+/**
+ * Startup self-check (issue #565): run the installed launcher the way a
+ * GUI-launched agent would — system-only PATH, no `CONTROLLER_*` env — and
+ * confirm it finds a runtime and loads the CLI. The result is logged and
+ * written to `<home>/controller-cli-check.json` so a failure is diagnosable
+ * after the fact. Never throws.
+ */
+export async function checkInstalledControllerCli(
+  options: { timeoutMs?: number } = {}
+): Promise<ControllerCliCheck> {
+  const launcher = controllerCliInstalledPath();
+  const env: Record<string, string> = { PATH: GUI_SYSTEM_PATH };
+  if (process.env.HOME) env.HOME = process.env.HOME;
+  const run = (args: string[]) =>
+    execFileAsync(launcher, args, { env, timeout: options.timeoutMs ?? 15_000, encoding: "utf-8" });
+  const result: ControllerCliCheck = {
+    ok: false,
+    checkedAt: new Date().toISOString(),
+    launcher,
+    path: GUI_SYSTEM_PATH,
+  };
+  try {
+    result.runtime = (await run(["--runtime"])).stdout.trim();
+    const help = await run(["--help"]);
+    if (!help.stdout.startsWith("Usage:")) {
+      throw new Error(`unexpected \`controller --help\` output: ${help.stdout.slice(0, 200)}`);
+    }
+    result.ok = true;
+  } catch (error) {
+    const failure = error as { stderr?: string; message?: string };
+    result.error = (failure.stderr?.trim() || failure.message || String(error)).slice(0, 2000);
+    result.remediation =
+      `Agents cannot run ${launcher}. Reopen Controller from its installed location so it ` +
+      `rewrites the launcher, or install Node.js ${CONTROLLER_CLI_MIN_NODE_MAJOR}+ so \`node\` is ` +
+      `on PATH. See "The controller CLI runtime" in the Installation docs.`;
+  }
+  await fs
+    .writeFile(controllerCliCheckFile(), `${JSON.stringify(result, null, 2)}\n`, "utf-8")
+    .catch(() => {});
+  return result;
 }
 
 /**

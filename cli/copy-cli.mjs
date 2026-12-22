@@ -11,7 +11,9 @@ const repoRoot = resolve(here, "..");
 const outDir = resolve(repoRoot, "dist/cli");
 mkdirSync(outDir, { recursive: true });
 
-const scripts = ["controller", "controller-browser"];
+// Only the CLI module ships; the server generates the `sh` launcher and the
+// `controller-browser` alias at install time (issue #565).
+const scripts = ["controller"];
 for (const name of scripts) {
   const from = resolve(here, name);
   const to = resolve(outDir, name);

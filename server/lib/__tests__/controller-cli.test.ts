@@ -4,17 +4,22 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  CONTROLLER_CLI_MIN_NODE_MAJOR,
+  GUI_SYSTEM_PATH,
+  checkInstalledControllerCli,
   controllerAgentEnv,
   controllerCliBinDir,
   controllerCliInstalledPath,
   controllerCliShellPath,
   installControllerCli,
   removeLegacyControllerSymlinks,
+  renderControllerBrowserAlias,
+  renderControllerCliLauncher,
   resetBoundServerPort,
   serverPort,
   serverUrl,
@@ -588,3 +593,317 @@ test("controllerAgentEnv supplies the worktree offset including main", () => {
   assert.equal(controllerAgentEnv({ portOffset: 6 }).PORT_OFFSET, "6");
   assert.equal(controllerAgentEnv({ portOffset: 0 }).PORT_OFFSET, "0");
 });
+
+// ---------------------------------------------------------------------------
+// Runtime discovery (issue #565)
+//
+// A GUI-launched app and sanitized agent shells have a system-only PATH with
+// no `node`, so the installed CLI must not depend on `#!/usr/bin/env node`.
+// `bin/controller` is a generated `sh` launcher that runs `controller.mjs`
+// with the app's bundled runtime (`process.execPath` — `node` under test),
+// falls back to a supported `node` on PATH, and otherwise explains the fix.
+// ---------------------------------------------------------------------------
+
+const execFileAsync = promisify(execFile);
+
+async function runCli(file: string, args: string[], env: Record<string, string>) {
+  try {
+    const { stdout, stderr } = await execFileAsync(file, args, { env, encoding: "utf-8" });
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    const failure = error as { code?: number; stdout?: string; stderr?: string };
+    return { code: failure.code ?? -1, stdout: failure.stdout ?? "", stderr: failure.stderr ?? "" };
+  }
+}
+
+/** A directory holding a fake `node` that reports `version` and otherwise defers to the real one. */
+async function fakeNodeDir(root: string, version: string): Promise<string> {
+  const dir = path.join(root, `node-${version}`);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(
+    path.join(dir, "node"),
+    `#!/bin/sh\nif [ "$1" = "-p" ]; then echo ${version}; exit 0; fi\nexec ${shellQuote(process.execPath)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  return dir;
+}
+
+test("the installed CLI runs with a GUI system-only PATH using the bundled runtime", async () => {
+  await withCliHome(false, async (home) => {
+    const server = createServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify([{ id: "p1", name: "Proj", path: "/tmp", createdAt: "2026-01-01T00:00:00Z" }]));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      await installControllerCli();
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      await writeControllerRuntimeFile(address.port);
+      const bin = path.join(await fs.realpath(home), "bin");
+      assert.match(await fs.readFile(path.join(bin, "controller"), "utf-8"), /^#!\/bin\/sh\n/);
+      await fs.access(path.join(bin, "controller.mjs"));
+
+      // `env -i`-style: nothing but the system PATH a Finder/Dock launch inherits.
+      const env = { PATH: GUI_SYSTEM_PATH, HOME: home };
+      const runtime = await runCli(path.join(home, "bin", "controller"), ["--runtime"], env);
+      assert.equal(runtime.code, 0, runtime.stderr);
+      assert.equal(runtime.stdout.trim(), `bundled ${process.execPath}`);
+
+      const listed = await runCli(path.join(home, "bin", "controller"), ["projects", "list", "--json"], env);
+      assert.equal(listed.code, 0, listed.stderr);
+      assert.equal(JSON.parse(listed.stdout.trim()).id, "p1");
+
+      // The deprecated alias reaches the CLI's browser surface through the launcher.
+      const alias = await runCli(path.join(home, "bin", "controller-browser"), ["not-a-command"], env);
+      assert.equal(alias.code, 1);
+      assert.match(alias.stderr, /Unknown browser command: not-a-command/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+test("the launcher falls back to a supported node on PATH when the bundled runtime is gone", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-launcher-")));
+  try {
+    const cliModule = path.join(root, "controller.mjs");
+    await fs.writeFile(cliModule, "console.log(JSON.stringify(process.argv.slice(2)));\n");
+    const launcher = path.join(root, "controller");
+    await fs.writeFile(
+      launcher,
+      renderControllerCliLauncher({ cliModule, bundledRuntime: path.join(root, "Moved.app", "Controller") }),
+      { mode: 0o755 }
+    );
+    const nodeDir = await fakeNodeDir(root, `${CONTROLLER_CLI_MIN_NODE_MAJOR}.0.0`);
+    const env = { PATH: `${nodeDir}:${GUI_SYSTEM_PATH}` };
+
+    const runtime = await runCli(launcher, ["--runtime"], env);
+    assert.equal(runtime.stdout.trim(), `node ${path.join(nodeDir, "node")} v${CONTROLLER_CLI_MIN_NODE_MAJOR}.0.0`);
+    const ran = await runCli(launcher, ["tasks", "show", "it's here"], env);
+    assert.equal(ran.code, 0, ran.stderr);
+    assert.deepEqual(JSON.parse(ran.stdout), ["tasks", "show", "it's here"]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the launcher explains how to fix a missing or unsupported runtime", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-launcher-")));
+  try {
+    const missingApp = path.join(root, "Moved.app", "Controller");
+    const launcher = path.join(root, "controller");
+    await fs.writeFile(
+      launcher,
+      renderControllerCliLauncher({ cliModule: path.join(root, "controller.mjs"), bundledRuntime: missingApp }),
+      { mode: 0o755 }
+    );
+    // An empty PATH dir stands in for a system PATH without `node`; the
+    // launcher only needs sh builtins to reach the diagnostic.
+    const emptyDir = path.join(root, "empty");
+    await fs.mkdir(emptyDir);
+    const missing = await runCli(launcher, ["projects", "list"], { PATH: emptyDir });
+    assert.equal(missing.code, 127);
+    assert.match(missing.stderr, /could not find a JavaScript runtime/);
+    assert.ok(missing.stderr.includes(`Bundled runtime: ${missingApp} (missing`), missing.stderr);
+    assert.match(missing.stderr, /node: not found on PATH/);
+    assert.match(missing.stderr, new RegExp(`install Node\\.js ${CONTROLLER_CLI_MIN_NODE_MAJOR} or newer`));
+
+    const oldNode = await fakeNodeDir(root, "16.20.2");
+    const old = await runCli(launcher, ["--runtime"], { PATH: oldNode });
+    assert.equal(old.code, 127);
+    assert.ok(old.stderr.includes(`node: v16.20.2 at ${path.join(oldNode, "node")} is older than the required v${CONTROLLER_CLI_MIN_NODE_MAJOR}`), old.stderr);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("renderControllerBrowserAlias forwards to `controller browser` with quoted paths", () => {
+  const alias = renderControllerBrowserAlias("/Users/x/Application Support/it's/bin/controller");
+  assert.ok(alias.includes(`exec '/Users/x/Application Support/it'\\''s/bin/controller' browser "$@"`), alias);
+});
+
+test("checkInstalledControllerCli records a passing GUI-PATH self-check", async () => {
+  await withCliHome(false, async (home) => {
+    await installControllerCli();
+    const check = await checkInstalledControllerCli();
+    assert.equal(check.ok, true, check.error);
+    assert.equal(check.path, GUI_SYSTEM_PATH);
+    assert.equal(check.runtime, `bundled ${process.execPath}`);
+    const recorded = JSON.parse(await fs.readFile(path.join(home, "controller-cli-check.json"), "utf-8"));
+    assert.equal(recorded.ok, true);
+  });
+});
+
+test("checkInstalledControllerCli reports an actionable failure", async () => {
+  await withCliHome(false, async (home) => {
+    await installControllerCli();
+    await fs.writeFile(
+      path.join(home, "bin", "controller"),
+      "#!/bin/sh\necho 'Error: the Controller CLI could not find a JavaScript runtime.' >&2\nexit 127\n",
+      { mode: 0o755 }
+    );
+    const check = await checkInstalledControllerCli();
+    assert.equal(check.ok, false);
+    assert.match(check.error ?? "", /could not find a JavaScript runtime/);
+    assert.match(check.remediation ?? "", /Reopen Controller/);
+    const recorded = JSON.parse(await fs.readFile(path.join(home, "controller-cli-check.json"), "utf-8"));
+    assert.equal(recorded.ok, false);
+  });
+});
+
+/**
+ * Published runtime copies in the AppImage cache. On flock hosts (Linux) the
+ * launcher keeps a persistent `.lock` file there, which is not a copy.
+ */
+async function cacheEntries(cacheDir: string): Promise<string[]> {
+  return (await fs.readdir(cacheDir)).filter((name) => name !== ".lock");
+}
+
+/**
+ * A stand-in `.AppImage`: like the real runtime in extract-and-run mode it
+ * prints every extracted path to stdout, and `--appimage-extract` writes
+ * `squashfs-root/<exe>` (here a wrapper around the test's `node`). Running
+ * the CLI through it would corrupt JSON output, so the launcher must only
+ * ever use it to extract.
+ */
+async function fakeAppImage(root: string, exe: string): Promise<{ file: string; extractions: string }> {
+  const file = path.join(root, "My Apps", "Controller.AppImage");
+  const extractions = path.join(root, "extractions.log");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(
+    file,
+    `#!/bin/sh
+echo "/tmp/appimage_extracted_x/${exe}"
+if [ "$1" = "--appimage-extract" ]; then
+  echo extracted >> ${shellQuote(extractions)}
+  sleep \${FAKE_EXTRACT_SECONDS:-0}
+  mkdir -p squashfs-root
+  printf '#!/bin/sh\\nexec %s "$@"\\n' ${shellQuote(shellQuote(process.execPath))} > squashfs-root/${exe}
+  chmod +x squashfs-root/${exe}
+  exit 0
+fi
+exec ${shellQuote(process.execPath)} "$@"
+`,
+    { mode: 0o755 }
+  );
+  return { file, extractions };
+}
+
+test("the AppImage fallback extracts once and keeps CLI stdout machine-readable", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-appimage-")));
+  try {
+    const cliModule = path.join(root, "controller.mjs");
+    await fs.writeFile(cliModule, "console.log(JSON.stringify({ argv: process.argv.slice(2) }));\n");
+    const appImage = await fakeAppImage(root, "controller");
+    const cacheDir = path.join(root, "state home", "runtime-cache", "appimage");
+    const launcher = path.join(root, "controller");
+    await fs.writeFile(
+      launcher,
+      renderControllerCliLauncher({
+        cliModule,
+        // The mount the app ran from is gone once it quits.
+        bundledRuntime: "/tmp/.mount_ControllerGone/controller",
+        appImage: { file: appImage.file, executable: "controller", cacheDir },
+      }),
+      { mode: 0o755 }
+    );
+    const env = { PATH: GUI_SYSTEM_PATH };
+
+    const first = await runCli(launcher, ["tasks", "list", "--json"], env);
+    assert.equal(first.code, 0, first.stderr);
+    assert.deepEqual(JSON.parse(first.stdout), { argv: ["tasks", "list", "--json"] });
+    const second = await runCli(launcher, ["projects", "list"], env);
+    assert.deepEqual(JSON.parse(second.stdout), { argv: ["projects", "list"] });
+    const runtime = await runCli(launcher, ["--runtime"], env);
+    assert.match(runtime.stdout, /^bundled .+\/squashfs-root\/controller \(extracted from .+Controller\.AppImage\)\n$/);
+    assert.equal((await fs.readFile(appImage.extractions, "utf-8")).trim().split("\n").length, 1, "extracted once");
+
+    // A replaced AppImage (new size/mtime) is re-extracted; the stale copy is dropped.
+    const stale = await cacheEntries(cacheDir);
+    await fs.appendFile(appImage.file, "# v2\n");
+    await fs.utimes(appImage.file, new Date(), new Date(Date.now() + 5_000));
+    const updated = await runCli(launcher, ["--runtime"], env);
+    assert.equal(updated.code, 0, updated.stderr);
+    const current = await cacheEntries(cacheDir);
+    assert.equal(current.length, 1);
+    assert.notDeepEqual(current, stale);
+
+    // Gone entirely: the diagnostic names the AppImage too.
+    await fs.rm(appImage.file);
+    const missing = await runCli(launcher, ["--runtime"], { PATH: path.join(root, "empty-path") });
+    assert.equal(missing.code, 127);
+    assert.ok(missing.stderr.includes(`AppImage: ${appImage.file} (missing`), missing.stderr);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+async function appImageLauncher(root: string) {
+  const cliModule = path.join(root, "controller.mjs");
+  await fs.writeFile(cliModule, "console.log(JSON.stringify({ argv: process.argv.slice(2) }));\n");
+  const appImage = await fakeAppImage(root, "controller");
+  const cacheDir = path.join(root, "state home", "runtime-cache", "appimage");
+  const launcher = path.join(root, "controller");
+  await fs.writeFile(
+    launcher,
+    renderControllerCliLauncher({
+      cliModule,
+      bundledRuntime: "/tmp/.mount_ControllerGone/controller",
+      appImage: { file: appImage.file, executable: "controller", cacheDir },
+    }),
+    { mode: 0o755 }
+  );
+  return { launcher, cacheDir, extractions: appImage.extractions };
+}
+
+/** Whatever lock the launcher picks on this host: flock on Linux, the mkdir lock where flock is absent (macOS). */
+const hostHasFlock = GUI_SYSTEM_PATH.split(":").some((dir) => {
+  try {
+    return statSync(path.join(dir, "flock")).isFile();
+  } catch {
+    return false;
+  }
+});
+
+test("concurrent cold starts publish a single AppImage extraction", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-appimage-race-")));
+  try {
+    const { launcher, cacheDir, extractions } = await appImageLauncher(root);
+    const env = { PATH: GUI_SYSTEM_PATH, FAKE_EXTRACT_SECONDS: "1" };
+    const runs = await Promise.all(
+      Array.from({ length: 4 }, (_, index) => runCli(launcher, ["call", String(index)], env))
+    );
+    runs.forEach((run, index) => {
+      assert.equal(run.code, 0, run.stderr);
+      assert.deepEqual(JSON.parse(run.stdout), { argv: ["call", String(index)] });
+    });
+    assert.equal((await fs.readFile(extractions, "utf-8")).trim().split("\n").length, 1, "extracted once");
+    const entries = await cacheEntries(cacheDir);
+    assert.equal(entries.length, 1, `one published copy, got ${entries.join(", ")}`);
+    assert.deepEqual(await fs.readdir(path.join(cacheDir, entries[0])), ["squashfs-root"], "no nested staging copy");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test(
+  "a stale AppImage extraction lock left by a dead process is recovered",
+  { skip: hostHasFlock ? "flock locks are released by the kernel; the mkdir fallback is not used" : false },
+  async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-appimage-stale-")));
+    try {
+      const { launcher, cacheDir, extractions } = await appImageLauncher(root);
+      const dead = spawnSync("/bin/sh", ["-c", "echo $$"], { encoding: "utf-8" }).stdout.trim();
+      await fs.mkdir(path.join(cacheDir, ".lock.d"), { recursive: true });
+      await fs.writeFile(path.join(cacheDir, ".lock.d", "pid"), `${dead}\n`);
+      const run = await runCli(launcher, ["after", "crash"], { PATH: GUI_SYSTEM_PATH });
+      assert.equal(run.code, 0, run.stderr);
+      assert.deepEqual(JSON.parse(run.stdout), { argv: ["after", "crash"] });
+      assert.equal((await fs.readFile(extractions, "utf-8")).trim().split("\n").length, 1);
+      assert.equal((await cacheEntries(cacheDir)).length, 1, "lock released and one copy published");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);

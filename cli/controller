@@ -18,10 +18,14 @@
  * The server URL comes from CONTROLLER_SERVER_URL when present, otherwise
  * from the runtime file the server publishes next to this script.
  * Dependency-free (no build step) so it runs identically in dev and
- * packaged builds.
+ * packaged builds. The installed copy is `<bin>/controller.mjs`; the
+ * `<bin>/controller` agents invoke is a generated `sh` launcher that runs it
+ * with the Controller app's bundled runtime, so no `node` on PATH is needed
+ * (issue #565, see `server/lib/controller-cli.ts`).
  */
 
 const USAGE = `Usage:
+  controller --runtime                        # print the JavaScript runtime the installed launcher uses
   controller browser open <url> [--insecure]  # --insecure: bypass TLS cert checks for localhost
   controller browser snapshot [--a11y] [selector]
   controller browser click <selector> [--timeout-ms N]

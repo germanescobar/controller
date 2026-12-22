@@ -19,6 +19,12 @@ build it yourself? Jump to [Building from source](/docs/building-from-source).
   - **Claude** (`claude`)
 - The backend listens on the port you pick on the welcome screen (default
   `4500`).
+- **No separate Node.js install is needed for Controller itself.** The app
+  bundles its JavaScript runtime, and the `controller` CLI that agents call runs
+  on that bundled runtime (see [The `controller` CLI
+  runtime](#controller-cli-runtime)). Your agent CLIs may still need their own
+  runtime: for example, an npm-installed `codex` or `claude` needs `node` on the
+  `PATH` that your login shell sets up.
 
 ## macOS
 
@@ -77,6 +83,58 @@ The main app shell shows a **"Listening on port N"** footer with a popover that
 surfaces the local URL (with a **Copy** button) and a reminder to reach the app
 from your phone over a private network. See [Remote access](/docs/remote-access)
 for the recommended setup.
+
+## The `controller` CLI runtime [#controller-cli-runtime]
+
+On every launch Controller installs the `controller` CLI that agents use to
+reach the app:
+
+| File | Purpose |
+| --- | --- |
+| `<home>/bin/controller` | `sh` launcher that agents invoke by absolute path |
+| `<home>/bin/controller.mjs` | the CLI itself |
+| `<home>/bin/controller-browser` | deprecated alias for `controller browser` |
+
+`<home>` is the [Controller home](/docs/state-location): `~/Library/Application
+Support/Controller` on macOS and `${XDG_STATE_HOME:-~/.local/state}/Controller`
+on Linux.
+
+A Finder-, Dock-, or desktop-launched app and many agent shells start with only
+`/usr/bin:/bin:/usr/sbin:/sbin` on `PATH`, which has no `node`. The launcher
+does not depend on `PATH`. It picks the first runtime that works:
+
+1. **The runtime bundled with Controller.** This is the app executable
+   (`Controller.app/Contents/MacOS/Controller` on macOS), started in Node mode.
+   For an AppImage this is the mounted copy while the app runs. After the app
+   quits, the launcher extracts the `.AppImage` file once into
+   `<home>/runtime-cache/appimage/` and runs the extracted copy. This needs no
+   FUSE and keeps the CLI's output clean. The cache is about the size of the
+   unpacked app, and it is replaced when the `.AppImage` file changes.
+   Simultaneous first calls wait for one extraction, so only one copy is
+   kept.
+2. **`node` on `PATH`, version 18 or newer.** This is used only when the
+   bundled runtime is missing, for example after you move or delete the app.
+3. **Neither:** the launcher exits with status `127` and prints what it tried
+   and how to fix it.
+
+To see which runtime the launcher uses, run:
+
+```sh
+"$HOME/Library/Application Support/Controller/bin/controller" --runtime   # macOS
+"${XDG_STATE_HOME:-$HOME/.local/state}/Controller/bin/controller" --runtime   # Linux
+```
+
+At startup Controller runs a self-check. It runs the launcher with only the
+system `PATH` and no Controller environment, then writes the result to
+`<home>/controller-cli-check.json`. The file records `ok`, the `runtime` used,
+and on failure the `error` and a `remediation`. If agents report that the
+Controller CLI could not find a JavaScript runtime:
+
+- Open Controller once from where it is installed now. Each launch rewrites the
+  launcher with the app's current location. This covers a moved app, an
+  updated AppImage file name, and a macOS app that ran from a temporary
+  (translocated) location before you moved it to `/Applications`.
+- Or install Node.js 18 or newer and put `node` on `PATH` as a fallback.
 
 ## Network access
 
