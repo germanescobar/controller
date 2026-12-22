@@ -141,7 +141,7 @@ async function withSessionStartEnv<T>(
     else process.env.AGENT_INACTIVITY_TIMEOUT_MS = previousAgent;
     if (previousPing === undefined) delete process.env.RUN_IDLE_PING_INTERVAL_MS;
     else process.env.RUN_IDLE_PING_INTERVAL_MS = previousPing;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });
   }
 }

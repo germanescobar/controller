@@ -108,7 +108,7 @@ printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}","timestamp":"
     else process.env.CONTROLLER_HOME = previousHome;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
-    if (await waitForRunLeasesReleased()) await fs.rm(home, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(home)) await fs.rm(home, { recursive: true, force: true });
   }
 }
 

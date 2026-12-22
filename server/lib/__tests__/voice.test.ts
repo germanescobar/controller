@@ -15,7 +15,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   t.after(async () => {
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    if (await waitForRunLeasesReleased()) await fs.rm(home, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(home)) await fs.rm(home, { recursive: true, force: true });
   });
   const { voiceRouter } = await import("../../routes/voice.js");
   const app = express();

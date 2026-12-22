@@ -112,7 +112,7 @@ async function withSessionStartEnv<T>(
     else process.env.CONTROLLER_HOME = previous;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });
   }
 }
@@ -365,7 +365,7 @@ test("POST /api/projects/:projectId/sessions returns 404 for unknown project", a
     }
     if (previous === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previous;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
   }
 });
 

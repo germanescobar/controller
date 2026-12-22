@@ -105,7 +105,7 @@ async function withArchiveRoutes(
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previous === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previous;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
   };
   try {
     await fn({ baseUrl, projectId, worktreeId, sessionId, cleanup });

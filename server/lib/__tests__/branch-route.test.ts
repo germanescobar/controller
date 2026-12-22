@@ -144,7 +144,7 @@ async function withBranchEnv<T>(
     else process.env.CONTROLLER_HOME = previous;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });
   }
 }

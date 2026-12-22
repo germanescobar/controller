@@ -80,6 +80,6 @@ test("dismissing user input clears the runtime attention flag", async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
   }
 });

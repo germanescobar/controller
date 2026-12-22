@@ -72,7 +72,7 @@ async function startHarness(label: string): Promise<Harness> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
       else process.env.CONTROLLER_HOME = previousHome;
-      if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+      if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
     },
   };
 }
@@ -170,7 +170,7 @@ test("worktreeNotFoundPayload stays at the historical shape with no supplied id"
   } finally {
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
   }
 });
 
