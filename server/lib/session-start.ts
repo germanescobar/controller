@@ -1,4 +1,5 @@
 import type { Response } from "express";
+import { headlessTurn } from "./session-turn.js";
 
 /*
  * In-process session start (issue #243).
@@ -54,7 +55,7 @@ export async function startSessionInProcess(
 
   // The shim resolves `settled` via the capturing response; surface any
   // synchronous handler failure through the same channel.
-  handleSessionStream(req, shim.res).catch((error: unknown) => {
+  handleSessionStream(req, shim.res, headlessTurn()).catch((error: unknown) => {
     shim.fail(error instanceof Error ? error.message : String(error));
   });
 

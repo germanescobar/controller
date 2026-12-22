@@ -685,7 +685,7 @@ test("cross-worktree resume rejects the first duplicate without changing either 
     const { default: express } = await import("express");
     const { handleSessionStream } = await import("../../routes/sessions.js");
     const app = express();
-    app.get("/:projectId/resume", handleSessionStream);
+    app.get("/:projectId/resume", (req, res) => handleSessionStream(req, res));
     const server = app.listen(0, "127.0.0.1");
     const { once } = await import("node:events");
     await once(server, "listening");
