@@ -198,17 +198,12 @@ export function recordPendingApproval(
 // runtime snapshot and consume them once, even if the turn ends unsuccessfully.
 type VoiceReport = {
   taskId: string; projectId: string; worktreeId: string;
-  source: "primary" | "reviewer" | "verifier"; detail: string; completionAttempt?: string;
+  source: "primary" | "reviewer" | "verifier"; detail: string; approved?: boolean;
 };
 const turnReports = new WeakMap<SessionRuntimeState, VoiceReport>();
 
 export function recordTurnReport(runtime: SessionRuntimeState, report: VoiceReport) {
   if (runtime.active) turnReports.set(runtime, { ...report, detail: voiceExcerpt(report.detail) });
-}
-
-export function pendingPrimaryAttempt(sessionId: string, taskId: string) {
-  const report = turnReports.get(getSessionRuntime(sessionId));
-  if (report?.source === "primary" && report.taskId === taskId) return report.completionAttempt;
 }
 
 // Terminal events are omitted from transcripts. Keep a bounded replay window

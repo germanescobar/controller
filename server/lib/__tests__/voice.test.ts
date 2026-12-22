@@ -140,7 +140,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   assert.equal((await call()).status, 409);
 });
 
-test("voice reads archived worktree history and retains transitions between polls", async () => {
+test("voice reads archived worktree history and ignores task status transitions", async () => {
   const { withTaskFixture, plantSession } = await import("./task-fixtures.js");
   const { sessionsRouter } = await import("../../routes/sessions.js");
   const { voiceRouter } = await import("../../routes/voice.js");
@@ -177,13 +177,11 @@ test("voice reads archived worktree history and retains transitions between poll
       await mutateTask(task.id, (record) => {
         record.verification = { revision: "rev", attempt: "approved-1", evidence: "", verifierId: "verifier", stage: "approved" };
       });
+      assert.deepEqual(await get("/voice/updates"), []);
       await markTaskDone(task.id, "2026-12-11T00:00:00Z");
       await reopenTask(task.id);
       await mutateTask(task.id, (record) => { delete record.verification; });
-      const updates = await get("/voice/updates");
-      assert.deepEqual(updates.map(({ ready }: { ready?: string }) => ready), ["approved-1"]);
-      assert.ok(updates.every((row: object) => !("doneAt" in row)));
-      assert.deepEqual(await get("/voice/updates"), updates);
+      assert.deepEqual(await get("/voice/updates"), []);
       const { createTurnRecorder, markSessionActive, recordSessionAttentionEvent, clearSessionRuntime } = await import("../session-runtime.js");
       markSessionActive("history");
       try {
@@ -641,7 +639,7 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
           type: "run.cancelled", sessionId: primary, timestamp: new Date().toISOString(), reason: "user_interrupt",
         });
         await poll();
-        assert.deepEqual(updates.next().map(update => update.status), ["verified ready for review"]);
+        assert.deepEqual(updates.next(), []);
         return;
       }
       finish(primary, "Controller has 10 letters.");

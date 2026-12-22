@@ -152,7 +152,8 @@ test("voice reads both projects, yields to speech, announces each status once an
   tasks = [awaitingInput, historical,
     { id: "finished", project: "Coliseo", title: "Search", pr: "PR #42 merged",
       event: { id: "turn", status: "agent turn finished", source: "reviewer", sessionId: "review-session", provider: "codex", detail: "Review failed: Index missing.\nFinal reply: Please choose a rollout date." } },
-    { id: "ready", project: "Coliseo", title: "Draft PR", ready: "verified-attempt" },
+    { id: "draft", project: "Coliseo", title: "Draft PR", event: { id: "draft-turn", status: "agent turn finished" } },
+    { id: "ready", project: "Coliseo", title: "Silent approval", ready: "verified-attempt" },
   ];
   t.mock.timers.tick(3000);
   await flush();
@@ -181,7 +182,8 @@ test("voice reads both projects, yields to speech, announces each status once an
   assert.match(data, /Migration decision.*agent needs your input.*Choose a date/);
   assert.doesNotMatch(data, /Old completion/);
   assert.match(data, /Search.*agent turn finished.*PR #42 merged.*reviewer.*Review failed: Index missing.*choose a rollout date/);
-  assert.match(data, /Draft PR.*verified ready for review/);
+  assert.match(data, /Draft PR.*agent turn finished/);
+  assert.doesNotMatch(data, /Silent approval|verified ready for review/);
   assert.doesNotMatch(data, /"status":"done"/);
   const recall = async (id: string, offset = 0) => {
     receive({ type: "input_audio_buffer.committed" });
@@ -204,10 +206,10 @@ test("voice reads both projects, yields to speech, announces each status once an
   buffer("stopped", "notice");
 
   const deploy = { id: "later", project: "Bravo", title: "Deploy" };
-  const completionAttempt = "deploy-attempt";
+  const approval = { ...deploy, ready: "deploy-attempt" };
   await t.test("which agent finished uses the played batch even with a newer pending turn", async () => {
     updates.observe([{ ...deploy,
-      event: { id: "newer", completionAttempt, status: "agent turn finished", provider: "claude" } }]);
+      event: { id: "newer", status: "agent turn finished", provider: "claude" } }]);
     const result = await recall("which-agent");
     assert.deepEqual(result.updates, JSON.parse(data));
     assert.equal(result.updates.length, 3);
@@ -217,7 +219,7 @@ test("voice reads both projects, yields to speech, announces each status once an
     assert.equal(result.transcript, null);
   });
 
-  const spoken = "Choose a migration date. The Search reviewer finished. Draft PR is ready.";
+  const spoken = "Choose a migration date. The Search reviewer finished. Draft PR finished.";
   await t.test("repeat last notification recovers late wording by response ID", async () => {
     transcript("notice", spoken);
     transcript("which-agent-answer", "Unrelated answer");
@@ -229,13 +231,13 @@ test("voice reads both projects, yields to speech, announces each status once an
     assert.match(sent.at(-1)?.response.input[0].content[0].text, /Deploy/);
     created("interrupted");
     buffer("started", "interrupted");
-    updates.observe([{ ...deploy, ready: completionAttempt }]);
+    updates.observe([approval]);
     assert.deepEqual(updates.next().map(update => update.status), ["agent turn finished"]);
     transcript("interrupted", "Partial");
     done("interrupted");
     receive({ type: "input_audio_buffer.speech_started" });
     buffer("cleared", "interrupted");
-    updates.observe([{ ...deploy, ready: completionAttempt }]);
+    updates.observe([approval]);
     assert.equal(updates.next().length, 1);
     transcript("interrupted", "Still partial");
     assert.equal((await recall("after-interruption")).transcript, spoken);
@@ -254,7 +256,7 @@ test("voice reads both projects, yields to speech, announces each status once an
   await t.test("recall retains only five batches and ignores late transcripts for evicted responses", async () => {
     for (let n = 0; n < 4; n++) {
       const id = "batch-" + n;
-      tasks.push({ id, project: "Bravo", title: id, ready: id });
+      tasks.push({ id, project: "Bravo", title: id, event: { id, status: "agent turn finished" } });
       t.mock.timers.tick(3100);
       await flush();
       t.mock.timers.tick(1200);
@@ -800,41 +802,24 @@ test("brief distinguishes a pending question from answered input and commentary"
   ]);
 });
 
-test("Voice groups only completion records for the same task and attempt", () => {
+test("Voice ignores ready receipts before, during and after a task result", () => {
   const task = { id: "count", project: "Demo", title: "Count the letters in Controller" };
-  const event = { id: "primary", status: "agent turn finished", completionAttempt: "one" };
   const ready = { ...task, ready: "one" };
+  const primary = { ...task, event: { id: "primary", status: "agent turn finished", detail: "Controller has 10 letters." } };
   const updates = new VoiceUpdates();
   updates.observe([]);
-  updates.observe([{ ...task, event }, ready]);
-  assert.deepEqual(updates.next().map(update => update.id), ["count:event:primary"]);
+  updates.observe([ready]);
+  assert.deepEqual(updates.next(), []);
+  updates.observe([ready, primary]);
+  updates.observe([primary, ready]);
+  assert.deepEqual(updates.next().map(update => update.detail), [primary.event.detail]);
   updates.delivered(updates.next());
-  updates.observe([ready, { ...task, ready: "two" }, { ...ready, id: "other" },
-    { ...task, event: { id: "blocked:two", transient: true, status: "needs a decision" } }]);
+  const laterApproval = { ...task, ready: "two" };
+  updates.observe([ready, laterApproval]);
+  assert.deepEqual(updates.next(), []);
+  updates.observe([{ ...task, event: { id: "follow-up:one", status: "verifier follow-up" } },
+    { ...task, event: { id: "blocked:two", transient: true, status: "needs a decision" } },
+    { ...primary, id: "other" }]);
   assert.deepEqual(updates.next().map(update => update.id),
-    ["count:ready:two", "other:ready:one", "count:event:blocked:two"]);
-
-  // A completion before the call was never queued. Announce the new approval.
-  const laterCall = new VoiceUpdates();
-  laterCall.observe([{ ...task, event }]);
-  laterCall.observe([ready]);
-  assert.deepEqual(laterCall.next().map(update => update.id), ["count:ready:one"]);
-});
-
-test("an early ready receipt never swallows a later primary answer", () => {
-  const task = { id: "count", project: "Demo", title: "Count the letters in Controller" };
-  const ready = { ...task, ready: "one" };
-  const event = { id: "primary", source: "primary", status: "agent turn finished",
-    completionAttempt: "one", detail: "Controller has 10 letters." };
-  for (const delivered of [false, true]) {
-    const updates = new VoiceUpdates();
-    updates.observe([]);
-    updates.observe([ready]);
-    const early = updates.next();
-    if (delivered) updates.delivered(early);
-    updates.observe([ready, { ...task, event }]);
-    assert.deepEqual(updates.next().map(item => item.detail), [event.detail]);
-    updates.delivered(early);
-    assert.deepEqual(updates.next().map(item => item.detail), [event.detail]);
-  }
+    ["count:event:follow-up:one", "count:event:blocked:two", "other:event:primary"]);
 });

@@ -93,7 +93,7 @@ export async function reportVerification(taskId: string, action: Action, text: s
     recordTurnReport(runtime, {
       taskId, projectId: saved.projectId, worktreeId: saved.worktreeId,
       source: action === "ready" ? "primary" : action === "pass" || action === "fail" ? "reviewer" : "verifier",
-      completionAttempt: action === "ready" || action === "approve" ? saved.verification!.attempt : undefined,
+      approved: action === "approve",
       detail: label + ": " + text,
     });
   }
@@ -145,7 +145,7 @@ async function dispatch(task: Task, work: TaskVerification, cwd: string): Promis
   }
   if (work.stage === "verify" || work.stage === "recheck") {
     prompt += '\nFor approve, append --follow-up "message" only for a new user request or information beyond the result (max 800 characters). ' +
-      "The approval itself is announced once. Your final chat reply does not send another notification. Use blocked for a required decision.";
+      "Approval and its final chat reply do not trigger a Voice announcement. Use blocked for a required decision.";
   }
   if (!notify && target !== task.primarySessionId && !await getSession(cwd, target)) {
     await createUnstartedSession({ id: task.worktreeId, path: cwd },

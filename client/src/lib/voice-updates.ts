@@ -7,14 +7,8 @@ export interface VoiceUpdate extends NonNullable<VoiceTaskState["event"]> {
   pr?: string;
 }
 
-function readyId(taskId: string, attempt: string) {
-  return `${taskId}:ready:${attempt}`;
-}
-
-function updateFor(task: VoiceTaskState): VoiceUpdate | undefined {
-  const base = { taskId: task.id, project: task.project, title: task.title, pr: task.pr };
-  if (task.event) return { ...base, ...task.event, id: `${task.id}:event:${task.event.id}` };
-  if (task.ready) return { ...base, id: readyId(task.id, task.ready), status: "verified ready for review" };
+function updateFor({ id, project, title, pr, event }: VoiceTaskState): VoiceUpdate | undefined {
+  if (event) return { taskId: id, project, title, pr, ...event, id: `${id}:event:${event.id}` };
 }
 
 export class VoiceUpdates {
@@ -30,17 +24,7 @@ export class VoiceUpdates {
     for (const id of this.transient) if (!transient.has(id)) this.seen.delete(id);
     this.transient = transient;
     for (const update of current) {
-      if (this.seen.has(update.id)) continue;
-      if (this.initialized || update.transient) {
-        // A generic approval can never stand in for the primary answer. Replace
-        // a queued fallback and reserve its ID through interruptions and retries.
-        if (update.completionAttempt) {
-          const receipt = readyId(update.taskId, update.completionAttempt);
-          this.pending = this.pending.filter(item => item.id !== receipt);
-          this.seen.add(receipt);
-        }
-        this.pending.push(update);
-      }
+      if ((this.initialized || update.transient) && !this.seen.has(update.id)) this.pending.push(update);
       this.seen.add(update.id);
     }
     this.initialized = true;
