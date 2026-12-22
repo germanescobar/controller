@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 /*
  * Issue #190: `POST /api/projects/:projectId/sessions` is the headless
@@ -111,7 +112,7 @@ async function withSessionStartEnv<T>(
     else process.env.CONTROLLER_HOME = previous;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });
   }
 }
@@ -364,7 +365,7 @@ test("POST /api/projects/:projectId/sessions returns 404 for unknown project", a
     }
     if (previous === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previous;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
   }
 });
 
@@ -1334,6 +1335,10 @@ if (isAppServer) {
   process.exit(1);
 }
 `;
+  // The extensionless script uses `require`. Pin a CommonJS boundary so a
+  // temp dir under an ESM package (`"type": "module"`, e.g. TMPDIR inside
+  // this repo) does not make Node load it as ESM (issue #566).
+  await fs.writeFile(path.join(binDir, "package.json"), JSON.stringify({ type: "commonjs" }));
   await fs.writeFile(path.join(binDir, "codex"), script, { mode: 0o755 });
 }
 

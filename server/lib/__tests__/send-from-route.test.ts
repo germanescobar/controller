@@ -5,6 +5,7 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 /*
  * Issue #351: the cross-session send route
@@ -177,7 +178,7 @@ async function withRoutes<T>(
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
   }
 }
 

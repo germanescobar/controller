@@ -2,6 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 
+// Poll until `check` stops throwing. Fixed sleeps raced React/happy-dom
+// scheduling when the full suite saturated the CPU (issue #566).
+async function eventually(check: () => void, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      check();
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+}
+
 test("list status, acquisition cancellation, retry and successful reconnect", async () => {
   const window = new Window();
   Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, Element: window.Element, Node: window.Node, MutationObserver: window.MutationObserver, requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window), getComputedStyle: window.getComputedStyle.bind(window) });
@@ -21,7 +36,6 @@ test("list status, acquisition cancellation, retry and successful reconnect", as
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
   const click = (label: string) => {
     const button = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label);
     assert.ok(button, label);
@@ -29,13 +43,13 @@ test("list status, acquisition cancellation, retry and successful reconnect", as
   };
   try {
     root.render(<IntegrationsSection />);
-    await settle();
-    assert.match(container.textContent ?? "", /Needs reconnect/);
-    click("Reconnect"); await settle();
-    assert.match(container.textContent ?? "", /Status unavailable/);
-    click("Retry"); await settle();
-    click("Reconnect"); await settle();
-    assert.match(container.textContent ?? "", /Connected/);
+    await eventually(() => assert.match(container.textContent ?? "", /Needs reconnect/));
+    await eventually(() => click("Reconnect"));
+    await eventually(() => assert.match(container.textContent ?? "", /Status unavailable/));
+    await eventually(() => click("Retry"));
+    await eventually(() => assert.match(container.textContent ?? "", /Needs reconnect/));
+    await eventually(() => click("Reconnect"));
+    await eventually(() => assert.match(container.textContent ?? "", /Connected/));
   } finally {
     root.unmount();
     globalThis.fetch = originalFetch;
@@ -64,7 +78,6 @@ test("disconnecting in Edit then cancelling refreshes the list", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
   const click = (label: string) => {
     const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === label || b.title === label);
     assert.ok(button, label);
@@ -72,16 +85,15 @@ test("disconnecting in Edit then cancelling refreshes the list", async () => {
   };
   try {
     root.render(<IntegrationsSection />);
-    await settle();
-    assert.match(container.textContent ?? "", /Connected/);
-    click("Edit connection"); await settle();
-    click("Disconnect"); await settle();
-    assert.equal(connected, false);
+    await eventually(() => assert.match(container.textContent ?? "", /Connected/));
+    await eventually(() => click("Edit connection"));
+    await eventually(() => click("Disconnect"));
+    await eventually(() => assert.equal(connected, false));
     const readsBeforeCancel = listReads;
-    click("Cancel"); await settle();
-    assert.ok(listReads > readsBeforeCancel, "Cancel reloads persisted OAuth changes");
-    assert.match(container.textContent ?? "", /Needs connect/);
-    assert.ok(Array.from(container.querySelectorAll("button")).some((b) => b.textContent === "Connect"));
+    await eventually(() => click("Cancel"));
+    await eventually(() => assert.ok(listReads > readsBeforeCancel, "Cancel reloads persisted OAuth changes"));
+    await eventually(() => assert.match(container.textContent ?? "", /Needs connect/));
+    await eventually(() => assert.ok(Array.from(container.querySelectorAll("button")).some((b) => b.textContent === "Connect")));
   } finally {
     root.unmount();
     globalThis.fetch = originalFetch;

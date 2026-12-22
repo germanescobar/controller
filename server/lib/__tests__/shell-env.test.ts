@@ -48,6 +48,27 @@ test("childProcessEnv strips Controller's internal runtime vars", () => {
   }
 });
 
+test("childProcessEnv drops the launching agent's session identity (issue #566)", () => {
+  const saved = { ...process.env };
+  try {
+    process.env.CONTROLLER_SESSION_ID = "outer-session";
+    process.env.CONTROLLER_TASK_ID = "outer-task";
+    process.env.CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN = "outer-token";
+
+    const inherited = childProcessEnv();
+    assert.equal("CONTROLLER_SESSION_ID" in inherited, false);
+    assert.equal("CONTROLLER_TASK_ID" in inherited, false);
+    assert.equal("CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN" in inherited, false);
+
+    const stamped = childProcessEnv({ CONTROLLER_SESSION_ID: "own-session", CONTROLLER_TASK_ID: "own-task" });
+    assert.equal(stamped.CONTROLLER_SESSION_ID, "own-session");
+    assert.equal(stamped.CONTROLLER_TASK_ID, "own-task");
+    assert.equal("CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN" in stamped, false);
+  } finally {
+    process.env = saved;
+  }
+});
+
 test("childProcessEnv layers extra vars over the cleaned env", () => {
   const saved = { ...process.env };
   try {

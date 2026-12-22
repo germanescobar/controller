@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import express from "express";
 import { localApiGuard } from "../local-request-guard.js";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 test("voice key lifecycle and OpenAI call negotiation stay behind Controller's API guard", async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "controller-voice-"));
@@ -14,7 +15,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   t.after(async () => {
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    await fs.rm(home, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(home, { recursive: true, force: true });
   });
   const { voiceRouter } = await import("../../routes/voice.js");
   const app = express();

@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 /*
  * Issue #386: long CI waits (e.g. `gh pr checks --watch`) trip the
@@ -140,7 +141,7 @@ async function withSessionStartEnv<T>(
     else process.env.AGENT_INACTIVITY_TIMEOUT_MS = previousAgent;
     if (previousPing === undefined) delete process.env.RUN_IDLE_PING_INTERVAL_MS;
     else process.env.RUN_IDLE_PING_INTERVAL_MS = previousPing;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });
   }
 }
@@ -215,6 +216,10 @@ interface InstallFakeAgentOptions {
   grandchildPidFile?: string;
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 /**
  * Stand up a fake `anita` script. The script mirrors the real anita wire
  * format (newline-delimited JSON) but lets the test author pin the timing
@@ -233,8 +238,29 @@ async function installFakeAgent(
   const toolResult = options.toolCall
     ? `printf '%s\\n' '{"type":"tool.result","id":"long-tool","name":"exec","content":"done"}'`
     : "";
+  // The grandchild ignores SIGTERM so only the watchdog's SIGKILL
+  // escalation can reap it. It publishes its PID atomically (tmp + rename)
+  // and the parent keeps the watchdog alive with blank stdout lines until
+  // then: under a loaded parallel run, `node` startup can exceed the 500ms
+  // inactivity window and the group would be killed before the PID exists
+  // (issue #566).
   const grandchild = options.grandchildPidFile
-    ? `node -e 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(options.grandchildPidFile)}, String(process.pid)); setInterval(() => {}, 1000)' &\nwait`
+    ? (() => {
+        const pidFile = options.grandchildPidFile;
+        const program = [
+          'process.on("SIGTERM", () => {});',
+          'const fs = require("node:fs");',
+          "const file = process.argv[1];",
+          'fs.writeFileSync(file + ".tmp", String(process.pid));',
+          'fs.renameSync(file + ".tmp", file);',
+          "setInterval(() => {}, 1000);",
+        ].join(" ");
+        return [
+          `node -e ${shellQuote(program)} ${shellQuote(pidFile)} &`,
+          `for _ in $(seq 1 300); do [ -s ${shellQuote(pidFile)} ] && break; printf '\\n'; sleep 0.1; done`,
+          "wait",
+        ].join("\n");
+      })()
     : "";
   const script = `#!/usr/bin/env bash
 set -e
@@ -644,9 +670,12 @@ test("SSE handler emits run.idle events while the child is alive and quiet (issu
 test("watchdog allows a foreground tool call longer than the idle window (issue #463)", async () => {
   await withSessionStartEnv(
     async ({ binDir }) => {
+      // The window must also cover the agent's own startup before its first
+      // line (over 1s on a loaded parallel run, issue #566); the tool call
+      // stays twice as long as the window.
       await installFakeAgent(binDir, "sess-tool-call", {
         toolCall: true,
-        silentSecondsAfterStart: 3,
+        silentSecondsAfterStart: 5,
       });
     },
     async ({ baseUrl, worktreeId }) => {
@@ -654,7 +683,7 @@ test("watchdog allows a foreground tool call longer than the idle window (issue 
         worktreeId,
         message: "Long tool call",
         provider: "anita",
-        agentInactivityTimeoutMs: "1000",
+        agentInactivityTimeoutMs: "2500",
       });
       const response = await fetch(`${baseUrl}/sessions/stream?${params}`);
       assert.equal(response.status, 200);
@@ -754,23 +783,42 @@ test("watchdog kills an agent's surviving grandchild (issue #463)", async () => 
         worktreeId,
         message: "Grandchild run",
         provider: "anita",
-        agentInactivityTimeoutMs: "500",
+        // Long enough to cover the agent's own startup on a loaded host;
+        // the fixture's keepalive covers the grandchild's startup.
+        agentInactivityTimeoutMs: "2000",
       });
       const response = await fetch(`${baseUrl}/sessions/stream?${params}`);
       assert.equal(response.status, 200);
       const pidFile = path.join(homeDir, "grandchild.pid");
-      for (let attempt = 0; attempt < 30; attempt += 1) {
+      const startDeadline = Date.now() + 30_000;
+      while (Date.now() < startDeadline) {
         try {
           grandchildPid = Number(await fs.readFile(pidFile, "utf8"));
-          break;
+          if (Number.isInteger(grandchildPid) && grandchildPid > 0) break;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          await new Promise((resolve) => setTimeout(resolve, 50));
         }
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      assert.ok(grandchildPid > 0, "grandchild did not start");
+      if (!(grandchildPid > 0)) {
+        assert.fail(`grandchild did not start; stream: ${JSON.stringify(await readSse(response))}`);
+      }
       await readSse(response);
-      await new Promise((resolve) => setTimeout(resolve, 2300));
+      // SIGKILL follows SIGTERM after 2s; poll instead of a fixed sleep so
+      // a loaded machine does not race the escalation timer.
+      const isAlive = () => {
+        try {
+          process.kill(grandchildPid, 0);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+          throw error;
+        }
+      };
+      const killDeadline = Date.now() + 15_000;
+      while (isAlive() && Date.now() < killDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       assert.throws(() => process.kill(grandchildPid, 0), { code: "ESRCH" });
     }
   );

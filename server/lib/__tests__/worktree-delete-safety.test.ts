@@ -7,6 +7,7 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 /*
  * Issue #332: the DELETE /projects/:id/worktrees/:wt route used to call
@@ -113,7 +114,7 @@ async function withDeleteEnv<T>(
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previous === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previous;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
   }
 }
 

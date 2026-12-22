@@ -12,6 +12,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 interface Harness {
   baseUrl: string;
@@ -71,7 +72,7 @@ async function startHarness(label: string): Promise<Harness> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
       else process.env.CONTROLLER_HOME = previousHome;
-      await fs.rm(homeDir, { recursive: true, force: true });
+      if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
     },
   };
 }
@@ -169,7 +170,7 @@ test("worktreeNotFoundPayload stays at the historical shape with no supplied id"
   } finally {
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased()) await fs.rm(homeDir, { recursive: true, force: true });
   }
 });
 
