@@ -542,19 +542,34 @@ test("voice updates snapshot each accepted review and verification report on its
   });
 });
 
-const completionOrders = ["primary first", "approval first", "primary cancelled", "additional verifier request"] as const;
-for (const order of completionOrders) {
-  test(`Voice completion with ${order}`, async () => {
-    await checkCompletionOrder(order);
-  });
+interface CompletionScenario {
+  name: string;
+  order: "primary first" | "approval first" | "primary cancelled";
+  followUp?: string;
+  reply?: string;
 }
 
-async function checkCompletionOrder(order: typeof completionOrders[number]) {
+const completionScenarios: CompletionScenario[] = [
+  { name: "primary first", order: "primary first" },
+  { name: "approval first", order: "approval first", followUp: "Which word should I count next?" },
+  { name: "primary cancelled", order: "primary cancelled" },
+  { name: "additional verifier request", order: "primary first", followUp: "Publishing is blocked. Please choose a destination." },
+  { name: "paraphrased approval", order: "primary first", reply: "I confirmed that Controller has 10 letters." },
+  { name: "mixed reply", order: "primary first", followUp: "I need you to confirm the spelling.",
+    reply: "I verified and approved the count, and I need you to confirm the spelling." },
+];
+
+for (const scenario of completionScenarios) {
+  test(`Voice completion with ${scenario.name}`, () => checkCompletionOrder(scenario));
+}
+
+async function checkCompletionOrder({ name, order, followUp, reply }: CompletionScenario) {
   const { execFileSync } = await import("node:child_process");
   const { withTaskFixture } = await import("./task-fixtures.js");
-  const { createTask } = await import("../tasks.js");
+  const { createTask, mutateTask } = await import("../tasks.js");
   const { reportVerification } = await import("../task-verification.js");
   const { createTurnRecorder, markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+  const { tasksRouter } = await import("../../routes/tasks.js");
   const { voiceRouter } = await import("../../routes/voice.js");
   const { VoiceUpdates } = await import("../../../client/src/lib/voice-updates.js");
   await withTaskFixture([{ id: "feature", name: "feature", isMain: false }], async fixture => {
@@ -563,11 +578,13 @@ async function checkCompletionOrder(order: typeof completionOrders[number]) {
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
       "commit", "--allow-empty", "-qm", "fixture"], { cwd });
     const scope = { projectId: fixture.projectId, worktreeId: "feature" };
-    const primary = "count-" + order.replace(" ", "-");
+    const primary = "count-" + name.replaceAll(" ", "-");
     const sessions = [primary];
     const task = await createTask({ ...scope, primarySessionId: primary, title: "Count the letters in Controller",
       description: "", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
     const app = express();
+    app.use(express.json());
+    app.use("/api", tasksRouter);
     app.use("/voice", voiceRouter);
     const server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.once("listening", resolve));
@@ -591,18 +608,30 @@ async function checkCompletionOrder(order: typeof completionOrders[number]) {
       sessions.push(verifierId);
       const approve = async () => {
         markSessionActive(verifierId, { metadata: scope });
-        await reportVerification(task.id, "approve", "Verified ten letters", verifierId, attempt);
+        const post = (body: object) => fetch(`http://127.0.0.1:${port}/api/tasks/${task.id}/verification`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "approve", sessionId: verifierId, attempt, text: "Verified ten letters", ...body }),
+        });
+        if (name === "mixed reply") {
+          for (const invalid of [42, " ", "x".repeat(801)]) {
+            assert.equal((await post({ followUp: invalid })).status, 400);
+          }
+          assert.equal((await post({ action: "revise", followUp })).status, 400);
+        }
+        const response = await post({ followUp });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).followUp, followUp);
         await poll();
-        assert.deepEqual(updates.next(), []);
-        const approval = "I verified and approved the count of 10 letters in “Controller.”";
-        const extra = order === "approval first" ? "Which word should I count next?"
-          : order === "additional verifier request" ? "Publishing is blocked. Please choose a destination." : "";
-        finish(verifierId, extra ? approval + " " + extra : approval);
-        await poll();
-        if (extra) {
-          assert.deepEqual(updates.next().map(update => update.detail), [extra]);
+        if (followUp) {
+          assert.deepEqual(updates.next().map(({ id, detail }) => ({ id, detail })), [
+            { id: task.id + ":event:follow-up:" + attempt, detail: followUp },
+          ]);
           updates.delivered(updates.next());
         }
+        assert.deepEqual(updates.next(), []);
+        const approval = "I verified and approved the count of 10 letters in “Controller.”";
+        finish(verifierId, reply ?? [approval, followUp].filter(Boolean).join(" "));
+        await poll();
         assert.deepEqual(updates.next(), []);
       };
       const approvalFirst = order === "approval first" || order === "primary cancelled";
@@ -627,6 +656,9 @@ async function checkCompletionOrder(order: typeof completionOrders[number]) {
       await poll();
       assert.deepEqual(updates.next().map(update => update.detail), ["Which word should I count next?"]);
     } finally {
+      // Wait for the verification route's background dispatch to release
+      // the task lock before the fixture removes its Git worktree.
+      await mutateTask(task.id, () => false);
       for (const id of sessions) clearSessionRuntime(id);
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

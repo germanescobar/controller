@@ -26,12 +26,16 @@ export interface TaskVerification {
   review?: { passed: boolean; findings: string };
   stage: "verify" | "review" | "recheck" | "revise" | "approved" | "blocked";
   findings?: string;
+  followUp?: string;
   dispatched?: boolean;
 }
 
 /** The persisted task record (`<controllerHome>/tasks/<taskId>.json`). */
 export interface Task {
-  statusTransitions?: Array<{ kind: "ready" | "done"; id: string }>;
+  statusTransitions?: Array<
+    | { kind: "ready" | "done"; id: string }
+    | { kind: "follow-up"; id: string; sessionId: string; detail: string }
+  >;
   id: string;
   projectId: string;
   worktreeId: string;

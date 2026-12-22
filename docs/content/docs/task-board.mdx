@@ -53,8 +53,7 @@ sessions:
 
 During a Voice call, once Voice queues a task completion, approval of that
 same attempt won’t trigger another spoken announcement. If verification finishes
-first, Voice waits for the primary agent’s answer. A separate request from the
-verifier can still be announced. The coordinator still
+first, Voice waits for the primary agent’s answer. The coordinator still
 posts the review update in chat. You can ask Voice to repeat the last played
 notification.
 
@@ -136,6 +135,12 @@ controller sessions start --task <taskId> "Review the PR"
 `self` resolves to the task of the calling session. A task's agent can keep its
 description up to date, record its PR, mark itself done once the work is
 verified, and spawn child tasks for separate work.
+
+When approving a task, a verifier can send a separate follow-up with
+`controller tasks verify self approve <attempt> "<findings>" --follow-up "<message>"`.
+Voice announces the follow-up once during an active call. Include only new
+information or a request (up to 800 characters). The verifier’s final chat
+reply stays in chat. Use `blocked` if a decision is required before approval.
 
 Task cards and sidebar task rows show their location as **Project / worktree**.
 

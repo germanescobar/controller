@@ -9,7 +9,6 @@ import { listTasks, taskStatusTransitions } from "../lib/tasks.js";
 import { ensureTasksBackfilled } from "../lib/task-backfill.js";
 import { readCoordinatorReply, stopWatchingCoordinator } from "../lib/voice-replies.js";
 import { confirmVoiceAction, prepareVoiceAction } from "../lib/voice-actions.js";
-import { approvalFollowUp } from "../lib/verification-reply.js";
 import { getSessionRuntime, pendingPrimaryAttempt, recentSessionTurns } from "../lib/session-runtime.js";
 import { getWorktree } from "../lib/worktrees.js";
 import { taskPullRequest } from "../lib/task-views.js";
@@ -106,7 +105,8 @@ voiceRouter.get("/updates", async (_req, res) => {
     // Verification can finish while the implementation is still composing its
     // answer. Release the durable fallback on any terminal event, even cancellation.
     const pending = pendingPrimaryAttempt(task.primarySessionId, task.id);
-    const transitions = taskStatusTransitions(task).filter(({ kind, id }) => kind === "ready" && id !== pending);
+    const transitions = taskStatusTransitions(task).filter(({ kind, id }) =>
+      kind === "follow-up" || (kind === "ready" && id !== pending));
     const taskTurns = task.doneAt ? [] : turns.filter(({ sessionId, scope }) =>
       task.sessionIds.includes(sessionId) &&
       (!scope || (scope.projectId === task.projectId && scope.worktreeId === task.worktreeId)));
@@ -139,13 +139,9 @@ voiceRouter.get("/updates", async (_req, res) => {
       ...taskTurns.flatMap(({ id, status, sessionId, provider, detail, report }) => {
         const recorded = report?.taskId === task.id && report.projectId === task.projectId &&
           report.worktreeId === task.worktreeId ? report : undefined;
-        if (recorded?.source === "verifier" && recorded.completionAttempt) {
-          // The ready transition already represents this approval. Keep any
-          // separate final message under its own turn ID.
-          const extra = approvalFollowUp(detail);
-          if (!extra) return [];
-          return { ...base, event: { id, status, sessionId, provider, source: recorded.source, detail: extra } };
-        }
+        // Approval and any follow-up have their own durable events. The
+        // approving turn's free-form final reply belongs to chat only.
+        if (recorded?.source === "verifier" && recorded.completionAttempt) return [];
         const includeReport = recorded && recorded.source !== "primary" && detail;
         return { ...base, event: {
           id, status, sessionId, provider, source: recorded?.source ?? voiceSessionRole(task, sessionId),
@@ -153,7 +149,10 @@ voiceRouter.get("/updates", async (_req, res) => {
           detail: includeReport ? recorded.detail + "\nFinal reply: " + detail : detail ?? recorded?.detail,
         } };
       }),
-      ...transitions.map(({ id }) => ({ ...base, ready: id })),
+      ...transitions.map(transition => transition.kind === "follow-up" ? { ...base, event: {
+        id: `follow-up:${transition.id}`, status: "verifier follow-up", source: "verifier",
+        sessionId: transition.sessionId, detail: transition.detail,
+      } } : { ...base, ready: transition.id }),
       ...attention.map((event) => ({ ...base, event })),
     ];
   }));
