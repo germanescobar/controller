@@ -209,7 +209,7 @@ export function recordTurnReport(runtime: SessionRuntimeState, report: VoiceRepo
 // Terminal events are omitted from transcripts. Keep a bounded replay window
 // for active calls, including short runs that start and end between polls.
 const recentTurns: Array<{
-  sessionId: string; id: string; status: string; scope?: SessionRuntimeMetadata; detail?: string; report?: VoiceReport;
+  sessionId: string; provider?: string; id: string; status: string; scope?: SessionRuntimeMetadata; detail?: string; report?: VoiceReport;
 }> = [];
 export function recentSessionTurns() {
   return recentTurns.slice();
@@ -227,7 +227,7 @@ export function createTurnRecorder(provider: string, scope: SessionRuntimeMetada
     if (event.type === "tool.call" || event.type === "tool.result" ||
         event.type === "run.started" || event.type === "run.cancelled" ||
         event.type === "user.input_requested" || event.type === "tool.approval_requested") reply = "";
-    recordSessionAttentionEvent(sessionId, event, scope, reply);
+    recordSessionAttentionEvent(sessionId, event, scope, reply, provider);
     if (event.type === "run.completed" || event.type === "run.failed") reply = "";
   };
 }
@@ -237,6 +237,7 @@ export function recordSessionAttentionEvent(
   event: AgentStreamEvent,
   scope?: SessionRuntimeMetadata,
   reply?: string,
+  provider?: string,
 ) {
   if (event.type === "run.cancelled" || event.type === "run.completed" || event.type === "run.failed") {
     const runtime = getSessionRuntime(sessionId);
@@ -245,7 +246,7 @@ export function recordSessionAttentionEvent(
     if (event.type === "run.cancelled") return;
     const completed = event.type === "run.completed" && event.status === "completed";
     recentTurns.push({
-      sessionId, id: randomUUID(), scope,
+      sessionId, provider: provider ?? runtime.provider, id: randomUUID(), scope,
       detail: completed ? reply || undefined : undefined,
       report: completed ? report : undefined,
       status: event.type === "run.failed" ? "agent turn failed"
