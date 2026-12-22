@@ -65,6 +65,7 @@ import { recoverStagedSkillBackups } from "./lib/unified-skills.js";
 import { ensureMemoryDirs } from "./lib/memory.js";
 import {
   installControllerCli,
+  checkInstalledControllerCli,
   controllerCliInstalledPath,
   setBoundServerPort,
   writeControllerRuntimeFile,
@@ -363,6 +364,12 @@ async function start(): Promise<void> {
   try {
     await installControllerCli();
     console.log(`controller CLI ready at ${controllerCliInstalledPath()}`);
+    // Prove agents can run it with the PATH a GUI-launched app inherits
+    // (issue #565). Off the startup path: the result only feeds diagnostics.
+    void checkInstalledControllerCli().then((check) => {
+      if (check.ok) console.log(`controller CLI self-check passed (runtime: ${check.runtime})`);
+      else console.error(`controller CLI self-check failed: ${check.error}\n${check.remediation}`);
+    });
   } catch (error) {
     console.error("Failed to install controller CLI:", error);
   }
