@@ -753,6 +753,14 @@ test("checkInstalledControllerCli reports an actionable failure", async () => {
 });
 
 /**
+ * Published runtime copies in the AppImage cache. On flock hosts (Linux) the
+ * launcher keeps a persistent `.lock` file there, which is not a copy.
+ */
+async function cacheEntries(cacheDir: string): Promise<string[]> {
+  return (await fs.readdir(cacheDir)).filter((name) => name !== ".lock");
+}
+
+/**
  * A stand-in `.AppImage`: like the real runtime in extract-and-run mode it
  * prints every extracted path to stdout, and `--appimage-extract` writes
  * `squashfs-root/<exe>` (here a wrapper around the test's `node`). Running
@@ -812,12 +820,12 @@ test("the AppImage fallback extracts once and keeps CLI stdout machine-readable"
     assert.equal((await fs.readFile(appImage.extractions, "utf-8")).trim().split("\n").length, 1, "extracted once");
 
     // A replaced AppImage (new size/mtime) is re-extracted; the stale copy is dropped.
-    const stale = await fs.readdir(cacheDir);
+    const stale = await cacheEntries(cacheDir);
     await fs.appendFile(appImage.file, "# v2\n");
     await fs.utimes(appImage.file, new Date(), new Date(Date.now() + 5_000));
     const updated = await runCli(launcher, ["--runtime"], env);
     assert.equal(updated.code, 0, updated.stderr);
-    const current = await fs.readdir(cacheDir);
+    const current = await cacheEntries(cacheDir);
     assert.equal(current.length, 1);
     assert.notDeepEqual(current, stale);
 
@@ -871,7 +879,7 @@ test("concurrent cold starts publish a single AppImage extraction", async () => 
       assert.deepEqual(JSON.parse(run.stdout), { argv: ["call", String(index)] });
     });
     assert.equal((await fs.readFile(extractions, "utf-8")).trim().split("\n").length, 1, "extracted once");
-    const entries = (await fs.readdir(cacheDir)).filter((name) => name !== ".lock");
+    const entries = await cacheEntries(cacheDir);
     assert.equal(entries.length, 1, `one published copy, got ${entries.join(", ")}`);
     assert.deepEqual(await fs.readdir(path.join(cacheDir, entries[0])), ["squashfs-root"], "no nested staging copy");
   } finally {
@@ -893,7 +901,7 @@ test(
       assert.equal(run.code, 0, run.stderr);
       assert.deepEqual(JSON.parse(run.stdout), { argv: ["after", "crash"] });
       assert.equal((await fs.readFile(extractions, "utf-8")).trim().split("\n").length, 1);
-      assert.deepEqual((await fs.readdir(cacheDir)).length, 1, "lock released and one copy published");
+      assert.equal((await cacheEntries(cacheDir)).length, 1, "lock released and one copy published");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
