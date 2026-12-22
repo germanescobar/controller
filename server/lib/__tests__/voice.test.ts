@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import express from "express";
+import type { VoiceTaskState } from "../../../shared/voice.js";
 import { localApiGuard } from "../local-request-guard.js";
 import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
@@ -224,16 +225,17 @@ test("voice reads archived worktree history and ignores task status transitions"
         assert.ok(commentary && !Array.isArray(commentary));
         primary("history", commentary);
         primary("history", finish);
-        const reported = await get("/voice/updates");
-        assert.deepEqual(reported.flatMap(({ event }: { event?: { status: string; source?: string; detail?: string } }) =>
-          event?.status === "agent turn finished" ? [[event.source, event.detail]] : []), [
-          ["primary", undefined], ["primary", "Implemented migration."],
-          ["reviewer", "Missing rollback.\nWhich window should we use?"], ["primary", undefined], ["primary", undefined],
+        primary("history", { ...finish, status: "max_iterations" });
+        primary("history", { type: "run.failed", sessionId: "history", timestamp: finish.timestamp, error: "Failed" });
+        const reported: VoiceTaskState[] = await get("/voice/updates");
+        assert.deepEqual(reported.map(({ event }) => [event?.source, event?.detail, event?.status]), [
+          ["primary", "Implemented migration.", undefined],
+          ["reviewer", "Missing rollback.\nWhich window should we use?", undefined],
+          ["primary", undefined, "stopped early"],
+          ["primary", undefined, "failed"],
+          ["primary", undefined, "agent needs your input"],
         ]);
-        assert.equal(reported.find((row: { event?: { status: string } }) =>
-          row.event?.status === "agent turn finished").doneAt, undefined);
-        assert.ok(reported.some((row: { event?: { status: string } }) => row.event?.status === "agent needs your input"));
-        assert.ok(reported.every((row: { pr: string }) => row.pr === "no linked PR"));
+        assert.ok(reported.every(row => row.pr === "no linked PR" && !("doneAt" in row)));
         await markTaskDone(task.id);
         recordSessionAttentionEvent("history", {
           type: "run.completed", status: "completed", sessionId: "history", stopReason: "completed",
@@ -521,17 +523,16 @@ test("voice updates snapshot each accepted review and verification report on its
       const port = (server.address() as { port: number }).port;
       const rows = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
       const events = rows.filter((row: { id: string }) => row.id === task.id).map((row: { event: object }) => row.event);
-      assert.equal(events.length, 3);
+      assert.equal(events.length, 2);
       assert.equal(events[0].sessionId, reviewerId);
       assert.equal(events[0].provider, "codex");
       assert.equal(events[1].sessionId, verifierId);
       assert.equal(events[1].provider, "claude");
       assert.equal(events[0].source, "reviewer");
-      assert.equal(events[0].status, "agent turn finished");
+      assert.equal(events[0].status, undefined);
       assert.match(events[0].detail, /Review failed.*Missing rollback/);
       assert.equal(events[1].source, "verifier");
       assert.match(events[1].detail, /Revision requested.*Add recovery tests.*Sent back for changes/s);
-      assert.equal(events[2].detail, undefined);
     } finally {
       clearSessionRuntime(reviewerId);
       clearSessionRuntime(verifierId);
@@ -647,6 +648,7 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
       const first = updates.next();
       assert.equal(first.length, 1);
       assert.equal(first[0].detail, "Controller has 10 letters.");
+      assert.equal(first[0].status, undefined);
       updates.delivered(first);
       if (!approvalFirst) await approve();
       markSessionActive(primary, { metadata: scope });

@@ -136,7 +136,7 @@ voiceRouter.get("/updates", async (_req, res) => {
         const recorded = report?.taskId === task.id && report.projectId === task.projectId &&
           report.worktreeId === task.worktreeId ? report : undefined;
         // An approval stays in chat. Explicit follow-ups have their own event IDs.
-        if (recorded?.approved) return [];
+        if (recorded?.approved || (!status && !detail && !recorded)) return [];
         const includeReport = recorded && recorded.source !== "primary" && detail;
         return { ...base, event: {
           id, status, sessionId, provider, source: recorded?.source ?? voiceSessionRole(task, sessionId),
@@ -144,7 +144,7 @@ voiceRouter.get("/updates", async (_req, res) => {
         } };
       }),
       ...followUps.map(({ id, sessionId, detail }) => ({ ...base, event: {
-        id: `follow-up:${id}`, status: "verifier follow-up", source: "verifier", sessionId, detail,
+        id: `follow-up:${id}`, source: "verifier", sessionId, detail,
       } })),
       ...attention.map((event) => ({ ...base, event })),
     ];

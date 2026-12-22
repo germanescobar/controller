@@ -209,7 +209,7 @@ export function recordTurnReport(runtime: SessionRuntimeState, report: VoiceRepo
 // Terminal events are omitted from transcripts. Keep a bounded replay window
 // for active calls, including short runs that start and end between polls.
 const recentTurns: Array<{
-  sessionId: string; provider?: string; id: string; status: string; scope?: SessionRuntimeMetadata; detail?: string; report?: VoiceReport;
+  sessionId: string; provider?: string; id: string; status?: "failed" | "stopped early"; scope?: SessionRuntimeMetadata; detail?: string; report?: VoiceReport;
 }> = [];
 export function recentSessionTurns() {
   return recentTurns.slice();
@@ -245,12 +245,12 @@ export function recordSessionAttentionEvent(
     turnReports.delete(runtime);
     if (event.type === "run.cancelled") return;
     const completed = event.type === "run.completed" && event.status === "completed";
+    if (completed && !reply && !report) return;
     recentTurns.push({
       sessionId, provider: provider ?? runtime.provider, id: randomUUID(), scope,
       detail: completed ? reply || undefined : undefined,
       report: completed ? report : undefined,
-      status: event.type === "run.failed" ? "agent turn failed"
-        : event.status === "completed" ? "agent turn finished" : "agent turn stopped early",
+      status: completed ? undefined : event.type === "run.failed" ? "failed" : "stopped early",
     });
     if (recentTurns.length > 256) recentTurns.shift();
   }
