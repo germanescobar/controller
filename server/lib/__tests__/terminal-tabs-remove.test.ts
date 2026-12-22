@@ -6,6 +6,8 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { existsSync } from "node:fs";
+import { shellQuote } from "../shell-env.js";
 
 /*
  * Issue #296: when the user closes a terminal tab, the underlying tmux
@@ -367,8 +369,11 @@ test("HTTP worktree deletion tears down terminals without a websocket", async ()
     await runGit(worktreePath, ["worktree", "add", "-b", "feature", checkout]);
     const worktree = await addWorktree({ projectId, name: "feature", path: checkout, branch: "feature", isMain: false });
     const key = `${projectId}:${worktree.id}:server`;
+    // Written by a shell builtin right before `sleep`, so no other foreground
+    // job (such as shell init helpers) can run after it appears.
+    const started = path.join(path.dirname(checkout), "feature-sleep-started");
     try {
-      ptyManager.runCommand(key, checkout, "sleep 600");
+      ptyManager.runCommand(key, checkout, `: > ${shellQuote(started)}; sleep 600`);
       await setTerminalTabs(projectId, worktree.id, [{ id: "server", label: "Server" }]);
       await fs.writeFile(path.join(checkout, "dirty"), "keep");
       const refused = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}`, { method: "DELETE" });
@@ -377,8 +382,9 @@ test("HTTP worktree deletion tears down terminals without a websocket", async ()
       await fs.rm(path.join(checkout, "dirty"));
       // A foreground command blocks even a forced delete. Wait for the shell
       // to actually start it: a slow interactive shell used to let this test
-      // pass only because `sleep` had not started yet (issue #566).
-      await waitUntil(() => ptyManager.isCommandRunning(key), "sleep to start");
+      // pass only because `sleep` had not started yet, and zsh init helpers
+      // briefly look like a foreground job before it (issue #566).
+      await waitUntil(() => existsSync(started) && ptyManager.isCommandRunning(key), "sleep to start");
       const busy = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}?force=1`, { method: "DELETE" });
       assert.equal(busy.status, 409);
       assert.deepEqual((await busy.json()).runningTerminalIds, ["server"]);
@@ -389,7 +395,11 @@ test("HTTP worktree deletion tears down terminals without a websocket", async ()
       const removed = await fetch(`${baseUrl}/${projectId}/worktrees/${worktree.id}?force=1`, { method: "DELETE" });
       assert.equal(removed.status, 200, await removed.text());
       assert.equal(ptyManager.isLive(key), false);
-    } finally { ptyManager.kill(key); await fs.rm(checkout, { recursive: true, force: true }); }
+    } finally {
+      ptyManager.kill(key);
+      await fs.rm(checkout, { recursive: true, force: true });
+      await fs.rm(started, { force: true });
+    }
   });
 });
 

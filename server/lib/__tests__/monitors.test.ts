@@ -31,10 +31,12 @@ function withTempHome(run: (home: string) => Promise<void>): Promise<void> {
   return run(dir).finally(() => {
     if (original === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = original;
-    rmSync(dir, { recursive: true, force: true });
     // Make sure no monitors survive across tests — important when the
     // spawned shell out-lives the temp home.
     stopAllMonitors();
+    // A monitor's final event can still be landing in the home; retry
+    // ENOTEMPTY instead of failing the test on teardown (issue #566).
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 }
 

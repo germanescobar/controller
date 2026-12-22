@@ -34,6 +34,10 @@ import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 const run = promisify(execFile);
 
+// Session runtimes and queue locks live in this process, so a session id
+// shared across tests lets one hung turn fail every later test (issue #566).
+let dispatchEnvCount = 0;
+
 async function withDispatchEnv(
   exercise: (env: {
     baseUrl: string;
@@ -51,7 +55,7 @@ async function withDispatchEnv(
   process.env.PATH = `${path.join(home, "bin")}${path.delimiter}${previousPath ?? ""}`;
   const projectPath = path.join(home, "source");
   const projectId = "dispatch-project";
-  const sessionId = "dispatch-target";
+  const sessionId = `dispatch-target-${++dispatchEnvCount}`;
   const startsFile = path.join(home, "starts.txt");
   await fs.mkdir(projectPath, { recursive: true });
   await fs.mkdir(path.join(home, "bin"));
@@ -126,7 +130,7 @@ async function queueDiagnostics(projectPath: string, sessionId: string, startsFi
     runtime: { active: runtime.active, submissionId: runtime.submissionId },
     liveLease: await settle(() => hasLiveSessionRunLease(sessionId)),
     queue: await settle(async () => (await listQueue(sessionId)).map((item) => ({
-      origin: item.origin, text: item.text.slice(0, 80), submissionId: item.submissionId, claim: item.claim,
+      id: item.id, origin: item.origin, text: item.text.slice(0, 80), submissionId: item.submissionId, claim: item.claim,
       retryAfter: item.retryAfter, verificationFailure: item.verification?.failure,
     }))),
     queueFiles: await settle(() => fs.readdir(sessionQueuesDir())),
@@ -360,7 +364,7 @@ for (const reason of ["cancelled", "user_input"] as const) {
   test(`${reason} pauses queued work until an explicit resume`, async () => {
     await withDispatchEnv(async (env) => {
       const firstEvent = reason === "cancelled"
-        ? "{\"type\":\"run.cancelled\",\"sessionId\":\"dispatch-target\",\"reason\":\"user_interrupt\"}"
+        ? JSON.stringify({ type: "run.cancelled", sessionId: env.sessionId, reason: "user_interrupt" })
         : "{\"type\":\"user.input_requested\",\"id\":\"request-1\",\"questions\":[]}";
       await fs.writeFile(path.join(path.dirname(env.startsFile), "bin", "anita"), `#!/usr/bin/env bash
 set -e

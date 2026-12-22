@@ -18,8 +18,8 @@
     "migrate-home": "tsx scripts/migrate-controller-home.ts",
     "package:electron": "npm run build && electron-builder --dir && node electron/resign-mac.mjs",
     "package:electron:dist": "npm run build && electron-builder --mac --linux && node electron/resign-mac.mjs",
-    "test": "node --import tsx --import ./scripts/test-setup.mjs --test --test-timeout=120000 --test-force-exit 'shared/**/*.test.ts' 'server/lib/__tests__/**/*.test.ts' 'client/src/lib/**/*.test.ts' 'client/src/components/__tests__/**/*.test.tsx' 'cli/__tests__/**/*.test.mjs'",
-    "test:serial": "node --import tsx --import ./scripts/test-setup.mjs --test --test-timeout=120000 --test-force-exit --test-concurrency=1 'shared/**/*.test.ts' 'server/lib/__tests__/**/*.test.ts' 'client/src/lib/**/*.test.ts' 'client/src/components/__tests__/**/*.test.tsx' 'cli/__tests__/**/*.test.mjs'"
+    "test": "node --import tsx --import ./scripts/test-setup.mjs --test --test-timeout=120000 'shared/**/*.test.ts' 'server/lib/__tests__/**/*.test.ts' 'client/src/lib/**/*.test.ts' 'client/src/components/__tests__/**/*.test.tsx' 'cli/__tests__/**/*.test.mjs'",
+    "test:serial": "node --import tsx --import ./scripts/test-setup.mjs --test --test-timeout=120000 --test-concurrency=1 'shared/**/*.test.ts' 'server/lib/__tests__/**/*.test.ts' 'client/src/lib/**/*.test.ts' 'client/src/components/__tests__/**/*.test.tsx' 'cli/__tests__/**/*.test.mjs'"
   },
   "build": {
     "appId": "com.germanescobar.controller",
