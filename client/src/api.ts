@@ -1775,20 +1775,22 @@ export async function fetchBranches(
 
 export async function fetchGitDiff(
   projectId: string,
-  worktreeId?: string
+  worktreeId?: string,
+  signal?: AbortSignal,
 ): Promise<{ diff: string }> {
   const params = worktreeId ? `?worktreeId=${encodeURIComponent(worktreeId)}` : "";
-  const res = await fetch(`${BASE}/projects/${projectId}/git/diff${params}`);
+  const res = await fetch(`${BASE}/projects/${projectId}/git/diff${params}`, { signal });
   await throwIfNotOk(res, "Failed to fetch diff");
   return res.json();
 }
 
 export async function fetchBranchDiff(
   projectId: string,
-  worktreeId?: string
+  worktreeId?: string,
+  signal?: AbortSignal,
 ): Promise<{ diff: string }> {
   const params = worktreeId ? `?worktreeId=${encodeURIComponent(worktreeId)}` : "";
-  const res = await fetch(`${BASE}/projects/${projectId}/git/branch-diff${params}`);
+  const res = await fetch(`${BASE}/projects/${projectId}/git/branch-diff${params}`, { signal });
   await throwIfNotOk(res, "Failed to fetch branch diff");
   return res.json();
 }
