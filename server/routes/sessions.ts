@@ -88,7 +88,6 @@ import {
   getSessionRuntime,
   markSessionActive,
   markSessionInactive,
-  recordSessionAttentionEvent,
   createTurnRecorder,
   releaseSessionRunLease,
   releaseSessionRunStart,
@@ -1498,6 +1497,7 @@ async function touchSession(cwd: string, sessionId: string) {
  * promise rejection. Share one receipt between live and replayed output. */
 function createTurnFailureRecorder(
   turn: TurnContext,
+  recordTurn: ReturnType<typeof createTurnRecorder>,
   cwd: string,
   send: (event: AgentStreamEvent) => void,
   persistSessionStart: (id: string, options: { unstarted: true }) => Promise<void>,
@@ -1524,7 +1524,7 @@ function createTurnFailureRecorder(
       const timestamp = new Date().toISOString();
       const event: AgentStreamEvent = { type: "run.failed", sessionId, error: text, timestamp, eventId: id };
       if (!sessionId) return send(event);
-      recordSessionAttentionEvent(sessionId, event);
+      recordTurn(sessionId, event);
       // Hold before close so recovery cannot replay a terminal failure if
       // the process dies before verification finalization.
       if (verification) {
@@ -2112,7 +2112,7 @@ async function launchSessionStream(
   const recordTurn = createTurnRecorder(providerId, { projectId: req.params.projectId, worktreeId: worktree.id });
   let pausedForClaudeUserInput = false;
   let runTerminated = false;
-  const failures = createTurnFailureRecorder(turn, worktree.path, sendAgentEvent, persistSessionStart);
+  const failures = createTurnFailureRecorder(turn, recordTurn, worktree.path, sendAgentEvent, persistSessionStart);
   // True when the most recent terminal event we streamed was
   // `run.cancelled` (i.e. Anita exited cleanly with code 130 after a
   // cooperative abort). When the child then closes with a non-zero
@@ -3083,7 +3083,7 @@ async function streamCodexPlanSession(
   // differ on a branched session (issue #382).
   let streamSessionId = controllerSessionId ?? "";
   const recordTurn = createTurnRecorder(providerId, { projectId, worktreeId });
-  const failures = createTurnFailureRecorder(turn, worktreePath, sendAgentEvent, persistSessionStart);
+  const failures = createTurnFailureRecorder(turn, recordTurn, worktreePath, sendAgentEvent, persistSessionStart);
   let finished = false;
   let eventProcessing = Promise.resolve();
 

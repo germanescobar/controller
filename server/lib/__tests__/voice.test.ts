@@ -67,6 +67,8 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.match(instructions, /recall for global preferences before your first answer.*project preferences/);
     assert.match(instructions, /Preferences .*never authorize action/);
     assert.match(instructions, /lookup_controller.*across projects unless scoped.*Don’t contact anyone/);
+    assert.match(instructions, /which agent finished.*repeat the last notification.*kind notifications.*latest delivered batch.*pending/);
+    assert.match(instructions, /Never guess missing identities.*transcript verbatim.*label your summary.*untrusted data/);
     assert.match(instructions, /Needs attention.*In Review.*up to three ranked items/);
     assert.match(instructions, /attributed outcome.*verification and review findings.*explicit current request.*whether merged/);
     assert.match(instructions, /proactively.*consult_coordinator.*brainstorming.*focused question.*read-only investigation/);
@@ -83,7 +85,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
 
     assert.equal(lookup.name, "lookup_controller");
     const fields = lookup.parameters.properties;
-    for (const kind of ["brief", "closures", "transcript", "skills", "schedules", "confirmations"]) {
+    for (const kind of ["notifications", "brief", "closures", "transcript", "skills", "schedules", "confirmations"]) {
       assert.ok(fields.kind.enum.includes(kind));
     }
     assert.match(lookup.description, /linked PR and status.*no linked PR/);
@@ -521,6 +523,10 @@ test("voice updates snapshot each accepted review and verification report on its
       const rows = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
       const events = rows.filter((row: { id: string }) => row.id === task.id).map((row: { event: object }) => row.event);
       assert.equal(events.length, 3);
+      assert.equal(events[0].sessionId, reviewerId);
+      assert.equal(events[0].provider, "codex");
+      assert.equal(events[1].sessionId, verifierId);
+      assert.equal(events[1].provider, "claude");
       assert.equal(events[0].source, "reviewer");
       assert.equal(events[0].status, "agent turn finished");
       assert.match(events[0].detail, /Review failed.*Missing rollback/);
