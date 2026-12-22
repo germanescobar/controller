@@ -258,7 +258,7 @@ const USAGE = `Usage:
       [--name <worktree-name> | --worktree <worktreeId|self>] [--json]
   controller tasks comment <taskId|self> <message>
   controller tasks ready <taskId|self> <evidence>
-  controller tasks verify <taskId|self> <review|pass|fail|approve|revise|blocked> <attempt> <findings>
+  controller tasks verify <taskId|self> <review|pass|fail|approve|revise|blocked> <attempt> <findings> [--follow-up <message> (approve only)]
   controller tasks show <taskId|self> [--json]
   controller tasks update <taskId|self> [--title <title>] [--description <text|@file>] [--pr-url <url>]
   controller tasks done <taskId>
@@ -1024,9 +1024,13 @@ export function parseTasks(argv) {
     case "ready":
       if (args.length !== 2) fail("Usage: tasks ready <task|self> <evidence>");
       return { action: "verification", taskRef: args[0], decision: "ready", message: args[1] };
-    case "verify":
-      if (args.length !== 4) fail("Usage: tasks verify <task|self> <action> <attempt> <findings>");
-      return { action: "verification", taskRef: args[0], decision: args[1], attempt: args[2], message: args[3] };
+    case "verify": {
+      const [taskRef, decision, attempt, message, flag, followUp] = args;
+      if (args.length !== 4 && !(args.length === 6 && decision === "approve" && flag === "--follow-up" && followUp.trim())) {
+        fail("Usage: tasks verify <task|self> <action> <attempt> <findings> [--follow-up <message> (approve only)]");
+      }
+      return { action: "verification", taskRef, decision, attempt, message, ...(followUp && { followUp }) };
+    }
     case "comment": {
       if (args.length !== 2) fail("Usage: tasks comment <task|self> <message>");
       return { action: "comment", taskRef: args[0], message: args[1] };
@@ -1113,7 +1117,7 @@ export async function runTasks(argv, serverUrl) {
   const taskId = await resolveTaskId(serverUrl, parsed.taskRef);
   if (parsed.action === "verification") {
     const { response, result } = await postJson(serverUrl, `/api/tasks/${encodeURIComponent(taskId)}/verification`, {
-      action: parsed.decision, text: parsed.message, attempt: parsed.attempt,
+      action: parsed.decision, text: parsed.message, attempt: parsed.attempt, followUp: parsed.followUp,
       sessionId: process.env.CONTROLLER_SESSION_ID, callerTaskId: process.env.CONTROLLER_TASK_ID,
     });
     if (response.status >= 400) fail(serverError(result, "Failed to record verification"));

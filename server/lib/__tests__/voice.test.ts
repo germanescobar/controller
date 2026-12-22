@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import express from "express";
+import type { VoiceTaskState } from "../../../shared/voice.js";
 import { localApiGuard } from "../local-request-guard.js";
 import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
@@ -140,7 +141,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   assert.equal((await call()).status, 409);
 });
 
-test("voice reads archived worktree history and retains transitions between polls", async () => {
+test("voice reads archived worktree history and ignores task status transitions", async () => {
   const { withTaskFixture, plantSession } = await import("./task-fixtures.js");
   const { sessionsRouter } = await import("../../routes/sessions.js");
   const { voiceRouter } = await import("../../routes/voice.js");
@@ -177,13 +178,11 @@ test("voice reads archived worktree history and retains transitions between poll
       await mutateTask(task.id, (record) => {
         record.verification = { revision: "rev", attempt: "approved-1", evidence: "", verifierId: "verifier", stage: "approved" };
       });
+      assert.deepEqual(await get("/voice/updates"), []);
       await markTaskDone(task.id, "2026-12-11T00:00:00Z");
       await reopenTask(task.id);
       await mutateTask(task.id, (record) => { delete record.verification; });
-      const updates = await get("/voice/updates");
-      assert.deepEqual(updates.map(({ ready }: { ready?: string }) => ready), ["approved-1"]);
-      assert.ok(updates.every((row: object) => !("doneAt" in row)));
-      assert.deepEqual(await get("/voice/updates"), updates);
+      assert.deepEqual(await get("/voice/updates"), []);
       const { createTurnRecorder, markSessionActive, recordSessionAttentionEvent, clearSessionRuntime } = await import("../session-runtime.js");
       markSessionActive("history");
       try {
@@ -226,16 +225,17 @@ test("voice reads archived worktree history and retains transitions between poll
         assert.ok(commentary && !Array.isArray(commentary));
         primary("history", commentary);
         primary("history", finish);
-        const reported = await get("/voice/updates");
-        assert.deepEqual(reported.flatMap(({ event }: { event?: { status: string; source?: string; detail?: string } }) =>
-          event?.status === "agent turn finished" ? [[event.source, event.detail]] : []), [
-          ["primary", undefined], ["primary", "Implemented migration."],
-          ["reviewer", "Missing rollback.\nWhich window should we use?"], ["primary", undefined], ["primary", undefined],
+        primary("history", { ...finish, status: "max_iterations" });
+        primary("history", { type: "run.failed", sessionId: "history", timestamp: finish.timestamp, error: "Failed" });
+        const reported: VoiceTaskState[] = await get("/voice/updates");
+        assert.deepEqual(reported.map(({ event }) => [event?.source, event?.detail, event?.status]), [
+          ["primary", "Implemented migration.", undefined],
+          ["reviewer", "Missing rollback.\nWhich window should we use?", undefined],
+          ["primary", undefined, "stopped early"],
+          ["primary", undefined, "failed"],
+          ["primary", undefined, "agent needs your input"],
         ]);
-        assert.equal(reported.find((row: { event?: { status: string } }) =>
-          row.event?.status === "agent turn finished").doneAt, undefined);
-        assert.ok(reported.some((row: { event?: { status: string } }) => row.event?.status === "agent needs your input"));
-        assert.ok(reported.every((row: { pr: string }) => row.pr === "no linked PR"));
+        assert.ok(reported.every(row => row.pr === "no linked PR" && !("doneAt" in row)));
         await markTaskDone(task.id);
         recordSessionAttentionEvent("history", {
           type: "run.completed", status: "completed", sessionId: "history", stopReason: "completed",
@@ -523,17 +523,16 @@ test("voice updates snapshot each accepted review and verification report on its
       const port = (server.address() as { port: number }).port;
       const rows = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
       const events = rows.filter((row: { id: string }) => row.id === task.id).map((row: { event: object }) => row.event);
-      assert.equal(events.length, 3);
+      assert.equal(events.length, 2);
       assert.equal(events[0].sessionId, reviewerId);
       assert.equal(events[0].provider, "codex");
       assert.equal(events[1].sessionId, verifierId);
       assert.equal(events[1].provider, "claude");
       assert.equal(events[0].source, "reviewer");
-      assert.equal(events[0].status, "agent turn finished");
+      assert.equal(events[0].status, undefined);
       assert.match(events[0].detail, /Review failed.*Missing rollback/);
       assert.equal(events[1].source, "verifier");
       assert.match(events[1].detail, /Revision requested.*Add recovery tests.*Sent back for changes/s);
-      assert.equal(events[2].detail, undefined);
     } finally {
       clearSessionRuntime(reviewerId);
       clearSessionRuntime(verifierId);
@@ -541,3 +540,127 @@ test("voice updates snapshot each accepted review and verification report on its
     }
   });
 });
+
+interface CompletionScenario {
+  name: string;
+  order: "primary first" | "approval first" | "primary cancelled";
+  followUp?: string;
+  reply?: string;
+}
+
+const completionScenarios: CompletionScenario[] = [
+  { name: "primary first", order: "primary first" },
+  { name: "approval first", order: "approval first", followUp: "Which word should I count next?" },
+  { name: "primary cancelled", order: "primary cancelled" },
+  { name: "additional verifier request", order: "primary first", followUp: "Publishing is blocked. Please choose a destination." },
+  { name: "paraphrased approval", order: "primary first", reply: "I confirmed that Controller has 10 letters." },
+  { name: "mixed reply", order: "primary first", followUp: "I need you to confirm the spelling.",
+    reply: "I verified and approved the count, and I need you to confirm the spelling." },
+];
+
+for (const scenario of completionScenarios) {
+  test(`Voice completion with ${scenario.name}`, () => checkCompletionOrder(scenario));
+}
+
+async function checkCompletionOrder({ name, order, followUp, reply }: CompletionScenario) {
+  const { execFileSync } = await import("node:child_process");
+  const { withTaskFixture } = await import("./task-fixtures.js");
+  const { createTask, mutateTask } = await import("../tasks.js");
+  const { reportVerification } = await import("../task-verification.js");
+  const { createTurnRecorder, markSessionActive, clearSessionRuntime } = await import("../session-runtime.js");
+  const { tasksRouter } = await import("../../routes/tasks.js");
+  const { voiceRouter } = await import("../../routes/voice.js");
+  const { VoiceUpdates } = await import("../../../client/src/lib/voice-updates.js");
+  await withTaskFixture([{ id: "feature", name: "feature", isMain: false }], async fixture => {
+    const cwd = fixture.worktreePath("feature");
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "commit", "--allow-empty", "-qm", "fixture"], { cwd });
+    const scope = { projectId: fixture.projectId, worktreeId: "feature" };
+    const primary = "count-" + name.replaceAll(" ", "-");
+    const sessions = [primary];
+    const task = await createTask({ ...scope, primarySessionId: primary, title: "Count the letters in Controller",
+      description: "", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
+    const app = express();
+    app.use(express.json());
+    app.use("/api", tasksRouter);
+    app.use("/voice", voiceRouter);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    const port = (server.address() as { port: number }).port;
+    const updates = new VoiceUpdates();
+    const poll = async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/voice/updates`);
+      assert.equal(response.status, 200);
+      updates.observe(await response.json());
+    };
+    const finish = (sessionId: string, text: string) => {
+      const record = createTurnRecorder("codex", scope);
+      record(sessionId, { type: "assistant.text", text });
+      record(sessionId, { type: "run.completed", status: "completed", sessionId,
+        stopReason: "completed", timestamp: new Date().toISOString() });
+    };
+    try {
+      await poll();
+      markSessionActive(primary, { metadata: scope });
+      const { verifierId, attempt } = (await reportVerification(task.id, "ready", "Counted mentally", primary)).verification!;
+      sessions.push(verifierId);
+      const approve = async () => {
+        markSessionActive(verifierId, { metadata: scope });
+        const post = (body: object) => fetch(`http://127.0.0.1:${port}/api/tasks/${task.id}/verification`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "approve", sessionId: verifierId, attempt, text: "Verified ten letters", ...body }),
+        });
+        if (name === "mixed reply") {
+          for (const invalid of [42, " ", "x".repeat(801)]) {
+            assert.equal((await post({ followUp: invalid })).status, 400);
+          }
+          assert.equal((await post({ action: "revise", followUp })).status, 400);
+        }
+        const response = await post({ followUp });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).followUp, followUp);
+        await poll();
+        if (followUp) {
+          assert.deepEqual(updates.next().map(({ id, detail }) => ({ id, detail })), [
+            { id: task.id + ":event:follow-up:" + attempt, detail: followUp },
+          ]);
+          updates.delivered(updates.next());
+        }
+        assert.deepEqual(updates.next(), []);
+        const approval = "I verified and approved the count of 10 letters in “Controller.”";
+        finish(verifierId, reply ?? [approval, followUp].filter(Boolean).join(" "));
+        await poll();
+        assert.deepEqual(updates.next(), []);
+      };
+      const approvalFirst = order === "approval first" || order === "primary cancelled";
+      if (approvalFirst) await approve();
+      if (order === "primary cancelled") {
+        createTurnRecorder("codex", scope)(primary, {
+          type: "run.cancelled", sessionId: primary, timestamp: new Date().toISOString(), reason: "user_interrupt",
+        });
+        await poll();
+        assert.deepEqual(updates.next(), []);
+        return;
+      }
+      finish(primary, "Controller has 10 letters.");
+      await poll();
+      const first = updates.next();
+      assert.equal(first.length, 1);
+      assert.equal(first[0].detail, "Controller has 10 letters.");
+      assert.equal(first[0].status, undefined);
+      updates.delivered(first);
+      if (!approvalFirst) await approve();
+      markSessionActive(primary, { metadata: scope });
+      finish(primary, "Which word should I count next?");
+      await poll();
+      assert.deepEqual(updates.next().map(update => update.detail), ["Which word should I count next?"]);
+    } finally {
+      // Wait for the verification route's background dispatch to release
+      // the task lock before the fixture removes its Git worktree.
+      await mutateTask(task.id, () => false);
+      for (const id of sessions) clearSessionRuntime(id);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+}

@@ -258,7 +258,11 @@ export async function deleteTask(taskId: string): Promise<void> {
 export function taskStatusTransitions(task: Task): NonNullable<Task["statusTransitions"]> {
   const transitions = [...(task.statusTransitions ?? [])];
   const current: typeof transitions = [];
-  if (task.verification?.stage === "approved") current.push({ kind: "ready", id: task.verification.attempt });
+  if (task.verification?.stage === "approved") {
+    const { attempt, verifierId, followUp } = task.verification;
+    current.push({ kind: "ready", id: attempt });
+    if (followUp) current.push({ kind: "follow-up", id: attempt, sessionId: verifierId, detail: followUp });
+  }
   if (task.doneAt) current.push({ kind: "done", id: task.doneAt });
   for (const entry of current) {
     if (!transitions.some(({ kind, id }) => kind === entry.kind && id === entry.id)) transitions.push(entry);

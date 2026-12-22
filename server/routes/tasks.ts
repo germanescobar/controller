@@ -314,16 +314,20 @@ tasksRouter.post("/tasks/:taskId/comments", async (req, res) => {
 
 tasksRouter.post("/tasks/:taskId/verification", async (req, res) => {
   await respond(res, async () => {
-    const { action, text, sessionId, attempt, callerTaskId } = req.body ?? {};
+    const { action, text, sessionId, attempt, callerTaskId, followUp } = req.body ?? {};
     if (!verificationActions.includes(action) || typeof text !== "string" || !text.trim() ||
         text.length > 20_000 || (sessionId !== undefined && typeof sessionId !== "string")) {
       throw new TaskValidationError("A verification action and its evidence are required");
+    }
+    if (followUp !== undefined && (action !== "approve" || typeof followUp !== "string" ||
+        !followUp.trim() || followUp.length > 800)) {
+      throw new TaskValidationError("Only approval accepts a follow-up of 1 to 800 characters");
     }
     // A primary agent on its very first turn has a task ID but its
     // provider-generated session ID was assigned after process launch.
     const caller = sessionId ?? (action === "ready" && callerTaskId === req.params.taskId
       ? (await readTask(req.params.taskId))?.primarySessionId : undefined);
-    const task = await reportVerification(req.params.taskId, action, text.trim(), caller, attempt);
+    const task = await reportVerification(req.params.taskId, action, text.trim(), caller, attempt, followUp?.trim());
     void dispatchTaskVerification(task.id);
     return { status: 200, body: task.verification };
   });

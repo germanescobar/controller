@@ -4,7 +4,7 @@ import { RealtimeVoice } from "./realtime-voice";
 import { lookupController } from "./voice-data";
 import { VoiceUpdates } from "./voice-updates";
 
-test("voice reads both projects, yields to speech, announces each status once and stops the mic", async (t) => {
+test("voice reads both projects, yields to speech, announces each result once and stops the mic", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
   const sent: Record<string, any>[] = [];
@@ -151,8 +151,9 @@ test("voice reads both projects, yields to speech, announces each status once an
   assert.equal(states.at(-1), "speaking");
   tasks = [awaitingInput, historical,
     { id: "finished", project: "Coliseo", title: "Search", pr: "PR #42 merged",
-      event: { id: "turn", status: "agent turn finished", source: "reviewer", sessionId: "review-session", provider: "codex", detail: "Review failed: Index missing.\nFinal reply: Please choose a rollout date." } },
-    { id: "ready", project: "Coliseo", title: "Draft PR", ready: "verified-attempt" },
+      event: { id: "turn", source: "reviewer", sessionId: "review-session", provider: "codex", detail: "Review failed: Index missing.\nFinal reply: Please choose a rollout date." } },
+    { id: "draft", project: "Coliseo", title: "Draft PR", event: { id: "draft-turn", detail: "Opened the draft PR." } },
+    { id: "ready", project: "Coliseo", title: "Silent approval", ready: "verified-attempt" },
   ];
   t.mock.timers.tick(3000);
   await flush();
@@ -176,12 +177,15 @@ test("voice reads both projects, yields to speech, announces each status once an
   const notice = sent.at(-1)?.response;
   const data = notice.input[0].content[0].text;
   assert.deepEqual(notice.tools, []);
-  assert.match(notice.instructions, /one or two natural sentences.*recorded review and verification results.*explicit user requests.*Without detail/);
+  assert.match(notice.instructions, /one or two natural sentences.*recorded review and verification results.*explicit user requests/);
+  assert.doesNotMatch(notice.instructions, /preserve status|Without detail|finished turn/i);
   assert.doesNotMatch(notice.instructions, /Index missing/);
   assert.match(data, /Migration decision.*agent needs your input.*Choose a date/);
   assert.doesNotMatch(data, /Old completion/);
-  assert.match(data, /Search.*agent turn finished.*PR #42 merged.*reviewer.*Review failed: Index missing.*choose a rollout date/);
-  assert.match(data, /Draft PR.*verified ready for review/);
+  assert.match(data, /Search.*PR #42 merged.*reviewer.*Review failed: Index missing.*choose a rollout date/);
+  assert.match(data, /Draft PR.*Opened the draft PR/);
+  assert.equal("status" in JSON.parse(data)[2], false);
+  assert.doesNotMatch(data, /Silent approval|verified ready for review/);
   assert.doesNotMatch(data, /"status":"done"/);
   const recall = async (id: string, offset = 0) => {
     receive({ type: "input_audio_buffer.committed" });
@@ -203,9 +207,11 @@ test("voice reads both projects, yields to speech, announces each status once an
   done("notice");
   buffer("stopped", "notice");
 
+  const deploy = { id: "later", project: "Bravo", title: "Deploy" };
+  const approval = { ...deploy, ready: "deploy-attempt" };
   await t.test("which agent finished uses the played batch even with a newer pending turn", async () => {
-    updates.observe([{ id: "later", project: "Bravo", title: "Deploy",
-      event: { id: "newer", status: "agent turn finished", provider: "claude" } }]);
+    updates.observe([{ ...deploy,
+      event: { id: "newer", detail: "Deploy finished.", provider: "claude" } }]);
     const result = await recall("which-agent");
     assert.deepEqual(result.updates, JSON.parse(data));
     assert.equal(result.updates.length, 3);
@@ -215,7 +221,7 @@ test("voice reads both projects, yields to speech, announces each status once an
     assert.equal(result.transcript, null);
   });
 
-  const spoken = "Choose a migration date. The Search reviewer finished. Draft PR is ready.";
+  const spoken = "Choose a migration date. The Search reviewer finished. Opened the draft PR.";
   await t.test("repeat last notification recovers late wording by response ID", async () => {
     transcript("notice", spoken);
     transcript("which-agent-answer", "Unrelated answer");
@@ -227,10 +233,14 @@ test("voice reads both projects, yields to speech, announces each status once an
     assert.match(sent.at(-1)?.response.input[0].content[0].text, /Deploy/);
     created("interrupted");
     buffer("started", "interrupted");
+    updates.observe([approval]);
+    assert.deepEqual(updates.next().map(update => update.detail), ["Deploy finished."]);
     transcript("interrupted", "Partial");
     done("interrupted");
     receive({ type: "input_audio_buffer.speech_started" });
     buffer("cleared", "interrupted");
+    updates.observe([approval]);
+    assert.equal(updates.next().length, 1);
     transcript("interrupted", "Still partial");
     assert.equal((await recall("after-interruption")).transcript, spoken);
     t.mock.timers.tick(1200);
@@ -240,6 +250,7 @@ test("voice reads both projects, yields to speech, announces each status once an
     buffer("stopped", "retry");
     receive({ type: "input_audio_buffer.speech_started" });
     done("retry", [{ type: "message", content: [{ type: "output_audio", transcript: "Deploy finished." }] }]);
+    assert.deepEqual(updates.next(), []);
     assert.equal((await recall("retried")).transcript, "Deploy finished.");
     assert.equal((await recall("older", 1)).transcript, spoken);
   });
@@ -247,7 +258,7 @@ test("voice reads both projects, yields to speech, announces each status once an
   await t.test("recall retains only five batches and ignores late transcripts for evicted responses", async () => {
     for (let n = 0; n < 4; n++) {
       const id = "batch-" + n;
-      tasks.push({ id, project: "Bravo", title: id, ready: id });
+      tasks.push({ id, project: "Bravo", title: id, event: { id, detail: `Published ${id}.` } });
       t.mock.timers.tick(3100);
       await flush();
       t.mock.timers.tick(1200);
@@ -791,4 +802,26 @@ test("brief distinguishes a pending question from answered input and commentary"
     { source: "attached agent", unavailable: true },
     { source: "attached agent", running: true },
   ]);
+});
+
+test("Voice ignores ready receipts before, during and after a task result", () => {
+  const task = { id: "count", project: "Demo", title: "Count the letters in Controller" };
+  const ready = { ...task, ready: "one" };
+  const primary = { ...task, event: { id: "primary", detail: "Controller has 10 letters." } };
+  const updates = new VoiceUpdates();
+  updates.observe([]);
+  updates.observe([ready]);
+  assert.deepEqual(updates.next(), []);
+  updates.observe([ready, primary]);
+  updates.observe([primary, ready]);
+  assert.deepEqual(updates.next().map(update => update.detail), [primary.event.detail]);
+  updates.delivered(updates.next());
+  const laterApproval = { ...task, ready: "two" };
+  updates.observe([ready, laterApproval]);
+  assert.deepEqual(updates.next(), []);
+  updates.observe([{ ...task, event: { id: "follow-up:one", detail: "Please confirm the spelling." } },
+    { ...task, event: { id: "blocked:two", transient: true, status: "needs a decision" } },
+    { ...primary, id: "other" }]);
+  assert.deepEqual(updates.next().map(update => update.id),
+    ["count:event:follow-up:one", "count:event:blocked:two", "other:event:primary"]);
 });

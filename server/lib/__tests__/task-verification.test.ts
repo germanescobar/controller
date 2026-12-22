@@ -46,6 +46,7 @@ test("independent failure stays on task, stale approval is discarded, and the du
     assert.equal((await getSession(cwd, verifierId))?.worktreeId, "feature");
     const verify = (await listQueue(verifierId))[0];
     assert.match(verify.text, /Observed partial result/);
+    assert.match(verify.text, /--follow-up/);
     assert.doesNotMatch(verify.text, /Use the full result/);
     work = (await report("review", "Check the behavior independently", verifierId, attempt)).verification!;
     const reviewerId = work.reviewerId!;
@@ -80,11 +81,13 @@ test("independent failure stays on task, stale approval is discarded, and the du
 
     await fs.writeFile(file, "full\n");
     work = (await report("ready", "Rechecked full result", "implementation")).verification!;
-    await report("approve", "Checked the full result again", verifierId, work.attempt);
+    const followUp = "Which region should receive the rollout?";
+    await reportVerification(task.id, "approve", "Checked the full result again", verifierId, work.attempt, followUp);
     await dispatch();
     await dispatch();
     const message = (await dequeueFirst(coordinator.sessionId, { claim: true }))!;
     assert.equal(message.verification?.notify, true);
+    assert.ok(message.text.includes(followUp));
     assert.equal((await listQueue(coordinator.sessionId)).length, 1);
     assert.equal((await coordinatorActivity(project)).coordinatorUnread, false);
     const publish = () => publishTaskNotification(project.id, "main", main, coordinator.sessionId, message, "Ready for review.");

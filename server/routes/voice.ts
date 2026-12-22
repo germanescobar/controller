@@ -102,7 +102,7 @@ voiceRouter.get("/updates", async (_req, res) => {
   const rows = await Promise.all(tasks.map(async (task) => {
     const project = names.get(task.projectId);
     if (!task.primarySessionId || project === undefined) return [];
-    const transitions = taskStatusTransitions(task).filter(({ kind }) => kind === "ready");
+    const followUps = taskStatusTransitions(task).filter(entry => entry.kind === "follow-up");
     const taskTurns = task.doneAt ? [] : turns.filter(({ sessionId, scope }) =>
       task.sessionIds.includes(sessionId) &&
       (!scope || (scope.projectId === task.projectId && scope.worktreeId === task.worktreeId)));
@@ -126,21 +126,26 @@ voiceRouter.get("/updates", async (_req, res) => {
       id: `blocked:${task.verification.attempt}`, status: "needs a decision",
       detail: task.verification.findings?.slice(0, 400), transient: true,
     });
-    if (!transitions.length && !taskTurns.length && !attention.length) return [];
+    if (!followUps.length && !taskTurns.length && !attention.length) return [];
     if (!worktrees.has(task.worktreeId)) worktrees.set(task.worktreeId, getWorktree(task.projectId, task.worktreeId));
     const worktree = await worktrees.get(task.worktreeId);
     const pr = voicePr({ pr: taskPullRequest(task, worktree?.linkedPr, tasks), prUrl: task.prUrl });
     const base = { id: task.id, project, title: task.title, pr };
     return [
-      ...taskTurns.map(({ id, status, sessionId, provider, detail, report }) => {
+      ...taskTurns.flatMap(({ id, status, sessionId, provider, detail, report }) => {
         const recorded = report?.taskId === task.id && report.projectId === task.projectId &&
           report.worktreeId === task.worktreeId ? report : undefined;
+        // An approval stays in chat. Explicit follow-ups have their own event IDs.
+        if (recorded?.approved || (!status && !detail && !recorded)) return [];
+        const includeReport = recorded && recorded.source !== "primary" && detail;
         return { ...base, event: {
           id, status, sessionId, provider, source: recorded?.source ?? voiceSessionRole(task, sessionId),
-          detail: recorded && detail ? recorded.detail + "\nFinal reply: " + detail : recorded?.detail ?? detail,
+          detail: includeReport ? recorded.detail + "\nFinal reply: " + detail : detail ?? recorded?.detail,
         } };
       }),
-      ...transitions.map(({ id }) => ({ ...base, ready: id })),
+      ...followUps.map(({ id, sessionId, detail }) => ({ ...base, event: {
+        id: `follow-up:${id}`, source: "verifier", sessionId, detail,
+      } })),
       ...attention.map((event) => ({ ...base, event })),
     ];
   }));

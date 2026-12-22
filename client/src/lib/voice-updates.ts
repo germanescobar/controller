@@ -7,10 +7,8 @@ export interface VoiceUpdate extends NonNullable<VoiceTaskState["event"]> {
   pr?: string;
 }
 
-function updateFor(task: VoiceTaskState): VoiceUpdate | undefined {
-  const base = { taskId: task.id, project: task.project, title: task.title, pr: task.pr };
-  if (task.event) return { ...base, ...task.event, id: `${task.id}:event:${task.event.id}` };
-  if (task.ready) return { ...base, id: `${task.id}:ready:${task.ready}`, status: "verified ready for review" };
+function updateFor({ id, project, title, pr, event }: VoiceTaskState): VoiceUpdate | undefined {
+  if (event) return { taskId: id, project, title, pr, ...event, id: `${id}:event:${event.id}` };
 }
 
 export class VoiceUpdates {

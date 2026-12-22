@@ -303,3 +303,20 @@ test("tasks comment rejects an agent with only a task ID", async () => {
   assert.match(result.stderr, /Could not verify this agent session/);
   assert.deepEqual(result.calls, []);
 });
+
+test("tasks verify sends a separate follow-up only with approval", async () => {
+  const cli = await loadCli();
+  const args = ["verify", "task-1", "approve", "attempt-1", "Verified ten letters"];
+  const followUp = "Please confirm the spelling.";
+  const { calls, exitCode } = await run(async () => json(200, {}), () =>
+    cli.runTasks([...args, "--follow-up", followUp], "http://controller.test"), { CONTROLLER_SESSION_ID: "verifier" });
+  assert.equal(exitCode, null);
+  assert.deepEqual(calls[0].body, { cwd: process.cwd(), action: "approve", text: args[4], attempt: args[3], sessionId: "verifier", followUp });
+  assert.equal(cli.parseTasks(args).followUp, undefined);
+  for (const invalid of [[...args, "--follow-up", " "], [...args, "--follow-up"],
+    ["verify", "task-1", "pass", "attempt-1", "Passed", "--follow-up", followUp]]) {
+    const result = await run(async () => json(200, {}), () => cli.runTasks(invalid, "http://controller.test"));
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.calls, []);
+  }
+});
