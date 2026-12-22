@@ -672,7 +672,7 @@ test("the launcher falls back to a supported node on PATH when the bundled runti
     const launcher = path.join(root, "controller");
     await fs.writeFile(
       launcher,
-      renderControllerCliLauncher({ cliModule, bundledRuntimes: [path.join(root, "Moved.app", "Controller")] }),
+      renderControllerCliLauncher({ cliModule, bundledRuntime: path.join(root, "Moved.app", "Controller") }),
       { mode: 0o755 }
     );
     const nodeDir = await fakeNodeDir(root, `${CONTROLLER_CLI_MIN_NODE_MAJOR}.0.0`);
@@ -695,7 +695,7 @@ test("the launcher explains how to fix a missing or unsupported runtime", async 
     const launcher = path.join(root, "controller");
     await fs.writeFile(
       launcher,
-      renderControllerCliLauncher({ cliModule: path.join(root, "controller.mjs"), bundledRuntimes: [missingApp] }),
+      renderControllerCliLauncher({ cliModule: path.join(root, "controller.mjs"), bundledRuntime: missingApp }),
       { mode: 0o755 }
     );
     // An empty PATH dir stands in for a system PATH without `node`; the
@@ -750,4 +750,82 @@ test("checkInstalledControllerCli reports an actionable failure", async () => {
     const recorded = JSON.parse(await fs.readFile(path.join(home, "controller-cli-check.json"), "utf-8"));
     assert.equal(recorded.ok, false);
   });
+});
+
+/**
+ * A stand-in `.AppImage`: like the real runtime in extract-and-run mode it
+ * prints every extracted path to stdout, and `--appimage-extract` writes
+ * `squashfs-root/<exe>` (here a wrapper around the test's `node`). Running
+ * the CLI through it would corrupt JSON output, so the launcher must only
+ * ever use it to extract.
+ */
+async function fakeAppImage(root: string, exe: string): Promise<{ file: string; extractions: string }> {
+  const file = path.join(root, "My Apps", "Controller.AppImage");
+  const extractions = path.join(root, "extractions.log");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(
+    file,
+    `#!/bin/sh
+echo "/tmp/appimage_extracted_x/${exe}"
+if [ "$1" = "--appimage-extract" ]; then
+  echo extracted >> ${shellQuote(extractions)}
+  mkdir -p squashfs-root
+  printf '#!/bin/sh\\nexec %s "$@"\\n' ${shellQuote(shellQuote(process.execPath))} > squashfs-root/${exe}
+  chmod +x squashfs-root/${exe}
+  exit 0
+fi
+exec ${shellQuote(process.execPath)} "$@"
+`,
+    { mode: 0o755 }
+  );
+  return { file, extractions };
+}
+
+test("the AppImage fallback extracts once and keeps CLI stdout machine-readable", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-appimage-")));
+  try {
+    const cliModule = path.join(root, "controller.mjs");
+    await fs.writeFile(cliModule, "console.log(JSON.stringify({ argv: process.argv.slice(2) }));\n");
+    const appImage = await fakeAppImage(root, "controller");
+    const cacheDir = path.join(root, "state home", "runtime-cache", "appimage");
+    const launcher = path.join(root, "controller");
+    await fs.writeFile(
+      launcher,
+      renderControllerCliLauncher({
+        cliModule,
+        // The mount the app ran from is gone once it quits.
+        bundledRuntime: "/tmp/.mount_ControllerGone/controller",
+        appImage: { file: appImage.file, executable: "controller", cacheDir },
+      }),
+      { mode: 0o755 }
+    );
+    const env = { PATH: GUI_SYSTEM_PATH };
+
+    const first = await runCli(launcher, ["tasks", "list", "--json"], env);
+    assert.equal(first.code, 0, first.stderr);
+    assert.deepEqual(JSON.parse(first.stdout), { argv: ["tasks", "list", "--json"] });
+    const second = await runCli(launcher, ["projects", "list"], env);
+    assert.deepEqual(JSON.parse(second.stdout), { argv: ["projects", "list"] });
+    const runtime = await runCli(launcher, ["--runtime"], env);
+    assert.match(runtime.stdout, /^bundled .+\/squashfs-root\/controller \(extracted from .+Controller\.AppImage\)\n$/);
+    assert.equal((await fs.readFile(appImage.extractions, "utf-8")).trim().split("\n").length, 1, "extracted once");
+
+    // A replaced AppImage (new size/mtime) is re-extracted; the stale copy is dropped.
+    const stale = await fs.readdir(cacheDir);
+    await fs.appendFile(appImage.file, "# v2\n");
+    await fs.utimes(appImage.file, new Date(), new Date(Date.now() + 5_000));
+    const updated = await runCli(launcher, ["--runtime"], env);
+    assert.equal(updated.code, 0, updated.stderr);
+    const current = await fs.readdir(cacheDir);
+    assert.equal(current.length, 1);
+    assert.notDeepEqual(current, stale);
+
+    // Gone entirely: the diagnostic names the AppImage too.
+    await fs.rm(appImage.file);
+    const missing = await runCli(launcher, ["--runtime"], { PATH: path.join(root, "empty-path") });
+    assert.equal(missing.code, 127);
+    assert.ok(missing.stderr.includes(`AppImage: ${appImage.file} (missing`), missing.stderr);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

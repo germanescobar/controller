@@ -105,8 +105,11 @@ does not depend on `PATH`. It picks the first runtime that works:
 
 1. **The runtime bundled with Controller.** This is the app executable
    (`Controller.app/Contents/MacOS/Controller` on macOS), started in Node mode.
-   For an AppImage it is the mounted copy while the app runs, then the
-   `.AppImage` file itself.
+   For an AppImage this is the mounted copy while the app runs. After the app
+   quits, the launcher extracts the `.AppImage` file once into
+   `<home>/runtime-cache/appimage/` and runs the extracted copy. This needs no
+   FUSE and keeps the CLI's output clean. The cache is about the size of the
+   unpacked app, and it is replaced when the `.AppImage` file changes.
 2. **`node` on `PATH`, version 18 or newer.** This is used only when the
    bundled runtime is missing, for example after you move or delete the app.
 3. **Neither:** the launcher exits with status `127` and prints what it tried
