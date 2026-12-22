@@ -4,9 +4,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { symlinkSync, writeFileSync } from "node:fs";
+import { statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import {
   CONTROLLER_CLI_MIN_NODE_MAJOR,
@@ -769,6 +769,7 @@ async function fakeAppImage(root: string, exe: string): Promise<{ file: string; 
 echo "/tmp/appimage_extracted_x/${exe}"
 if [ "$1" = "--appimage-extract" ]; then
   echo extracted >> ${shellQuote(extractions)}
+  sleep \${FAKE_EXTRACT_SECONDS:-0}
   mkdir -p squashfs-root
   printf '#!/bin/sh\\nexec %s "$@"\\n' ${shellQuote(shellQuote(process.execPath))} > squashfs-root/${exe}
   chmod +x squashfs-root/${exe}
@@ -829,3 +830,72 @@ test("the AppImage fallback extracts once and keeps CLI stdout machine-readable"
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+async function appImageLauncher(root: string) {
+  const cliModule = path.join(root, "controller.mjs");
+  await fs.writeFile(cliModule, "console.log(JSON.stringify({ argv: process.argv.slice(2) }));\n");
+  const appImage = await fakeAppImage(root, "controller");
+  const cacheDir = path.join(root, "state home", "runtime-cache", "appimage");
+  const launcher = path.join(root, "controller");
+  await fs.writeFile(
+    launcher,
+    renderControllerCliLauncher({
+      cliModule,
+      bundledRuntime: "/tmp/.mount_ControllerGone/controller",
+      appImage: { file: appImage.file, executable: "controller", cacheDir },
+    }),
+    { mode: 0o755 }
+  );
+  return { launcher, cacheDir, extractions: appImage.extractions };
+}
+
+/** Whatever lock the launcher picks on this host: flock on Linux, the mkdir lock where flock is absent (macOS). */
+const hostHasFlock = GUI_SYSTEM_PATH.split(":").some((dir) => {
+  try {
+    return statSync(path.join(dir, "flock")).isFile();
+  } catch {
+    return false;
+  }
+});
+
+test("concurrent cold starts publish a single AppImage extraction", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-appimage-race-")));
+  try {
+    const { launcher, cacheDir, extractions } = await appImageLauncher(root);
+    const env = { PATH: GUI_SYSTEM_PATH, FAKE_EXTRACT_SECONDS: "1" };
+    const runs = await Promise.all(
+      Array.from({ length: 4 }, (_, index) => runCli(launcher, ["call", String(index)], env))
+    );
+    runs.forEach((run, index) => {
+      assert.equal(run.code, 0, run.stderr);
+      assert.deepEqual(JSON.parse(run.stdout), { argv: ["call", String(index)] });
+    });
+    assert.equal((await fs.readFile(extractions, "utf-8")).trim().split("\n").length, 1, "extracted once");
+    const entries = (await fs.readdir(cacheDir)).filter((name) => name !== ".lock");
+    assert.equal(entries.length, 1, `one published copy, got ${entries.join(", ")}`);
+    assert.deepEqual(await fs.readdir(path.join(cacheDir, entries[0])), ["squashfs-root"], "no nested staging copy");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test(
+  "a stale AppImage extraction lock left by a dead process is recovered",
+  { skip: hostHasFlock ? "flock locks are released by the kernel; the mkdir fallback is not used" : false },
+  async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "controller-appimage-stale-")));
+    try {
+      const { launcher, cacheDir, extractions } = await appImageLauncher(root);
+      const dead = spawnSync("/bin/sh", ["-c", "echo $$"], { encoding: "utf-8" }).stdout.trim();
+      await fs.mkdir(path.join(cacheDir, ".lock.d"), { recursive: true });
+      await fs.writeFile(path.join(cacheDir, ".lock.d", "pid"), `${dead}\n`);
+      const run = await runCli(launcher, ["after", "crash"], { PATH: GUI_SYSTEM_PATH });
+      assert.equal(run.code, 0, run.stderr);
+      assert.deepEqual(JSON.parse(run.stdout), { argv: ["after", "crash"] });
+      assert.equal((await fs.readFile(extractions, "utf-8")).trim().split("\n").length, 1);
+      assert.deepEqual((await fs.readdir(cacheDir)).length, 1, "lock released and one copy published");
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);

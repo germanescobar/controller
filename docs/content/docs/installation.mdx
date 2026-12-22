@@ -110,6 +110,8 @@ does not depend on `PATH`. It picks the first runtime that works:
    `<home>/runtime-cache/appimage/` and runs the extracted copy. This needs no
    FUSE and keeps the CLI's output clean. The cache is about the size of the
    unpacked app, and it is replaced when the `.AppImage` file changes.
+   Simultaneous first calls wait for one extraction, so only one copy is
+   kept.
 2. **`node` on `PATH`, version 18 or newer.** This is used only when the
    bundled runtime is missing, for example after you move or delete the app.
 3. **Neither:** the launcher exits with status `127` and prints what it tried

@@ -198,6 +198,9 @@ export const CONTROLLER_CLI_MIN_NODE_MAJOR = 18;
  * with exactly this PATH, so it proves the CLI works without NVM, Homebrew, or
  * any other user-managed `node` (issue #565).
  */
+/** How long a launcher waits for a concurrent AppImage extraction to finish. */
+const APPIMAGE_LOCK_TIMEOUT_SECONDS = 300;
+
 export const GUI_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /**
@@ -261,22 +264,58 @@ APPIMAGE_FILE=${shellQuote(appImage.file)}
 APPIMAGE_CACHE=${shellQuote(appImage.cacheDir)}
 APPIMAGE_EXE=${shellQuote(appImage.executable)}
 appimage_status="missing; was Controller moved, updated, or deleted?"
+# Runs while holding the cache lock: nothing else writes the cache, so drop
+# stale copies and crashed stagings, extract, and publish to the absent target.
+extract_appimage() {
+  [ -x "$extracted" ] && return 0
+  for old in "$APPIMAGE_CACHE"/* "$APPIMAGE_CACHE"/.staging-*; do
+    [ -e "$old" ] && rm -rf "$old"
+  done
+  staging="$APPIMAGE_CACHE/.staging-$$"
+  if mkdir "$staging" &&
+    (cd "$staging" && "$APPIMAGE_FILE" --appimage-extract </dev/null >/dev/null 2>&1) &&
+    [ -x "$staging/squashfs-root/$APPIMAGE_EXE" ]; then
+    mv "$staging" "$APPIMAGE_CACHE/$stamp"
+  fi
+  rm -rf "$staging"
+}
 if [ -f "$APPIMAGE_FILE" ]; then
   stamp=$(stat -c '%s-%Y' "$APPIMAGE_FILE" 2>/dev/null || stat -f '%z-%m' "$APPIMAGE_FILE" 2>/dev/null)
   extracted="$APPIMAGE_CACHE/$stamp/squashfs-root/$APPIMAGE_EXE"
-  if [ -n "$stamp" ] && ! [ -x "$extracted" ]; then
-    staging="$APPIMAGE_CACHE/.staging-$$"
-    rm -rf "$staging"
-    if mkdir -p "$staging" &&
-      (cd "$staging" && "$APPIMAGE_FILE" --appimage-extract </dev/null >/dev/null 2>&1) &&
-      [ -x "$staging/squashfs-root/$APPIMAGE_EXE" ]; then
-      for old in "$APPIMAGE_CACHE"/*; do
-        [ "$old" = "$APPIMAGE_CACHE/$stamp" ] || rm -rf "$old"
+  if [ -n "$stamp" ] && ! [ -x "$extracted" ] && mkdir -p "$APPIMAGE_CACHE"; then
+    # One extraction at a time, so concurrent cold starts wait for the winner
+    # and reuse its copy instead of each publishing ~the unpacked app size.
+    # flock (util-linux) is released by the kernel if a holder dies; without
+    # it, an atomic mkdir lock naming its owner's pid is the fallback.
+    if command -v flock >/dev/null 2>&1; then
+      (
+        flock -w ${APPIMAGE_LOCK_TIMEOUT_SECONDS} 9 || exit 1
+        extract_appimage
+      ) 9>"$APPIMAGE_CACHE/.lock"
+    else
+      lock="$APPIMAGE_CACHE/.lock.d"
+      waited=0
+      locked=
+      while :; do
+        if mkdir "$lock" 2>/dev/null; then
+          locked=1
+          break
+        fi
+        owner=$(cat "$lock/pid" 2>/dev/null)
+        if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+          rm -rf "$lock"
+          continue
+        fi
+        [ -x "$extracted" ] || [ "$waited" -ge ${APPIMAGE_LOCK_TIMEOUT_SECONDS} ] && break
+        sleep 1
+        waited=$((waited + 1))
       done
-      # A concurrent launcher may have won the race; keep its copy.
-      [ -e "$APPIMAGE_CACHE/$stamp" ] || mv "$staging" "$APPIMAGE_CACHE/$stamp" 2>/dev/null
+      if [ -n "$locked" ]; then
+        echo $$ > "$lock/pid"
+        extract_appimage
+        rm -rf "$lock"
+      fi
     fi
-    rm -rf "$staging"
   fi
   if [ -n "$stamp" ] && [ -f "$extracted" ] && [ -x "$extracted" ]; then
     if [ "$1" = "--runtime" ]; then
