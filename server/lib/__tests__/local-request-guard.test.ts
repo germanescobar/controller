@@ -184,7 +184,12 @@ test("Vite's fallback port proxies API and WebSockets with a trusted backend Ori
   });
   const blocker = net.createServer();
   await new Promise<void>((resolve) => backend.listen(0, resolve));
-  await new Promise<void>((resolve) => blocker.listen(0, "0.0.0.0", resolve));
+  // Bind the blocker and Vite to the same loopback address. With the
+  // config's 0.0.0.0 wildcard, macOS lets another parallel test own
+  // 127.0.0.1 on Vite's fallback port, so probes reached that listener
+  // instead of Vite (issue #566). An exact-address bind makes the
+  // availability probe exclusive.
+  await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
   const requestedPort = (blocker.address() as { port: number }).port;
   const previousClientPort = process.env.VITE_DEV_SERVER_PORT;
   const previousApiPort = process.env.VITE_API_PORT;
@@ -192,7 +197,11 @@ test("Vite's fallback port proxies API and WebSockets with a trusted backend Ori
   process.env.VITE_API_PORT = String(backendPort());
   let vite: Awaited<ReturnType<typeof createViteServer>> | undefined;
   try {
-    vite = await createViteServer({ configFile: path.resolve("vite.config.ts"), logLevel: "silent" });
+    vite = await createViteServer({
+      configFile: path.resolve("vite.config.ts"),
+      logLevel: "silent",
+      server: { host: "127.0.0.1" },
+    });
     await vite.listen();
     const actualPort = (vite.httpServer!.address() as { port: number }).port;
     assert.notEqual(actualPort, requestedPort);

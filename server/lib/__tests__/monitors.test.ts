@@ -31,10 +31,12 @@ function withTempHome(run: (home: string) => Promise<void>): Promise<void> {
   return run(dir).finally(() => {
     if (original === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = original;
-    rmSync(dir, { recursive: true, force: true });
     // Make sure no monitors survive across tests — important when the
     // spawned shell out-lives the temp home.
     stopAllMonitors();
+    // A monitor's final event can still be landing in the home; retry
+    // ENOTEMPTY instead of failing the test on teardown (issue #566).
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 }
 
@@ -44,6 +46,13 @@ function projectPath(home: string): string {
   mkdirSync(path.join(projectPath, "events"), { recursive: true });
   return projectPath;
 }
+
+// Shell spawn and event-log appends can take seconds on a loaded parallel
+// run. Positive waits poll up to this long; monitors that are not testing
+// their own deadline get one that cannot fire before the shell prints
+// (issue #566).
+const WAIT_MS = 10_000;
+const UNTESTED_DEADLINE_MS = 30_000;
 
 test("startMonitor spawns a process and lists it under the session", async () => {
   await withTempHome(async (home) => {
@@ -57,7 +66,7 @@ test("startMonitor spawns a process and lists it under the session", async () =>
       // so the literal `\n` is what the shell sees.
       command: "printf 'hello\nworld\n'",
       persistent: false,
-      timeoutMs: 2_000,
+      timeoutMs: UNTESTED_DEADLINE_MS,
       limits: { maxPerSession: 8, maxLines: 100 },
     });
     assert.ok(monitor.id);
@@ -69,7 +78,7 @@ test("startMonitor spawns a process and lists it under the session", async () =>
     // `listMonitors` instead — that's a fresh snapshot every call.
     await waitFor(
       () => listMonitors("s1").some((m) => m.lineCount >= 2),
-      2_000
+      WAIT_MS
     );
     const listed = listMonitors("s1");
     assert.equal(listed.length, 1);
@@ -91,7 +100,7 @@ test("a naturally finished monitor stays listed with exited status", async () =>
     assert.equal(monitor.status, "running");
     await waitFor(
       () => listMonitors("s-exit")[0]?.status === "exited",
-      2_000
+      WAIT_MS
     );
     assert.equal(listMonitors("s-exit").length, 1);
     assert.equal(stopMonitor(monitor.id)?.status, "exited");
@@ -110,7 +119,7 @@ test("a child process error marks the retained monitor as exited", async () => {
     assert.equal(monitor.status, "running");
     await waitFor(
       () => listMonitors("s-error")[0]?.status === "exited",
-      2_000
+      WAIT_MS
     );
     assert.equal(stopMonitor(monitor.id)?.status, "exited");
   });
@@ -125,19 +134,16 @@ test("startMonitor writes monitor_event records to the session event log", async
       description: "captures lines",
       command: "printf 'alpha\nbeta\n'",
       persistent: false,
-      timeoutMs: 2_000,
+      timeoutMs: UNTESTED_DEADLINE_MS,
       limits: { maxPerSession: 8, maxLines: 100 },
     });
     await waitFor(
       () => listMonitors("s-events").some((m) => m.lineCount >= 2),
-      2_000
+      WAIT_MS
     );
-    // Give the event-log appends a tick to flush.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const events = await getEvents(proj, "s-events");
-    const monitorEvents = events
-      .filter((e) => e.type === "monitor_event")
-      .map((e) => e.data.line);
+    // Event-log appends are asynchronous; wait for them to land.
+    await waitForEvents(proj, "s-events", 2);
+    const monitorEvents = await monitorLines(proj, "s-events");
     assert.deepEqual(monitorEvents, ["alpha", "beta"]);
     stopMonitor(monitor.id);
   });
@@ -163,7 +169,7 @@ test("stopMonitor removes the entry and kills the process", async () => {
     assert.equal(stopped?.id, monitor.id);
     // `listMonitors` may still see the entry until the `exit` handler
     // runs; give it a tick.
-    await waitFor(() => listMonitors("s2").length === 0, 1_000);
+    await waitFor(() => listMonitors("s2").length === 0, WAIT_MS);
     assert.equal(listMonitors("s2").length, 0);
     // Idempotent: stopping a stopped monitor returns null.
     assert.equal(stopMonitor(monitor.id), null);
@@ -236,7 +242,7 @@ test("stopMonitorsForSession stops every monitor for one session", async () => {
     assert.equal(monitorCount(), 3);
     const stopped = stopMonitorsForSession("s-a");
     assert.equal(stopped, 2);
-    await waitFor(() => listMonitors("s-a").length === 0, 1_000);
+    await waitFor(() => listMonitors("s-a").length === 0, WAIT_MS);
     assert.equal(listMonitors("s-a").length, 0);
     // s-b is untouched.
     assert.equal(listMonitors("s-b").length, 1);
@@ -256,15 +262,17 @@ test("startMonitor caps the line buffer at the configured limit", async () => {
       // no POSIX-only constructs.
       command: "printf '%s\\n' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20",
       persistent: false,
-      timeoutMs: 2_000,
+      timeoutMs: UNTESTED_DEADLINE_MS,
       limits: { maxPerSession: 8, maxLines: 3 },
     });
     await waitFor(
       () => listMonitors("s-cap").some((m) => m.lineCount >= 3),
-      2_000
+      WAIT_MS
     );
-    // Give the event log a tick to settle.
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Let the process finish and the capped appends land before checking
+    // that nothing past the cap was written.
+    await waitFor(() => listMonitors("s-cap")[0]?.status === "exited", WAIT_MS);
+    await waitForEvents(proj, "s-cap", 3);
     // The line counter clamps at the cap; we never see more than 3
     // monitor_event records on disk.
     const events = await getEvents(proj, "s-cap");
@@ -280,20 +288,21 @@ test("startMonitor caps the line buffer at the configured limit", async () => {
 // Helper: poll a predicate with a deadline. Exported locally to keep
 // the test file self-contained.
 async function waitFor(
-  predicate: () => boolean,
+  predicate: () => boolean | Promise<boolean>,
   timeoutMs: number
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   // One last check after the deadline so the failure assertion reads
   // naturally.
-  if (!predicate()) {
+  if (!await predicate()) {
     throw new Error(`waitFor timed out after ${timeoutMs}ms`);
   }
 }
+
 
 test("startMonitor auto-kills when the deadline elapses", async () => {
   await withTempHome(async (home) => {
@@ -315,7 +324,7 @@ test("startMonitor auto-kills when the deadline elapses", async () => {
     // The timeout exits the child while retaining the monitor entry.
     await waitFor(
       () => listMonitors("s-timeout")[0]?.status === "exited",
-      2_000
+      WAIT_MS
     );
     stopMonitor(monitor.id);
     assert.equal(listMonitors("s-timeout").length, 0);
@@ -357,7 +366,7 @@ test("startMonitor delivers matching stdout lines to the follow-up hook (issue #
       description: "CI [watcher]",
       command: "printf 'noise 1\n[CI] passed\nnoise 2\n[CI] failed\n'",
       persistent: false,
-      timeoutMs: 2_000,
+      timeoutMs: UNTESTED_DEADLINE_MS,
       limits: { maxPerSession: 8, maxLines: 100 },
       onLine: /^\[CI\] (passed|failed)$/,
       onLinePattern: "^\\[CI\\] (passed|failed)$",
@@ -370,13 +379,11 @@ test("startMonitor delivers matching stdout lines to the follow-up hook (issue #
     assert.equal(monitor.onLinePattern, "^\\[CI\\] (passed|failed)$");
     await waitFor(
       () => listMonitors("s-on-line").some((m) => m.lineCount >= 4),
-      2_000
+      WAIT_MS
     );
-    await waitFor(() => delivered.length === 2, 2_000);
-    const events = await getEvents(proj, "s-on-line");
-    const monitorEvents = events
-      .filter((e) => e.type === "monitor_event")
-      .map((e) => e.data.line);
+    await waitFor(() => delivered.length === 2, WAIT_MS);
+    await waitForEvents(proj, "s-on-line", 4);
+    const monitorEvents = await monitorLines(proj, "s-on-line");
     // Every line is captured as a monitor_event — the filter
     // doesn't suppress capture, only decides which lines are
     // re-injected.
@@ -416,15 +423,15 @@ test("startMonitor without an --on-line filter does NOT re-inject user messages 
       description: "plain",
       command: "printf 'one\ntwo\n'",
       persistent: false,
-      timeoutMs: 2_000,
+      timeoutMs: UNTESTED_DEADLINE_MS,
       limits: { maxPerSession: 8, maxLines: 100 },
     });
     assert.equal(monitor.onLinePattern, null);
     await waitFor(
       () => listMonitors("s-no-filter").some((m) => m.lineCount >= 2),
-      2_000
+      WAIT_MS
     );
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForEvents(proj, "s-no-filter", 2);
     const events = await getEvents(proj, "s-no-filter");
     const userMessages = events.filter((e) => e.type === "user_message");
     assert.equal(userMessages.length, 0);
@@ -447,7 +454,7 @@ test("stopMonitor kills the whole process group", async () => {
     });
     await waitFor(
       () => listMonitors("s-pgroup").some((m) => m.lineCount >= 1),
-      2_000
+      WAIT_MS
     );
     await waitForEvents(proj, "s-pgroup", 1);
     const [pidLine] = await monitorLines(proj, "s-pgroup");
@@ -455,7 +462,7 @@ test("stopMonitor kills the whole process group", async () => {
     assert.ok(Number.isInteger(sleepPid) && sleepPid > 0, `bad pid ${pidLine}`);
     assert.equal(isAlive(sleepPid), true);
     stopMonitor(monitor.id);
-    await waitFor(() => !isAlive(sleepPid), 2_000);
+    await waitFor(() => !isAlive(sleepPid), WAIT_MS);
   });
 });
 
@@ -483,7 +490,7 @@ test("a naturally exited monitor never signals its process group", async (t) => 
     });
     await waitFor(
       () => listMonitors("s-recycled")[0]?.status === "exited",
-      2_000
+      WAIT_MS
     );
     await waitForEvents(proj, "s-recycled", 1);
     const [pgidLine] = await monitorLines(proj, "s-recycled");
@@ -616,7 +623,7 @@ test("killAllMonitorsNow SIGKILLs the process group without scheduling a timer",
     assert.deepEqual(signals, [{ pid: -pgid, signal: "SIGKILL" }]);
     assert.equal(timersScheduled, 0);
     assert.equal(monitorCount(), 0);
-    await waitFor(() => !isAlive(pgid), 2_000);
+    await waitFor(() => !isAlive(pgid), WAIT_MS);
   });
 });
 
@@ -637,7 +644,7 @@ test("a final stdout line without a trailing newline is flushed on exit", async 
         delivered.push(line);
       },
     });
-    await waitFor(() => delivered.length === 1, 2_000);
+    await waitFor(() => delivered.length === 1, WAIT_MS);
     assert.deepEqual(await monitorLines(proj, "s-flush"), ["abc"]);
     assert.deepEqual(delivered, ["abc"]);
     stopMonitor(monitor.id);
@@ -677,7 +684,7 @@ async function waitForEvents(
   sessionId: string,
   count: number
 ): Promise<void> {
-  const deadline = Date.now() + 2_000;
+  const deadline = Date.now() + WAIT_MS;
   while ((await monitorLines(proj, sessionId)).length < count) {
     if (Date.now() > deadline) {
       throw new Error(`timed out waiting for ${count} monitor_event records`);

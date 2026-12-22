@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { projectStoreDir } from "../paths.js";
 import { enqueue } from "../session-queue.js";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 /*
  * Issue #312 (P1 review): the queue endpoint's `parseQueuedMessageInput`
@@ -69,7 +70,7 @@ async function withRoutes<T>(fn: (env: RoutesEnv) => Promise<T>): Promise<T> {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previous === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previous;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
   }
 }
 

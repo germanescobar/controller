@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { runGitExitCode, runScriptCommands } from "../worktree-processes.js";
+import { shellQuote } from "../shell-env.js";
 import type { ProjectScriptCommand } from "../project-scripts.js";
 
 /*
@@ -103,7 +104,7 @@ test(
     await withTempDir(async (dir) => {
       const pidFile = path.join(dir, "sleep.pid");
       const result = await runScriptCommands(
-        [scriptCommand(`(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $! > ${pidFile}; wait`)],
+        [scriptCommand(`(trap '' TERM; exec sleep 30) >/dev/null 2>&1 & echo $! > ${shellQuote(pidFile)}; wait`)],
         dir,
         {},
         path.join(dir, "setup.log"),

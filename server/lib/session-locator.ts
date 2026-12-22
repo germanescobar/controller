@@ -66,12 +66,23 @@ export interface LocatedSession {
  * for `sessionId`. Returns `null` when the session id is unknown —
  * the session was archived + deleted, or never existed.
  */
+export interface LocateSessionOptions {
+  /**
+   * Also search archived (`presence: "removed"`) worktrees. Off by default
+   * so wakes, queue recovery and other dispatchers never target a removed
+   * workspace; read-only callers such as continuing a removed worktree's
+   * session in main opt in.
+   */
+  includeRemoved?: boolean;
+}
+
 export async function locateSessionById(
-  sessionId: string
+  sessionId: string,
+  options: LocateSessionOptions = {},
 ): Promise<LocatedSession | null> {
   const projects = await getProjects();
   for (const project of projects) {
-    const located = await locateSessionInProject(project, sessionId);
+    const located = await locateSessionInProject(project, sessionId, options);
     if (located) return located;
   }
   return null;
@@ -117,7 +128,8 @@ export async function locateSessionPath(
  */
 async function locateSessionInProject(
   project: Project,
-  sessionId: string
+  sessionId: string,
+  options: LocateSessionOptions = {},
 ): Promise<LocatedSession | null> {
   // First try the main worktree — most legacy sessions live there.
   const mainCandidate = await getSession(project.path, sessionId);
@@ -144,7 +156,9 @@ async function locateSessionInProject(
   // (collisions only happen with the main path) but possible if
   // a worktree was added after the colliding session was created
   // — handle it the same way the main-path branch does.
-  const worktrees = await getProjectWorktrees(project.id).catch(() => []);
+  const worktrees = await getProjectWorktrees(project.id, {
+    includeRemoved: options.includeRemoved === true,
+  }).catch(() => []);
   for (const worktree of worktrees) {
     if (worktree.path === project.path) continue; // already tried main
     const candidate = await getSession(worktree.path, sessionId);

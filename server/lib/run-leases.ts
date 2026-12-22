@@ -6,8 +6,13 @@ import { assertSafeId, sessionQueuesDir } from "./paths.js";
 
 const RUN_LEASE_STALE_MS = 30_000;
 
-export function acquireRunLease(lockfilePath: string) {
-  return lock(lockfilePath, {
+// Leases this process currently holds. A lease whose lock file disappears
+// while held is "compromised" and exits the process, so callers that tear
+// down a Controller home (tests, migrations) must wait for this to drain.
+const heldLeases = new Set<string>();
+
+export async function acquireRunLease(lockfilePath: string): Promise<() => Promise<void>> {
+  const release = await lock(lockfilePath, {
     lockfilePath,
     realpath: false,
     stale: RUN_LEASE_STALE_MS,
@@ -17,6 +22,19 @@ export function acquireRunLease(lockfilePath: string) {
       process.exit(1);
     },
   });
+  heldLeases.add(lockfilePath);
+  return async () => {
+    try {
+      await release();
+    } finally {
+      heldLeases.delete(lockfilePath);
+    }
+  };
+}
+
+/** Lock files of the run leases this process holds right now. */
+export function heldRunLeases(): string[] {
+  return [...heldLeases];
 }
 
 export function hasLiveRunLease(lockfilePath: string) {

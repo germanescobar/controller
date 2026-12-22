@@ -5,6 +5,7 @@ import http from "node:http";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 test("dismissing user input clears the runtime attention flag", async () => {
   const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "session-attention-"));
@@ -79,6 +80,6 @@ test("dismissing user input clears the runtime attention flag", async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previousHome === undefined) delete process.env.CONTROLLER_HOME;
     else process.env.CONTROLLER_HOME = previousHome;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
   }
 });

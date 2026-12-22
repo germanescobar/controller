@@ -1039,7 +1039,9 @@ sessionsRouter.post("/:projectId/sessions/branch", async (req, res) => {
   // `worktreeId` is optional — when absent, the branch inherits the
   // source's worktree. Cross-project branches aren't supported; the
   // source must live in the same project the route is mounted on.
-  const located = await locateSessionById(sourceSessionId);
+  // Archived worktrees keep their history; "Continue on main" branches
+  // from them, so the source lookup must include removed rows.
+  const located = await locateSessionById(sourceSessionId, { includeRemoved: true });
   if (!located) {
     res.status(404).json({ error: "Source session not found" });
     return;
@@ -1619,9 +1621,12 @@ async function launchSessionStream(
     return;
   }
 
+  // Include archived rows so a removed worktree is reported as unavailable
+  // (409) rather than unknown (404); the default lookup hides them (#452).
   const worktree = await resolveWorktree(
     req.params.projectId,
-    req.query.worktreeId as string | undefined
+    req.query.worktreeId as string | undefined,
+    { includeRemoved: true },
   );
   if (!worktree) {
     res.status(404).json(

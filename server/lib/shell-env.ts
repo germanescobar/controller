@@ -15,6 +15,15 @@ export const CONTROLLER_INTERNAL_ENV = [
   "NODE_ENV",
   "SERVE_CLIENT_DIST",
   "CLIENT_DIST_DIR",
+  // Session identity of whichever agent launched this server (a dev
+  // instance started from a Controller session inherits them). Children
+  // must only see the ids `controllerAgentEnv` stamps for their own
+  // session; an inherited launch token made a resumed turn's
+  // `tasks comment self` fail verification, and an inherited task id would
+  // attribute comments to the wrong task (issue #566).
+  "CONTROLLER_SESSION_ID",
+  "CONTROLLER_TASK_ID",
+  "CONTROLLER_TASK_COMMENT_LAUNCH_TOKEN",
 ] as const;
 
 const CONTROLLER_INTERNAL_ENV_SET = new Set<string>(CONTROLLER_INTERNAL_ENV);

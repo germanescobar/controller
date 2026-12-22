@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is Controller's primary platform. Linux runs currently fail
+        # in crash-recovery queue dispatch and tmux-only terminal tests; add
+        # ubuntu-latest here once those are fixed.
+        os: [macos-latest]
+        # The suite must pass both with the default per-file parallelism and
+        # one file at a time (issue #566).
+        mode: [parallel, serial]
+    env:
+      # Tests never launch Electron; skip the large binary download.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    defaults:
+      run:
+        # Check out and run under a path containing spaces so path-quoting
+        # regressions fail CI instead of a user's machine.
+        working-directory: checkout with spaces
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: checkout with spaces
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: checkout with spaces/package-lock.json
+
+      - name: Install tmux
+        run: command -v tmux || brew install tmux
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        env:
+          TEST_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          # Temp fixtures also live under a path with spaces.
+          export TMPDIR="$RUNNER_TEMP/tmp with spaces"
+          mkdir -p "$TMPDIR"
+          if [ "$TEST_MODE" = serial ]; then
+            npm run test:serial
+          else
+            npm test
+          fi

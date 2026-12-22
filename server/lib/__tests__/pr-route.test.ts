@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 /*
  * Issue #387: `GET /api/projects/:projectId/git/pr` returns the open
@@ -122,7 +123,7 @@ async function withPrEnv<T>(
     else process.env.CONTROLLER_HOME = previous;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
-    await fs.rm(homeDir, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(homeDir)) await fs.rm(homeDir, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });
   }
 }

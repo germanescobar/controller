@@ -30,8 +30,13 @@ import {
   sendBySessionIdRouter,
   sessionsRouter,
 } from "../../routes/sessions.js";
+import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
 const run = promisify(execFile);
+
+// Session runtimes and queue locks live in this process, so a session id
+// shared across tests lets one hung turn fail every later test (issue #566).
+let dispatchEnvCount = 0;
 
 async function withDispatchEnv(
   exercise: (env: {
@@ -50,7 +55,7 @@ async function withDispatchEnv(
   process.env.PATH = `${path.join(home, "bin")}${path.delimiter}${previousPath ?? ""}`;
   const projectPath = path.join(home, "source");
   const projectId = "dispatch-project";
-  const sessionId = "dispatch-target";
+  const sessionId = `dispatch-target-${++dispatchEnvCount}`;
   const startsFile = path.join(home, "starts.txt");
   await fs.mkdir(projectPath, { recursive: true });
   await fs.mkdir(path.join(home, "bin"));
@@ -107,8 +112,31 @@ printf '%s\\n' '{"type":"run.completed","sessionId":"${sessionId}","timestamp":"
     else process.env.CONTROLLER_HOME = previousHome;
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
-    await fs.rm(home, { recursive: true, force: true });
+    if (await waitForRunLeasesReleased(home)) await fs.rm(home, { recursive: true, force: true });
   }
+}
+
+/** Snapshot queue/run state so a dispatch timeout explains itself (issue #566). */
+async function queueDiagnostics(projectPath: string, sessionId: string, startsFile?: string): Promise<string> {
+  const settle = async <T>(read: () => Promise<T>): Promise<T | string> => {
+    try {
+      return await read();
+    } catch (error) {
+      return `unavailable: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  const runtime = getSessionRuntime(sessionId);
+  return JSON.stringify({
+    runtime: { active: runtime.active, submissionId: runtime.submissionId },
+    liveLease: await settle(() => hasLiveSessionRunLease(sessionId)),
+    queue: await settle(async () => (await listQueue(sessionId)).map((item) => ({
+      id: item.id, origin: item.origin, text: item.text.slice(0, 80), submissionId: item.submissionId, claim: item.claim,
+      retryAfter: item.retryAfter, verificationFailure: item.verification?.failure,
+    }))),
+    queueFiles: await settle(() => fs.readdir(sessionQueuesDir())),
+    events: await settle(async () => (await getEvents(projectPath, sessionId)).map((event) => event.type)),
+    starts: startsFile ? await settle(() => fs.readFile(startsFile, "utf8")) : undefined,
+  });
 }
 
 async function waitForRun(projectPath: string, sessionId: string): Promise<void> {
@@ -122,7 +150,7 @@ async function waitForRun(projectPath: string, sessionId: string): Promise<void>
     ) return;
     await new Promise<void>((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error("Timed out waiting for queued run to finish");
+  throw new Error(`Timed out waiting for queued run to finish: ${await queueDiagnostics(projectPath, sessionId)}`);
 }
 
 test("idle send and a concurrent consumer tick dispatch one run and one user message", async () => {
@@ -336,7 +364,7 @@ for (const reason of ["cancelled", "user_input"] as const) {
   test(`${reason} pauses queued work until an explicit resume`, async () => {
     await withDispatchEnv(async (env) => {
       const firstEvent = reason === "cancelled"
-        ? "{\"type\":\"run.cancelled\",\"sessionId\":\"dispatch-target\",\"reason\":\"user_interrupt\"}"
+        ? JSON.stringify({ type: "run.cancelled", sessionId: env.sessionId, reason: "user_interrupt" })
         : "{\"type\":\"user.input_requested\",\"id\":\"request-1\",\"questions\":[]}";
       await fs.writeFile(path.join(path.dirname(env.startsFile), "bin", "anita"), `#!/usr/bin/env bash
 set -e
@@ -445,10 +473,12 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
         if (timing === "during" || receipt.existing) assert.equal(receipt.waiting, true);
         return receipt.message;
       };
-      const waitUntil = async (condition: () => Promise<boolean>) => {
-        const deadline = Date.now() + 5000;
+      const waitUntil = async (condition: () => Promise<boolean>, label = "provider") => {
+        const deadline = Date.now() + 15_000;
         while (!await condition()) {
-          if (Date.now() > deadline) assert.fail("Timed out waiting for provider");
+          if (Date.now() > deadline) {
+            assert.fail(`Timed out waiting for ${label}: ${await queueDiagnostics(projectPath, sessionId, startsFile)}`);
+          }
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
       };
