@@ -280,6 +280,14 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
       );
       continue;
     }
+    // Initialized submodules of a linked checkout keep their Git data under
+    // the admin dir and point at it by relative path from inside the
+    // checkout, so a move to a different depth breaks them (Git's own
+    // `worktree move` refuses this layout too).
+    if ((await listDirs(path.join(adminDir, "modules"))).length > 0) {
+      unsupported.push(`${checkoutPath} has initialized submodules`);
+      continue;
+    }
     let gitdir: string | null = null;
     try {
       gitdir = await fs.readFile(path.join(adminDir, "gitdir"), "utf-8");
@@ -291,7 +299,7 @@ export async function planHomeMigration(options: HomeMigrationOptions): Promise<
 
   if (unsupported.length > 0) {
     throw new HomeMigrationError(
-      "This home contains Git repositories whose worktree links would break in both directions if moved:\n" +
+      "This home contains Git checkouts whose links would break if moved:\n" +
         unsupported.map((line) => `  - ${line}`).join("\n") +
         `\nNothing was changed. Keep the existing home with CONTROLLER_HOME=${from} instead (see README).`
     );

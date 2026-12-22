@@ -64,7 +64,7 @@ export CONTROLLER_HOME=~/coding-orchestrator
 
 Set it wherever you start Controller (shell profile, launch script). The value must resolve to the exact old path.
 
-**Option 2 — migrate to the platform home.** Quit Controller and let any agent runs finish, then run the migration from a checkout of this repository. It refuses to run while a Controller server or agent run is live, refuses to merge into an existing destination, and refuses (changing nothing) when the home contains a main Git repository with linked worktrees, because moving it would break those links in both directions. Use option 1 for that layout:
+**Option 2 — migrate to the platform home.** Quit Controller and let any agent runs finish, then run the migration from a checkout of this repository. It refuses to run while a Controller server or agent run is live, refuses to merge into an existing destination, and refuses (changing nothing) when the home contains a main Git repository with linked worktrees, or a linked checkout with initialized submodules, because moving them would break their Git links. Use option 1 for that layout:
 
 ```sh
 # Preview: lists store re-keys, rewritten records, and checkouts to repair

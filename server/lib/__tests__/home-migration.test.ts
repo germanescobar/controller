@@ -400,6 +400,44 @@ test("refuses, without changes, a home holding a main repository with linked wor
   }
 });
 
+test("refuses, without changes, a linked checkout with initialized submodules", async () => {
+  const fx = await makeFixture();
+  try {
+    const subSource = path.join(fx.root, "sub-source");
+    await fs.mkdir(subSource);
+    git(subSource, "init", "-q", "-b", "main");
+    await fs.writeFile(path.join(subSource, "s.txt"), "s\n");
+    git(subSource, "add", ".");
+    git(subSource, "commit", "-q", "-m", "init");
+    // Initialized inside the linked checkout: its Git data lives under the
+    // main repo's per-worktree admin dir, reached by a relative path.
+    git(fx.oldCheckout, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subSource, "sub");
+    const submodule = path.join(fx.oldCheckout, "sub");
+    assert.match(await fs.readFile(path.join(submodule, ".git"), "utf-8"), /^gitdir: \.\./);
+    const before = await snapshot(fx.from);
+
+    // fx.to is deeper than fx.from, so the relative pointer would break.
+    for (const dryRun of [true, false]) {
+      await assert.rejects(
+        migrateControllerHome({ from: fx.from, to: fx.to, backupDir: fx.backup, dryRun }),
+        (error: unknown) =>
+          error instanceof HomeMigrationError &&
+          error.message.includes(`${fx.oldCheckout} has initialized submodules`) &&
+          error.message.includes(`CONTROLLER_HOME=${fx.from}`)
+      );
+    }
+    assert.deepEqual(await snapshot(fx.from), before);
+    await assert.rejects(fs.access(fx.to));
+    await assert.rejects(fs.access(fx.backup));
+    // The source checkout and its submodule still work.
+    git(fx.oldCheckout, "status", "--short");
+    assert.equal(git(submodule, "rev-parse", "--show-toplevel").trim(), submodule);
+    assert.doesNotMatch(worktreeList(fx.repo), /prunable/);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test("a standalone repository inside the home moves without refusal", async () => {
   const fx = await makeFixture();
   try {
