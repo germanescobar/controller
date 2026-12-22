@@ -52,7 +52,9 @@ sessions:
 | **Done** | You (or the task's agent) marked it done. |
 
 During a Voice call, once Voice queues a task completion, approval of that
-same attempt won’t trigger another spoken announcement. The coordinator still
+same attempt won’t trigger another spoken announcement. If verification finishes
+first, Voice waits for the primary agent’s answer. A separate request from the
+verifier can still be announced. The coordinator still
 posts the review update in chat. You can ask Voice to repeat the last played
 notification.
 

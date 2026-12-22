@@ -206,6 +206,11 @@ export function recordTurnReport(runtime: SessionRuntimeState, report: VoiceRepo
   if (runtime.active) turnReports.set(runtime, { ...report, detail: voiceExcerpt(report.detail) });
 }
 
+export function pendingPrimaryAttempt(sessionId: string, taskId: string) {
+  const report = turnReports.get(getSessionRuntime(sessionId));
+  if (report?.source === "primary" && report.taskId === taskId) return report.completionAttempt;
+}
+
 // Terminal events are omitted from transcripts. Keep a bounded replay window
 // for active calls, including short runs that start and end between polls.
 const recentTurns: Array<{

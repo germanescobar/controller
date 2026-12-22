@@ -9,7 +9,8 @@ import { listTasks, taskStatusTransitions } from "../lib/tasks.js";
 import { ensureTasksBackfilled } from "../lib/task-backfill.js";
 import { readCoordinatorReply, stopWatchingCoordinator } from "../lib/voice-replies.js";
 import { confirmVoiceAction, prepareVoiceAction } from "../lib/voice-actions.js";
-import { getSessionRuntime, recentSessionTurns } from "../lib/session-runtime.js";
+import { approvalFollowUp } from "../lib/verification-reply.js";
+import { getSessionRuntime, pendingPrimaryAttempt, recentSessionTurns } from "../lib/session-runtime.js";
 import { getWorktree } from "../lib/worktrees.js";
 import { taskPullRequest } from "../lib/task-views.js";
 import { VOICE_ACTION_TOOL, VOICE_LOOKUP_TOOL, voicePr, voiceSessionRole, type VoiceTaskState } from "../../shared/voice.js";
@@ -102,7 +103,10 @@ voiceRouter.get("/updates", async (_req, res) => {
   const rows = await Promise.all(tasks.map(async (task) => {
     const project = names.get(task.projectId);
     if (!task.primarySessionId || project === undefined) return [];
-    const transitions = taskStatusTransitions(task).filter(({ kind }) => kind === "ready");
+    // Verification can finish while the implementation is still composing its
+    // answer. Release the durable fallback on any terminal event, even cancellation.
+    const pending = pendingPrimaryAttempt(task.primarySessionId, task.id);
+    const transitions = taskStatusTransitions(task).filter(({ kind, id }) => kind === "ready" && id !== pending);
     const taskTurns = task.doneAt ? [] : turns.filter(({ sessionId, scope }) =>
       task.sessionIds.includes(sessionId) &&
       (!scope || (scope.projectId === task.projectId && scope.worktreeId === task.worktreeId)));
@@ -132,9 +136,16 @@ voiceRouter.get("/updates", async (_req, res) => {
     const pr = voicePr({ pr: taskPullRequest(task, worktree?.linkedPr, tasks), prUrl: task.prUrl });
     const base = { id: task.id, project, title: task.title, pr };
     return [
-      ...taskTurns.map(({ id, status, sessionId, provider, detail, report }) => {
+      ...taskTurns.flatMap(({ id, status, sessionId, provider, detail, report }) => {
         const recorded = report?.taskId === task.id && report.projectId === task.projectId &&
           report.worktreeId === task.worktreeId ? report : undefined;
+        if (recorded?.source === "verifier" && recorded.completionAttempt) {
+          // The ready transition already represents this approval. Keep any
+          // separate final message under its own turn ID.
+          const extra = approvalFollowUp(detail);
+          if (!extra) return [];
+          return { ...base, event: { id, status, sessionId, provider, source: recorded.source, detail: extra } };
+        }
         const includeReport = recorded && recorded.source !== "primary" && detail;
         return { ...base, event: {
           id, status, sessionId, provider, source: recorded?.source ?? voiceSessionRole(task, sessionId),

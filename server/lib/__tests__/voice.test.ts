@@ -542,7 +542,14 @@ test("voice updates snapshot each accepted review and verification report on its
   });
 });
 
-test("Voice speaks one completion across the primary turn, approval and verifier turn", async () => {
+const completionOrders = ["primary first", "approval first", "primary cancelled", "additional verifier request"] as const;
+for (const order of completionOrders) {
+  test(`Voice completion with ${order}`, async () => {
+    await checkCompletionOrder(order);
+  });
+}
+
+async function checkCompletionOrder(order: typeof completionOrders[number]) {
   const { execFileSync } = await import("node:child_process");
   const { withTaskFixture } = await import("./task-fixtures.js");
   const { createTask } = await import("../tasks.js");
@@ -556,7 +563,7 @@ test("Voice speaks one completion across the primary turn, approval and verifier
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
       "commit", "--allow-empty", "-qm", "fixture"], { cwd });
     const scope = { projectId: fixture.projectId, worktreeId: "feature" };
-    const primary = "count-primary";
+    const primary = "count-" + order.replace(" ", "-");
     const sessions = [primary];
     const task = await createTask({ ...scope, primarySessionId: primary, title: "Count the letters in Controller",
       description: "", createdBy: { kind: "coordinator", sessionId: "coordinator" } });
@@ -582,18 +589,39 @@ test("Voice speaks one completion across the primary turn, approval and verifier
       markSessionActive(primary, { metadata: scope });
       const { verifierId, attempt } = (await reportVerification(task.id, "ready", "Counted mentally", primary)).verification!;
       sessions.push(verifierId);
+      const approve = async () => {
+        markSessionActive(verifierId, { metadata: scope });
+        await reportVerification(task.id, "approve", "Verified ten letters", verifierId, attempt);
+        await poll();
+        assert.deepEqual(updates.next(), []);
+        const approval = "I verified and approved the count of 10 letters in “Controller.”";
+        const extra = order === "approval first" ? "Which word should I count next?"
+          : order === "additional verifier request" ? "Publishing is blocked. Please choose a destination." : "";
+        finish(verifierId, extra ? approval + " " + extra : approval);
+        await poll();
+        if (extra) {
+          assert.deepEqual(updates.next().map(update => update.detail), [extra]);
+          updates.delivered(updates.next());
+        }
+        assert.deepEqual(updates.next(), []);
+      };
+      const approvalFirst = order === "approval first" || order === "primary cancelled";
+      if (approvalFirst) await approve();
+      if (order === "primary cancelled") {
+        createTurnRecorder("codex", scope)(primary, {
+          type: "run.cancelled", sessionId: primary, timestamp: new Date().toISOString(), reason: "user_interrupt",
+        });
+        await poll();
+        assert.deepEqual(updates.next().map(update => update.status), ["verified ready for review"]);
+        return;
+      }
       finish(primary, "Controller has 10 letters.");
       await poll();
       const first = updates.next();
       assert.equal(first.length, 1);
       assert.equal(first[0].detail, "Controller has 10 letters.");
       updates.delivered(first);
-      markSessionActive(verifierId, { metadata: scope });
-      await reportVerification(task.id, "approve", "Verified ten letters", verifierId, attempt);
-      await poll();
-      finish(verifierId, "I verified and approved the count.");
-      await poll();
-      assert.deepEqual(updates.next(), []);
+      if (!approvalFirst) await approve();
       markSessionActive(primary, { metadata: scope });
       finish(primary, "Which word should I count next?");
       await poll();
@@ -603,4 +631,4 @@ test("Voice speaks one completion across the primary turn, approval and verifier
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
-});
+}

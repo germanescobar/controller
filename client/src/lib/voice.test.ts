@@ -235,7 +235,7 @@ test("voice reads both projects, yields to speech, announces each status once an
     done("interrupted");
     receive({ type: "input_audio_buffer.speech_started" });
     buffer("cleared", "interrupted");
-    updates.observe([{ ...deploy, event: { id: "verifier", status: "agent turn finished", completionAttempt } }]);
+    updates.observe([{ ...deploy, ready: completionAttempt }]);
     assert.equal(updates.next().length, 1);
     transcript("interrupted", "Still partial");
     assert.equal((await recall("after-interruption")).transcript, spoken);
@@ -806,7 +806,7 @@ test("Voice groups only completion records for the same task and attempt", () =>
   const ready = { ...task, ready: "one" };
   const updates = new VoiceUpdates();
   updates.observe([]);
-  updates.observe([{ ...task, event }, ready, { ...task, event: { ...event, id: "approval" } }]);
+  updates.observe([{ ...task, event }, ready]);
   assert.deepEqual(updates.next().map(update => update.id), ["count:event:primary"]);
   updates.delivered(updates.next());
   updates.observe([ready, { ...task, ready: "two" }, { ...ready, id: "other" },
@@ -817,6 +817,24 @@ test("Voice groups only completion records for the same task and attempt", () =>
   // A completion before the call was never queued. Announce the new approval.
   const laterCall = new VoiceUpdates();
   laterCall.observe([{ ...task, event }]);
-  laterCall.observe([ready, { ...task, event: { ...event, id: "approval" } }]);
+  laterCall.observe([ready]);
   assert.deepEqual(laterCall.next().map(update => update.id), ["count:ready:one"]);
+});
+
+test("an early ready receipt never swallows a later primary answer", () => {
+  const task = { id: "count", project: "Demo", title: "Count the letters in Controller" };
+  const ready = { ...task, ready: "one" };
+  const event = { id: "primary", source: "primary", status: "agent turn finished",
+    completionAttempt: "one", detail: "Controller has 10 letters." };
+  for (const delivered of [false, true]) {
+    const updates = new VoiceUpdates();
+    updates.observe([]);
+    updates.observe([ready]);
+    const early = updates.next();
+    if (delivered) updates.delivered(early);
+    updates.observe([ready, { ...task, event }]);
+    assert.deepEqual(updates.next().map(item => item.detail), [event.detail]);
+    updates.delivered(early);
+    assert.deepEqual(updates.next().map(item => item.detail), [event.detail]);
+  }
 });

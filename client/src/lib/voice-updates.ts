@@ -30,12 +30,16 @@ export class VoiceUpdates {
     for (const id of this.transient) if (!transient.has(id)) this.seen.delete(id);
     this.transient = transient;
     for (const update of current) {
-      // Reserve the ready receipt when queuing the first completion. Interrupted
-      // audio retries that same pending item. Historical turns reserve nothing.
-      const receipt = update.completionAttempt ? readyId(update.taskId, update.completionAttempt) : update.id;
-      if ((this.initialized || update.transient) && !this.seen.has(update.id) && !this.seen.has(receipt)) {
+      if (this.seen.has(update.id)) continue;
+      if (this.initialized || update.transient) {
+        // A generic approval can never stand in for the primary answer. Replace
+        // a queued fallback and reserve its ID through interruptions and retries.
+        if (update.completionAttempt) {
+          const receipt = readyId(update.taskId, update.completionAttempt);
+          this.pending = this.pending.filter(item => item.id !== receipt);
+          this.seen.add(receipt);
+        }
         this.pending.push(update);
-        this.seen.add(receipt);
       }
       this.seen.add(update.id);
     }
