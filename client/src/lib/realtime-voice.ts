@@ -8,6 +8,9 @@ interface RealtimeEvent {
   type: string;
   error?: { event_id?: string };
   response_id?: string;
+  previous_item_id?: string | null;
+  item_id?: string;
+  item?: { id?: string };
   transcript?: string;
   response?: {
     id: string;
@@ -45,6 +48,7 @@ interface ResponseTurn {
   announcement?: VoiceUpdate[] | CoordinatorAnnouncement;
   confirmationId?: string;
   interrupted?: boolean;
+  playbackStarted?: boolean;
 }
 
 export class RealtimeVoice {
@@ -61,7 +65,10 @@ export class RealtimeVoice {
   // Unlike task updates these belong only to this live connection.
   private replies: CoordinatorAnnouncement[] = [];
   private notifications: DeliveredNotification[] = [];
-  private userSpeaking = false;
+  private pendingHistory?: { notice: DeliveredNotification; playback: "complete" | "partial" };
+  private committedUser?: { id?: string; predecessor?: string };
+  private historyWrite?: { eventId: string; itemId: string; anchored: boolean };
+  private speech?: "speaking" | "awaitingCommit";
   private questionPending = false;
   private answeringTool = false;
   private confirmationPrompt?: VoiceConfirmation;
@@ -171,6 +178,7 @@ export class RealtimeVoice {
     this.abort.abort();
     this.replies.length = 0;
     this.notifications.length = 0;
+    this.pendingHistory = undefined;
     clearTimeout(this.timer);
     clearTimeout(this.responseTimer);
     this.mic?.getTracks().forEach((track) => track.stop());
@@ -252,9 +260,13 @@ export class RealtimeVoice {
     }
   }
 
-  private scheduleTurn() {
-    if (!this.ready || this.abort.signal.aborted || this.turn || this.userSpeaking || this.answeringTool) return;
+  private scheduleTurn(historyAdded = false) {
+    if (!this.ready || this.abort.signal.aborted || this.turn || this.historyWrite || this.speech === "speaking" || this.answeringTool) return;
     clearTimeout(this.timer);
+    if (this.pendingHistory && (this.questionPending || this.confirmationPrompt)) {
+      this.recordAnnouncement();
+      return;
+    }
     if (this.questionPending) {
       this.questionPending = false;
       this.createResponse();
@@ -271,9 +283,13 @@ export class RealtimeVoice {
       }, confirmationId);
       return;
     }
-    if ((this.replies.length || this.updates.next().length) && !this.playbackBlocked) {
+    if (!this.speech && (this.replies.length || this.updates.next().length) && !this.playbackBlocked) {
       this.timer = setTimeout(() => {
-        if (this.turn || this.userSpeaking || this.answeringTool || this.playbackBlocked || this.abort.signal.aborted) return;
+        if (this.turn || this.speech || this.answeringTool || this.playbackBlocked || this.abort.signal.aborted) return;
+        if (this.pendingHistory) {
+          this.recordAnnouncement();
+          return;
+        }
         const reply = this.replies[0];
         if (reply) {
           // Give this turn the completed result as its only input. Replaying the
@@ -302,11 +318,37 @@ export class RealtimeVoice {
             "Prefer recorded review and verification results. A revision request is for the agent. Include only explicit user requests, never turn suggestions into asks. Omit an absent ask. " +
             "For a linked PR mention its state including whether merged, or say if unknown.",
         });
-      }, 1100);
+      }, historyAdded ? 0 : 1100);
     }
   }
 
+  // Keep one record until the next turn so a late transcript can fill it in.
+  // Insert before already committed audio. Setting response.input instead would
+  // replace the ordinary conversation, including the spoken question.
+  private recordAnnouncement(predecessor: string | null | undefined = this.committedUser?.predecessor) {
+    if (!this.pendingHistory || this.historyWrite) return;
+    const { notice, playback } = this.pendingHistory;
+    // If the predecessor is unknown or rejected, append context identifying
+    // the user audio it precedes logically. Never guess the start of history.
+    const text = JSON.stringify({
+      taskAnnouncement: { playback, transcript: notice.transcript ?? null, updates: notice.updates },
+      beforeUserItemId: predecessor ? undefined : this.committedUser?.id,
+    });
+    const eventId = crypto.randomUUID();
+    const itemId = crypto.randomUUID().replaceAll("-", "");
+    this.historyWrite = { eventId, itemId, anchored: Boolean(predecessor) };
+    this.responseTimer = setTimeout(() => {
+      this.fail(new Error("Couldn’t confirm the voice announcement. Reconnect to continue."));
+    }, 10_000);
+    this.send({
+      type: "conversation.item.create", event_id: eventId,
+      previous_item_id: predecessor ?? undefined,
+      item: { id: itemId, type: "message", role: "assistant", content: [{ type: "output_text", text }] },
+    });
+  }
+
   private createResponse(announcement?: VoiceUpdate[] | CoordinatorAnnouncement, response?: object, confirmationId?: string) {
+    this.committedUser = undefined;
     const eventId = crypto.randomUUID();
     this.turn = { eventId, announcement, confirmationId };
     clearTimeout(this.responseTimer);
@@ -341,16 +383,24 @@ export class RealtimeVoice {
       return;
     }
     clearTimeout(this.responseTimer);
-    if (turn.done && !turn.interrupted && turn.playback === "stopped" && turn.announcement && !this.playbackBlocked) {
+    if (turn.announcement && !this.playbackBlocked) {
+      const complete = turn.done && !turn.interrupted && turn.playback === "stopped";
       if (Array.isArray(turn.announcement)) {
-        if (turn.id) {
-          this.notifications.unshift({
-            responseId: turn.id, updates: turn.announcement.map(notificationData), transcript: turn.transcript,
-          });
-          if (this.notifications.length > 5) this.notifications.pop();
+        if (turn.id && (complete || turn.playbackStarted)) {
+          // Generated words can run ahead of playback. A cleared buffer gives
+          // us no reliable transcript of the portion the user actually heard.
+          const notice = {
+            responseId: turn.id, updates: turn.announcement.map(notificationData),
+            transcript: complete ? turn.transcript : undefined,
+          };
+          this.pendingHistory = { notice, playback: complete ? "complete" : "partial" };
+          if (complete) {
+            this.notifications.unshift(notice);
+            if (this.notifications.length > 5) this.notifications.pop();
+            this.updates.delivered(turn.announcement);
+          }
         }
-        this.updates.delivered(turn.announcement);
-      } else this.replies.shift();
+      } else if (complete) this.replies.shift();
     }
     this.releaseTurn(turn);
   }
@@ -382,7 +432,7 @@ export class RealtimeVoice {
         void this.pollUpdates();
         break;
       case "input_audio_buffer.speech_started":
-        this.userSpeaking = true;
+        this.speech = "speaking";
         if (turn?.confirmationId) this.dismissActionPrompt(turn.confirmationId);
         if (turn?.announcement && !(Array.isArray(turn.announcement) && turn.playback === "stopped")) {
           // Remember interruptions even if response.created arrives after the user commits.
@@ -391,18 +441,31 @@ export class RealtimeVoice {
         }
         break;
       case "input_audio_buffer.speech_stopped":
-        this.userSpeaking = false;
+        this.speech = "awaitingCommit";
         break;
       case "input_audio_buffer.committed":
+        this.committedUser ??= {
+          id: event.item_id,
+          predecessor: event.previous_item_id === null ? "root" : event.previous_item_id,
+        };
         this.coordinatorRequests = new Map();
-        this.userSpeaking = false;
+        this.speech = undefined;
         this.questionPending = true;
         this.scheduleTurn();
+        break;
+      case "conversation.item.added":
+      case "conversation.item.done":
+        if (this.historyWrite && event.item?.id === this.historyWrite.itemId) {
+          clearTimeout(this.responseTimer);
+          this.historyWrite = undefined;
+          this.pendingHistory = undefined;
+          this.scheduleTurn(true);
+        }
         break;
       case "response.created":
         if (turn) {
           turn.id = event.response?.id;
-          if (turn.interrupted || (this.userSpeaking && turn.announcement)) this.interruptTurn(turn);
+          if (turn.interrupted || (this.speech && turn.announcement)) this.interruptTurn(turn);
         }
         break;
       case "response.output_audio_transcript.done":
@@ -424,8 +487,9 @@ export class RealtimeVoice {
           if (turn.playback === "playing") {
             if (turn.interrupted) this.send({ type: "output_audio_buffer.clear" });
             else {
+              turn.playbackStarted = true;
               this.onState("speaking");
-              if (this.userSpeaking && turn.announcement) this.interruptTurn(turn);
+              if (this.speech && turn.announcement) this.interruptTurn(turn);
             }
           }
           else this.finishTurn();
@@ -460,6 +524,16 @@ export class RealtimeVoice {
         }
         break;
       case "error":
+        if (this.historyWrite && event.error?.event_id === this.historyWrite.eventId) {
+          clearTimeout(this.responseTimer);
+          if (!this.historyWrite.anchored) {
+            this.fail(new Error("OpenAI couldn’t save the voice announcement. Reconnect to continue."));
+            return;
+          }
+          this.historyWrite = undefined;
+          this.recordAnnouncement(null);
+          break;
+        }
         // Cancellation can race with response.done. A rejected create has no response ID.
         if (turn && event.error?.event_id === turn.eventId) {
           this.fail(new Error("OpenAI couldn’t continue the call. Reconnect to try again."));
@@ -488,6 +562,7 @@ export class RealtimeVoice {
 
   reportActionResult(message: string) {
     if (this.abort.signal.aborted) return;
+    this.recordAnnouncement();
     this.send({
       type: "conversation.item.create",
       item: {

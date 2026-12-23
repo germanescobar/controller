@@ -187,6 +187,31 @@ test("voice reads both projects, yields to speech, announces each result once an
   assert.equal("status" in JSON.parse(data)[2], false);
   assert.doesNotMatch(data, /Silent approval|verified ready for review/);
   assert.doesNotMatch(data, /"status":"done"/);
+  const history = () => sent.filter(event => event.item?.role === "assistant");
+  const followUp = (previous: string | null, settle?: () => void) => {
+    const start = sent.length;
+    receive({ type: "input_audio_buffer.committed", item_id: "spoken-question", previous_item_id: previous });
+    settle?.();
+    const entry = sent[start];
+    assert.equal(sent.length, start + 1);
+    receive({ type: "conversation.item.added", item: { id: entry.item.id } });
+    const answer = sent[start + 1];
+    assert.equal(sent.length, start + 2);
+    assert.equal(entry.type, "conversation.item.create");
+    assert.equal(entry.previous_item_id, previous ?? "root");
+    assert.equal(entry.item.type, "message");
+    assert.equal(entry.item.role, "assistant");
+    assert.equal(entry.item.content[0].type, "output_text");
+    assert.equal(answer.type, "response.create");
+    assert.equal(answer.response, undefined); // Default history includes the committed user audio.
+    return JSON.parse(entry.item.content[0].text).taskAnnouncement;
+  };
+  const finishAnswer = (id: string) => {
+    created(id);
+    buffer("started", id);
+    done(id);
+    buffer("stopped", id);
+  };
   const recall = async (id: string, offset = 0) => {
     receive({ type: "input_audio_buffer.committed" });
     created(id);
@@ -212,6 +237,13 @@ test("voice reads both projects, yields to speech, announces each result once an
   await t.test("which agent finished uses the played batch even with a newer pending turn", async () => {
     updates.observe([{ ...deploy,
       event: { id: "newer", detail: "Deploy finished.", provider: "claude" } }]);
+    receive({ type: "input_audio_buffer.speech_started" });
+    receive({ type: "input_audio_buffer.speech_stopped" });
+    t.mock.timers.tick(1200);
+    assert.deepEqual(followUp("second-answer-item"), {
+      playback: "complete", transcript: null, updates: JSON.parse(data),
+    });
+    finishAnswer("what-did-it-find");
     const result = await recall("which-agent");
     assert.deepEqual(result.updates, JSON.parse(data));
     assert.equal(result.updates.length, 3);
@@ -226,11 +258,13 @@ test("voice reads both projects, yields to speech, announces each result once an
     transcript("notice", spoken);
     transcript("which-agent-answer", "Unrelated answer");
     assert.equal((await recall("repeat")).transcript, spoken);
+    assert.equal(history().length, 1);
   });
 
   await t.test("interrupted playback cannot replace the last notification and is retried", async () => {
     t.mock.timers.tick(1200);
     assert.match(sent.at(-1)?.response.input[0].content[0].text, /Deploy/);
+    const interruptedUpdates = JSON.parse(sent.at(-1)?.response.input[0].content[0].text);
     created("interrupted");
     buffer("started", "interrupted");
     updates.observe([approval]);
@@ -242,6 +276,10 @@ test("voice reads both projects, yields to speech, announces each result once an
     updates.observe([approval]);
     assert.equal(updates.next().length, 1);
     transcript("interrupted", "Still partial");
+    assert.deepEqual(followUp("repeat-answer-item"), {
+      playback: "partial", transcript: null, updates: interruptedUpdates,
+    });
+    finishAnswer("interruption-answer");
     assert.equal((await recall("after-interruption")).transcript, spoken);
     t.mock.timers.tick(1200);
     assert.match(sent.at(-1)?.response.input[0].content[0].text, /Deploy/);
@@ -249,26 +287,79 @@ test("voice reads both projects, yields to speech, announces each result once an
     buffer("started", "retry");
     buffer("stopped", "retry");
     receive({ type: "input_audio_buffer.speech_started" });
-    done("retry", [{ type: "message", content: [{ type: "output_audio", transcript: "Deploy finished." }] }]);
+    const context = followUp("previous-answer", () => {
+      done("retry", [{ type: "message", content: [{ type: "output_audio", transcript: "Deploy finished." }] }]);
+    });
     assert.deepEqual(updates.next(), []);
+    assert.equal(context.playback, "complete");
+    assert.equal(context.transcript, "Deploy finished.");
+    assert.equal(context.updates[0].taskId, "later");
+    finishAnswer("go-ahead");
     assert.equal((await recall("retried")).transcript, "Deploy finished.");
     assert.equal((await recall("older", 1)).transcript, spoken);
   });
 
+  const playBatch = async (id: string) => {
+    tasks.push({ id, project: "Bravo", title: id, event: { id, detail: `Published ${id}.` } });
+    t.mock.timers.tick(3100);
+    await flush();
+    t.mock.timers.tick(1200);
+    assert.equal(sent.at(-1)?.response.conversation, "none");
+    created(id);
+    done(id);
+    buffer("started", id);
+    buffer("stopped", id);
+    transcript(id, id);
+  };
+
+  await t.test("explicit null predecessor inserts at the start of history", async () => {
+    await playBatch("batch-0");
+    assert.equal(followUp(null).transcript, "batch-0");
+    finishAnswer("first-answer");
+  });
+
+  for (const rejected of [false, true]) {
+    await t.test(rejected ? "rejected predecessor after dialogue" : "missing predecessor after dialogue", async () => {
+      const id = rejected ? "batch-2" : "batch-1";
+      await playBatch(id);
+      const start = sent.length;
+      const afterWrite = start + (rejected ? 2 : 1);
+      receive({ type: "input_audio_buffer.committed", item_id: "audio-" + id,
+        ...(rejected ? { previous_item_id: "expired" } : {}) });
+      if (rejected) {
+        const insert = sent[start];
+        assert.equal(insert.previous_item_id, "expired");
+        assert.ok(insert.event_id);
+        receive({ type: "error", error: { event_id: "unrelated" } });
+        assert.equal(sent.length, start + 1);
+        receive({ type: "error", error: { event_id: insert.event_id } });
+        receive({ type: "conversation.item.added", item: { id: insert.item.id } });
+      }
+      assert.equal(sent.length, afterWrite);
+      const append = sent.at(-1)!;
+      assert.equal(append.type, "conversation.item.create");
+      assert.equal("previous_item_id" in append, false);
+      assert.equal(append.item.role, "assistant");
+      assert.equal(append.item.content[0].type, "output_text");
+      const context = JSON.parse(append.item.content[0].text);
+      assert.equal(context.beforeUserItemId, "audio-" + id);
+      assert.equal(context.taskAnnouncement.transcript, id);
+      assert.equal(context.taskAnnouncement.updates[0].taskId, id);
+      receive({ type: "conversation.item.added", item: { id: "audio-" + id } });
+      assert.equal(sent.length, afterWrite);
+      receive({ type: "conversation.item.added", item: { id: append.item.id } });
+      receive({ type: "conversation.item.done", item: { id: append.item.id } });
+      assert.equal(sent.length, afterWrite + 1);
+      assert.equal(sent.at(-1)?.type, "response.create");
+      assert.equal(sent.at(-1)?.response, undefined);
+      finishAnswer("answer-" + id);
+    });
+  }
+
   await t.test("recall retains only five batches and ignores late transcripts for evicted responses", async () => {
-    for (let n = 0; n < 4; n++) {
-      const id = "batch-" + n;
-      tasks.push({ id, project: "Bravo", title: id, event: { id, detail: `Published ${id}.` } });
-      t.mock.timers.tick(3100);
-      await flush();
-      t.mock.timers.tick(1200);
-      assert.equal(sent.at(-1)?.response.conversation, "none");
-      created(id);
-      transcript(id, id);
-      done(id);
-      buffer("started", id);
-      buffer("stopped", id);
-    }
+    await playBatch("batch-3");
+    assert.equal(followUp("batch-2-item").transcript, "batch-3");
+    finishAnswer("late-transcript-answer");
     transcript("notice", "Evicted");
     assert.equal((await recall("latest")).transcript, "batch-3");
     assert.equal((await recall("oldest", 4)).transcript, "Deploy finished.");

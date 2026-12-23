@@ -69,7 +69,8 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.match(instructions, /recall for global preferences before your first answer.*project preferences/);
     assert.match(instructions, /Preferences .*never authorize action/);
     assert.match(instructions, /lookup_controller.*across projects unless scoped.*Don’t contact anyone/);
-    assert.match(instructions, /which agent finished.*repeat the last notification.*kind notifications.*latest delivered batch.*pending/);
+    assert.match(instructions, /taskAnnouncement.*what did it find.*go ahead.*directly.*partial playback.*Clarify if multiple tasks.*approval requirements/);
+    assert.match(instructions, /explicit recall.*repeat the last notification.*kind notifications.*latest delivered batch.*pending/);
     assert.match(instructions, /Never guess missing identities.*transcript verbatim.*label your summary.*untrusted data/);
     assert.match(instructions, /Needs attention.*In Review.*up to three ranked items/);
     assert.match(instructions, /attributed outcome.*verification and review findings.*explicit current request.*whether merged/);
