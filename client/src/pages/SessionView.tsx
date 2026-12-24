@@ -1,3 +1,4 @@
+import { MessageClock, MessageTime } from "../components/MessageTime.tsx";
 import { useComposerModels } from "../lib/composer-models.ts";
 import { useCoordinatorSwitch } from "../lib/coordinator-switch.ts";
 import { markCoordinatorSeen, switchCoordinator } from "../api.ts";
@@ -266,7 +267,7 @@ interface SessionViewProps {
 
 type StreamItem = (
   | { type: "assistant"; text: string }
-  | { type: "user_message"; text: string; attachments?: SessionAttachment[]; eventId?: string }
+  | { type: "user_message"; text: string; attachments?: SessionAttachment[]; eventId?: string; messageTimestamp?: string }
   | { type: "reasoning"; text: string }
   | { type: "tool_call"; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; name?: string; content: string; isError: boolean }
@@ -1955,6 +1956,7 @@ function toolApprovalResponseLabel(
 
 const EventBlock = memo(function EventBlock({
   event,
+  isPending,
   copiedId,
   onCopy,
   onBranch,
@@ -1962,6 +1964,7 @@ const EventBlock = memo(function EventBlock({
   hiddenPendingUserInputEventId,
 }: {
   event: AgentEvent;
+  isPending: boolean;
   copiedId: string | null;
   onCopy: (e: AgentEvent) => void;
   /** Branch-from-here callback. Only the last assistant block of
@@ -2067,6 +2070,7 @@ const EventBlock = memo(function EventBlock({
             )}
             <CollapsibleUserMessage text={visibleText} />
           </div>
+          <MessageTime user timestamp={isPending ? undefined : event.timestamp} />
         </div>
       </div>
     );
@@ -2093,6 +2097,7 @@ const EventBlock = memo(function EventBlock({
         {reasoningText ? <ReasoningBlock text={reasoningText} /> : null}
         {text ? (
           <AssistantBlock
+            timestamp={event.timestamp}
             text={text}
             copiedId={copiedId === event.id ? event.id : null}
             onCopy={() => onCopy(event)}
@@ -2398,13 +2403,14 @@ const PreviewUrlActions = memo(function PreviewUrlActions({ content }: { content
 
 const AssistantBlock = memo(function AssistantBlock({
   text,
+  timestamp,
   copiedId,
   onCopy,
   onBranch,
   branching,
-  children,
 }: {
   text: unknown;
+  timestamp: string | number;
   /** id of the AgentEvent this assistant turn corresponds to.
    *  When it matches, the copy button swaps its icon from Copy to
    *  Check for visual feedback. */
@@ -2431,7 +2437,8 @@ const AssistantBlock = memo(function AssistantBlock({
         </ReactMarkdown>
       </div>
       {showActionRow ? (
-        <div className="flex items-center gap-1 text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+          <MessageTime timestamp={timestamp} />
           {onCopy ? (
             <button
               type="button"
@@ -3853,6 +3860,7 @@ export function SessionView({
     COMPOSER_MAX_LINES,
   );
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
+  const [pendingTimestamp, setPendingTimestamp] = useState<string>();
   const pendingMessageRef = useRef(pendingMessage);
   pendingMessageRef.current = pendingMessage;
   const pendingMessageAfterEventIdRef = useRef<string | null>(null);
@@ -5835,6 +5843,9 @@ export function SessionView({
     pendingMessageAfterEventIdRef.current = eventsRef.current.at(-1)?.id ?? null;
     pendingSentMessageRef.current = sentMessage;
     streamingRef.current = true;
+    // A resumed steer can start on a different local day from the stop.
+    // Show the text immediately, but wait for the persisted user event time.
+    setPendingTimestamp(undefined);
     setPendingMessage(pendingVisibleMessage);
     setPendingAttachments(visibleAttachments ?? []);
     setStreaming(true);
@@ -5936,12 +5947,19 @@ export function SessionView({
           // A run can report its id after the user has opened another
           // thread in this worktree. Keep it running in the background;
           // only the originating view may claim its transcript.
-          if (isVisible()) attachToSession(adaEvent.sessionId);
+          if (isVisible()) {
+            setPendingTimestamp(data.messageTimestamp);
+            attachToSession(adaEvent.sessionId);
+          }
         } else if (adaEvent.type === "assistant.text") {
           if (adaEvent.text && isVisible()) {
             setStreamItems((prev) => [
               ...prev,
-              { type: "assistant", text: adaEvent.text, at: Date.now() },
+              {
+                type: "assistant",
+                text: adaEvent.text,
+                at: data.messageTimestamp ? Date.parse(data.messageTimestamp) : Date.now(),
+              },
             ]);
           }
         } else if (adaEvent.type === "assistant.reasoning") {
@@ -6703,7 +6721,13 @@ export function SessionView({
         clearComposerDraft(composerDraftKey);
         setStreamItems((prev) => [
           ...prev,
-          { type: "user_message", text: steerText, eventId: result.eventId, at: Date.now() },
+          {
+            type: "user_message",
+            text: steerText,
+            eventId: result.eventId,
+            messageTimestamp: result.timestamp,
+            at: Date.now(),
+          },
         ]);
       } catch (err) {
         setStreamItems((prev) => [
@@ -7914,6 +7938,7 @@ export function SessionView({
             <SelectionAddContext.Provider value={addSelection}>
             <OpenSourceReferenceContext.Provider value={openSourceReference}>
             <OpenConversationContext.Provider value={onOpenConversation}>
+            <MessageClock>
             <PreviewContext.Provider value={previewActions}>
             <div className="mx-auto max-w-3xl px-3 py-4 md:px-4 md:py-6">
               {!sessionId && events.length === 0 && streamItems.length === 0 && (
@@ -7989,6 +8014,7 @@ export function SessionView({
                     <EventBlock
                       key={renderItem.key}
                       event={renderItem.event}
+                      isPending={renderItem.event === pendingTurn}
                       copiedId={copiedId}
                       onCopy={copyEventData}
                       onBranch={
@@ -8027,6 +8053,7 @@ export function SessionView({
                       )}
                       <CollapsibleUserMessage text={pendingVisible} />
                     </div>
+                    <MessageTime user timestamp={pendingTimestamp} />
                   </div>
                 </div>
                 );
@@ -8145,6 +8172,7 @@ export function SessionView({
                               )}
                               <CollapsibleUserMessage text={visibleText} />
                             </div>
+                            <MessageTime user timestamp={item.messageTimestamp} />
                           </div>
                         </div>
                       );
@@ -8154,6 +8182,7 @@ export function SessionView({
                       return (
                         <AssistantBlock
                           key={render.key}
+                          timestamp={item.at}
                           text={item.text}
                           copiedId={copiedId === render.key ? render.key : null}
                           onCopy={() => copyStreamText(render.key, item.text)}
@@ -8297,6 +8326,7 @@ export function SessionView({
               <div ref={bottomRef} />
             </div>
             </PreviewContext.Provider>
+            </MessageClock>
             </OpenConversationContext.Provider>
             </OpenSourceReferenceContext.Provider>
             </SelectionAddContext.Provider>

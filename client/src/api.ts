@@ -333,7 +333,7 @@ export type AnitaStreamEvent =
 
 export type SessionStreamEvent =
   | { type: "started" }
-  | { type: "anita_event"; event: AnitaStreamEvent }
+  | { type: "anita_event"; event: AnitaStreamEvent; messageTimestamp?: string }
   | { type: "stderr"; text: string }
   | { type: "done"; exitCode: number | null }
   | { type: "error"; text: string; raw?: string };
@@ -695,7 +695,7 @@ export async function stopSession(
 }
 
 type SteerSessionResult =
-  | { disposition: "steered"; eventId: string }
+  | { disposition: "steered"; eventId: string; timestamp?: string }
   | { disposition: "queued"; message?: QueuedMessage };
 
 export async function steerSession(

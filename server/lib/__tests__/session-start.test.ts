@@ -2414,3 +2414,26 @@ for (const outcome of ["steered", "turn-ended", "append failure", "lost reply"] 
     );
   });
 }
+
+test("streamed user and assistant timestamps match reloaded history", async () => {
+  const sessionId = "message-times";
+  await withSessionStartEnv(async ({ binDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/bin/sh
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"assistant.text.delta","text":"Ready."}'
+echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+`, { mode: 0o755 });
+  }, async ({ baseUrl, worktreeId }) => {
+    const params = new URLSearchParams({ worktreeId, provider: "anita", message: "Status?" });
+    const live = await readSse(await fetch(`${baseUrl}/sessions/stream?${params}`)) as {
+      event?: { type: string }; messageTimestamp?: string;
+    }[];
+    const response = await fetch(`${baseUrl}/sessions/${sessionId}/events?worktreeId=${worktreeId}`);
+    const history: { type: string; timestamp: string }[] = await response.json();
+    for (const [streamType, savedType] of [["run.started", "user_message"], ["assistant.text", "assistant_response"]]) {
+      const timestamp = live.find(item => item.event?.type === streamType)?.messageTimestamp;
+      assert.ok(timestamp && Number.isFinite(Date.parse(timestamp)), streamType);
+      assert.equal(timestamp, history.find(item => item.type === savedType)?.timestamp);
+    }
+  });
+});
