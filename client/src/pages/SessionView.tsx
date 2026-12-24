@@ -1956,6 +1956,7 @@ function toolApprovalResponseLabel(
 
 const EventBlock = memo(function EventBlock({
   event,
+  isPending,
   copiedId,
   onCopy,
   onBranch,
@@ -1963,6 +1964,7 @@ const EventBlock = memo(function EventBlock({
   hiddenPendingUserInputEventId,
 }: {
   event: AgentEvent;
+  isPending: boolean;
   copiedId: string | null;
   onCopy: (e: AgentEvent) => void;
   /** Branch-from-here callback. Only the last assistant block of
@@ -2068,7 +2070,7 @@ const EventBlock = memo(function EventBlock({
             )}
             <CollapsibleUserMessage text={visibleText} />
           </div>
-          <MessageTime user timestamp={event.timestamp} />
+          <MessageTime user timestamp={isPending ? undefined : event.timestamp} />
         </div>
       </div>
     );
@@ -8012,6 +8014,7 @@ export function SessionView({
                     <EventBlock
                       key={renderItem.key}
                       event={renderItem.event}
+                      isPending={renderItem.event === pendingTurn}
                       copiedId={copiedId}
                       onCopy={copyEventData}
                       onBranch={
