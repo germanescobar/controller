@@ -52,6 +52,43 @@ export function coordinatorMessageRemoved(sessionId: string, messageId: string) 
   }
 }
 
+type ProactiveReply = {
+  origin: "proactive"; taskId: string; sessionId: string; messageId: string; provider: string;
+};
+type ReplyDestination = ProactiveReply | { origin: "requested"; messageId: string; sessionId: string };
+const announcements: Array<ProactiveReply & { text: string }> = [];
+
+export function recentCoordinatorAnnouncements() {
+  return announcements.slice();
+}
+
+/* Only a committed proactive event may enter the polling window. A late
+ * requested answer with no remaining listener is discarded. */
+export function deliverCoordinatorReply(destination: ReplyDestination, text: string) {
+  const { messageId, sessionId } = destination;
+  const clipped = text.length > replyLimit;
+  text = text.slice(0, replyLimit);
+  if (destination.origin === "requested") {
+    const entry = byMessage.get(messageId);
+    if (entry?.sessionId === sessionId && entry.result.status === "pending") {
+      entry.result = { status: "answered", text, clipped };
+    }
+    return;
+  }
+  announcements.push({ ...destination, text });
+  if (announcements.length > 256) announcements.shift();
+}
+
+export function coordinatorText(provider: string, previous: string, event: AgentStreamEvent): string {
+  if (event.type === "tool.call" || event.type === "tool.result") return "";
+  if (event.type !== "assistant.text") return previous;
+  if (event.phase === "commentary") return "";
+  const block = event.text.trim();
+  // Codex sends distinct messages. Claude can split a final answer into blocks.
+  if (provider === "codex") return block;
+  return previous && block ? previous + "\n\n" + block : previous || block;
+}
+
 // One observer per replay attempt, including when a Codex writer conflict
 // defers the same message. Never sample the session's latest assistant event.
 export function coordinatorTurn(sessionId: string, messageId: string, provider: string) {
@@ -66,18 +103,8 @@ export function coordinatorTurn(sessionId: string, messageId: string, provider: 
       entry.selected = false;
     },
     observe(event: AgentStreamEvent) {
-      // A progress message before a tool call is not a final answer.
-      if (event.type === "tool.call") text = "";
-      if (event.type === "assistant.text") {
-        // Codex emits separate completed messages, including progress. Claude
-        // can emit several text blocks for a single final message.
-        const block = event.text.trim();
-        if (provider === "codex") text = block;
-        else if (block && text.length <= replyLimit) {
-          // Retain one extra character to detect clipping across blocks.
-          text = (text ? text + "\n\n" + block : block).slice(0, replyLimit + 1);
-        }
-      }
+      // Retain one extra character to detect clipping across blocks.
+      text = coordinatorText(provider, text, event).slice(0, replyLimit + 1);
       if (event.type === "run.completed") completed = event.status === "completed";
       if (event.type === "run.failed") error = "The coordinator turn failed.";
       if (event.type === "run.cancelled") error = "The coordinator turn was canceled.";
@@ -87,7 +114,7 @@ export function coordinatorTurn(sessionId: string, messageId: string, provider: 
       if (!success || !completed || !text || error) {
         entry.result = { status: "error", error: error || "No completed coordinator reply could be verified." };
       } else {
-        entry.result = { status: "answered", text: text.slice(0, replyLimit), clipped: text.length > replyLimit };
+        deliverCoordinatorReply({ origin: "requested", sessionId, messageId }, text);
       }
     },
   };

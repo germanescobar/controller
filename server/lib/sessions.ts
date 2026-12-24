@@ -590,7 +590,13 @@ function decodeEvent(line: string, history: EventHistory): AgentEvent | undefine
   history.incomplete = true;
 }
 
-export async function readEventHistory(projectPath: string, sessionId: string): Promise<EventHistory> {
+export function readEventHistory(projectPath: string, sessionId: string): Promise<EventHistory> {
+  return loadEventHistory(projectPath, sessionId, false);
+}
+
+// A silent coordinator decision is a durable queue receipt only. Never
+// expose it as a chat event or count it toward a transcript page.
+async function loadEventHistory(projectPath: string, sessionId: string, includeReceipts: boolean): Promise<EventHistory> {
   const history: EventHistory = { events: [], incomplete: false };
   let content: string;
   try {
@@ -601,7 +607,7 @@ export async function readEventHistory(projectPath: string, sessionId: string): 
   }
   for (const line of content.split("\n")) {
     const event = decodeEvent(line, history);
-    if (event) history.events.push(event);
+    if (event && (includeReceipts || event.type !== "notification_skipped")) history.events.push(event);
   }
   return history;
 }
@@ -613,7 +619,7 @@ export async function getEvents(projectPath: string, sessionId: string): Promise
 // A readable receipt is conclusive even if another record is damaged.
 // Absence is only evidence of non-delivery in a complete transcript.
 export async function hasDeliveryReceipt(projectPath: string, sessionId: string, id: string): Promise<boolean> {
-  const history = await readEventHistory(projectPath, sessionId);
+  const history = await loadEventHistory(projectPath, sessionId, true);
   if (history.events.some(event => event.id === id)) return true;
   if (history.incomplete) throw new Error("Session history is incomplete. Cannot determine notification delivery.");
   return false;
@@ -657,7 +663,7 @@ export async function readEventHistoryTail(
 
   function consume(bytes: Buffer) {
     const event = decodeEvent(bytes.toString("utf8"), history);
-    if (event) history.events.push(event);
+    if (event && event.type !== "notification_skipped") history.events.push(event);
   }
 
   try {

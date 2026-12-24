@@ -37,7 +37,7 @@ export interface VoiceTaskState {
   project: string;
   title: string;
   pr?: string;
-  event?: { id: string; status?: string; source?: string; provider?: string; sessionId?: string; detail?: string; transient?: boolean };
+  event?: { id: string; origin?: "proactive"; status?: string; source?: string; provider?: string; sessionId?: string; detail?: string; transient?: boolean };
 }
 
 export const VOICE_ACTION_TOOL = {

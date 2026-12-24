@@ -5,9 +5,9 @@ import { controllerHomeId, orchestratorHome } from "../lib/paths.js";
 import { readSecretJson, writeSecretJson } from "../lib/secret-store.js";
 import { withLock } from "../lib/json-registry.js";
 import { getProjects } from "../lib/projects.js";
-import { listTasks, taskStatusTransitions } from "../lib/tasks.js";
+import { listTasks } from "../lib/tasks.js";
 import { ensureTasksBackfilled } from "../lib/task-backfill.js";
-import { readCoordinatorReply, stopWatchingCoordinator } from "../lib/voice-replies.js";
+import { recentCoordinatorAnnouncements, readCoordinatorReply, stopWatchingCoordinator } from "../lib/voice-replies.js";
 import { confirmVoiceAction, prepareVoiceAction } from "../lib/voice-actions.js";
 import { getSessionRuntime, recentSessionTurns } from "../lib/session-runtime.js";
 import { getWorktree } from "../lib/worktrees.js";
@@ -99,14 +99,15 @@ voiceRouter.get("/updates", async (_req, res) => {
   const [tasks, projects] = await Promise.all([listTasks(), getProjects()]);
   const names = new Map(projects.map(({ id, name }) => [id, name]));
   const turns = recentSessionTurns();
+  const announcements = recentCoordinatorAnnouncements();
   const worktrees = new Map<string, ReturnType<typeof getWorktree>>();
   const rows = await Promise.all(tasks.map(async (task) => {
     const project = names.get(task.projectId);
     if (!task.primarySessionId || project === undefined) return [];
-    const followUps = taskStatusTransitions(task).filter(entry => entry.kind === "follow-up");
+    const replies = task.doneAt ? [] : announcements.filter(reply => reply.taskId === task.id);
     const taskTurns = task.doneAt ? [] : turns.filter(({ sessionId, scope }) =>
       task.sessionIds.includes(sessionId) &&
-      (!scope || (scope.projectId === task.projectId && scope.worktreeId === task.worktreeId)));
+      scope.projectId === task.projectId && scope.worktreeId === task.worktreeId);
     const attention: NonNullable<VoiceTaskState["event"]>[] = task.doneAt ? [] : task.sessionIds.flatMap((sessionId) => {
       const runtime = getSessionRuntime(sessionId);
       if (runtime.metadata && (runtime.metadata.projectId !== task.projectId ||
@@ -123,29 +124,17 @@ voiceRouter.get("/updates", async (_req, res) => {
         status: "agent needs your input", transient: true,
       }, ...approvals] : approvals;
     });
-    if (!task.doneAt && task.verification?.stage === "blocked") attention.push({
-      id: `blocked:${task.verification.attempt}`, status: "needs a decision",
-      detail: task.verification.findings?.slice(0, 400), transient: true,
-    });
-    if (!followUps.length && !taskTurns.length && !attention.length) return [];
+    if (!replies.length && !taskTurns.length && !attention.length) return [];
     if (!worktrees.has(task.worktreeId)) worktrees.set(task.worktreeId, getWorktree(task.projectId, task.worktreeId));
     const worktree = await worktrees.get(task.worktreeId);
     const pr = voicePr({ pr: taskPullRequest(task, worktree?.linkedPr, tasks), prUrl: task.prUrl });
     const base = { id: task.id, project, title: task.title, pr };
     return [
-      ...taskTurns.flatMap(({ id, status, sessionId, provider, detail, report }) => {
-        const recorded = report?.taskId === task.id && report.projectId === task.projectId &&
-          report.worktreeId === task.worktreeId ? report : undefined;
-        // An approval stays in chat. Explicit follow-ups have their own event IDs.
-        if (recorded?.approved || (!status && !detail && !recorded)) return [];
-        const includeReport = recorded && recorded.source !== "primary" && detail;
-        return { ...base, event: {
-          id, status, sessionId, provider, source: recorded?.source ?? voiceSessionRole(task, sessionId),
-          detail: includeReport ? recorded.detail + "\nFinal reply: " + detail : detail ?? recorded?.detail,
-        } };
-      }),
-      ...followUps.map(({ id, sessionId, detail }) => ({ ...base, event: {
-        id: `follow-up:${id}`, source: "verifier", sessionId, detail,
+      ...replies.map(({ origin, messageId, sessionId, provider, text }) => ({ ...base, event: {
+        id: messageId, origin, source: "coordinator", sessionId, provider, detail: text,
+      } })),
+      ...taskTurns.map(({ id, status, sessionId, provider, detail }) => ({ ...base, event: {
+        id, status, sessionId, provider, source: voiceSessionRole(task, sessionId), detail,
       } })),
       ...attention.map((event) => ({ ...base, event })),
     ];

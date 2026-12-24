@@ -1,4 +1,5 @@
 import test from "node:test";
+import type { VoiceTaskState } from "../../../shared/voice.js";
 import assert from "node:assert/strict";
 import express from "express";
 import http from "node:http";
@@ -82,6 +83,7 @@ async function withSessionStartEnv<T>(
   app.get("/api/instance", (_req, res) => { res.json({ homeId: controllerHomeId() }); });
   app.use(express.json({ limit: "50mb" }));
   app.use("/api/projects", sessionsRouter);
+  app.use("/api/voice", (await import("../../routes/voice.js")).voiceRouter);
   app.use("/api/sessions", sendBySessionIdRouter);
   app.use("/api", (await import("../../routes/tasks.js")).tasksRouter);
   const server = http.createServer(app);
@@ -347,6 +349,7 @@ test("POST /api/projects/:projectId/sessions returns 404 for unknown project", a
     const app = express();
     app.use(express.json({ limit: "50mb" }));
     app.use("/api/projects", sessionsRouter);
+  app.use("/api/voice", (await import("../../routes/voice.js")).voiceRouter);
   app.use("/api/sessions", sendBySessionIdRouter);
     server = http.createServer(app);
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
@@ -2030,6 +2033,42 @@ for (const providerThreadId of ["codex-thread", undefined]) {
     );
   });
 }
+
+test("Voice distinguishes a direct POST resume from a headless worker start on the same task", async () => {
+  const sessionId = "voice-headless-resume";
+  await withSessionStartEnv(async ({ binDir }) => {
+    await fs.writeFile(path.join(binDir, "anita"), `#!/bin/sh
+echo '{"type":"run.started","sessionId":"${sessionId}"}'
+echo '{"type":"assistant.text.delta","text":"Two options."}'
+echo '{"type":"run.completed","sessionId":"${sessionId}"}'
+`, { mode: 0o755 });
+  }, async ({ baseUrl, projectId, worktreeId, homeDir }) => {
+    const { createTask } = await import("../tasks.js");
+    const task = await createTask({
+      projectId, worktreeId, title: "Compare options", description: "",
+      createdBy: { kind: "coordinator", sessionId: "coordinator" },
+    });
+    const updates = async (): Promise<VoiceTaskState[]> => {
+      const response = await fetch(new URL("/api/voice/updates", baseUrl));
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    for (const resume of [false, true]) {
+      const response = await fetch(`${baseUrl}/sessions`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          worktreeId, provider: "anita", message: "What are the options?",
+          ...(resume ? { resumeSessionId: sessionId } : { taskId: task.id }),
+        }),
+      });
+      assert.equal(response.status, 200, await response.text());
+      assert.ok(await waitForRunLeasesReleased(homeDir));
+      const rows = await updates();
+      assert.deepEqual(rows.map(({ id, event }) => [id, event?.sessionId, event?.detail]),
+        resume ? [[task.id, sessionId, "Two options."]] : []);
+    }
+  });
+});
 
 test("Voice follows only the dispatched coordinator turns through a busy Codex queue", async (t) => {
   const sessionId = "voice-busy-coordinator";

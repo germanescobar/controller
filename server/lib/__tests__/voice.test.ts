@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import express from "express";
 import type { VoiceTaskState } from "../../../shared/voice.js";
+import { attachedTurn, headlessTurn } from "../session-turn.js";
 import { localApiGuard } from "../local-request-guard.js";
 import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
@@ -202,8 +203,8 @@ test("voice reads archived worktree history and ignores task status transitions"
         const scope = { projectId: fixture.projectId, worktreeId: "old" };
         const finish = { type: "run.completed", status: "completed", sessionId: "provider-thread",
           stopReason: "completed", timestamp: "2026-12-11T01:00:00Z" } as const;
-        const primary = createTurnRecorder("codex", scope);
-        const reviewer = createTurnRecorder("claude", scope);
+        const primary = createTurnRecorder("codex", scope, attachedTurn());
+        const reviewer = createTurnRecorder("claude", scope, attachedTurn());
         primary("history", { type: "assistant.text", text: "Progress" });
         reviewer("review", { type: "assistant.text", text: "Missing rollback." });
         primary("history", { type: "assistant.text", text: "Implemented migration." });
@@ -214,7 +215,7 @@ test("voice reads archived worktree history and ignores task status transitions"
         primary("history", { type: "tool.call", name: "Bash", id: "tool", input: {} });
         primary("history", finish);
         for (const wrong of [{ ...scope, worktreeId: "main" }, { ...scope, projectId: "other" }]) {
-          const unrelated = createTurnRecorder("codex", wrong);
+          const unrelated = createTurnRecorder("codex", wrong, attachedTurn());
           unrelated("history", { type: "assistant.text", text: "Private" });
           unrelated("history", finish);
         }
@@ -286,7 +287,7 @@ test("voice actions require a separate confirmation and retries share one operat
     const actions: NonNullable<Parameters<typeof prepareVoiceAction>[1]> = {
       async enqueueExternalFollowUp(session, text, origin, skillName) {
         assert.equal(session.session.id, target.primarySessionId);
-        assert.equal(origin, "send");
+        assert.equal(origin, "user");
         messageLog.push(skillName ? `${skillName}: ${text}` : text);
         return {} as Awaited<ReturnType<NonNullable<Parameters<typeof prepareVoiceAction>[1]>["enqueueExternalFollowUp"]>>;
       },
@@ -481,7 +482,7 @@ test("Voice preserves Claude's final text blocks in order and clips the combined
   }
 });
 
-test("voice updates snapshot each accepted review and verification report on its own turn", async () => {
+test("Voice keeps failed reviews, revisions and verifier transcripts in the task", async () => {
   const { execFileSync } = await import("node:child_process");
   const { withTaskFixture } = await import("./task-fixtures.js");
   const { createTask } = await import("../tasks.js");
@@ -509,31 +510,25 @@ test("voice updates snapshot each accepted review and verification report on its
       stopReason: "completed", timestamp: new Date().toISOString() } as const;
     try {
       markSessionActive(reviewerId, { metadata: scope });
-      const review = createTurnRecorder("codex", scope);
+      const review = createTurnRecorder("codex", scope, headlessTurn());
       await reportVerification(task.id, "fail", "Missing rollback.", reviewerId, attempt);
       review(reviewerId, finish);
-      const verify = createTurnRecorder("claude", scope);
+      const verify = createTurnRecorder("claude", scope, headlessTurn());
       markSessionActive(verifierId, { metadata: scope });
       await reportVerification(task.id, "revise", "Add recovery tests.", verifierId, attempt);
       verify(verifierId, { type: "assistant.text", text: "Sent back for changes." });
       verify(verifierId, finish);
-      // Neither a later report nor another silent turn may rewrite the first update.
       markSessionActive(reviewerId, { metadata: scope });
       await assert.rejects(reportVerification(task.id, "pass", "Stale approval", reviewerId, attempt));
-      createTurnRecorder("codex", scope)(reviewerId, finish);
+      createTurnRecorder("codex", scope, headlessTurn())(reviewerId, finish);
       const port = (server.address() as { port: number }).port;
       const rows = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
       const events = rows.filter((row: { id: string }) => row.id === task.id).map((row: { event: object }) => row.event);
-      assert.equal(events.length, 2);
-      assert.equal(events[0].sessionId, reviewerId);
-      assert.equal(events[0].provider, "codex");
-      assert.equal(events[1].sessionId, verifierId);
-      assert.equal(events[1].provider, "claude");
-      assert.equal(events[0].source, "reviewer");
-      assert.equal(events[0].status, undefined);
-      assert.match(events[0].detail, /Review failed.*Missing rollback/);
-      assert.equal(events[1].source, "verifier");
-      assert.match(events[1].detail, /Revision requested.*Add recovery tests.*Sent back for changes/s);
+      assert.deepEqual(events, []);
+      verify(verifierId, { type: "tool.approval_requested", id: "approve-tool", toolUseId: "tool", toolName: "Shell", input: {}, suggestions: [] });
+      review(reviewerId, { type: "user.input_requested", id: "review-input", questions: [] });
+      const attention: VoiceTaskState[] = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
+      assert.deepEqual(attention.map(row => row.event?.status).sort(), ["agent needs tool approval", "agent needs your input"]);
     } finally {
       clearSessionRuntime(reviewerId);
       clearSessionRuntime(verifierId);
@@ -596,7 +591,7 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
       updates.observe(await response.json());
     };
     const finish = (sessionId: string, text: string) => {
-      const record = createTurnRecorder("codex", scope);
+      const record = createTurnRecorder("codex", scope, headlessTurn());
       record(sessionId, { type: "assistant.text", text });
       record(sessionId, { type: "run.completed", status: "completed", sessionId,
         stopReason: "completed", timestamp: new Date().toISOString() });
@@ -622,12 +617,6 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
         assert.equal(response.status, 200);
         assert.equal((await response.json()).followUp, followUp);
         await poll();
-        if (followUp) {
-          assert.deepEqual(updates.next().map(({ id, detail }) => ({ id, detail })), [
-            { id: task.id + ":event:follow-up:" + attempt, detail: followUp },
-          ]);
-          updates.delivered(updates.next());
-        }
         assert.deepEqual(updates.next(), []);
         const approval = "I verified and approved the count of 10 letters in “Controller.”";
         finish(verifierId, reply ?? [approval, followUp].filter(Boolean).join(" "));
@@ -637,7 +626,7 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
       const approvalFirst = order === "approval first" || order === "primary cancelled";
       if (approvalFirst) await approve();
       if (order === "primary cancelled") {
-        createTurnRecorder("codex", scope)(primary, {
+        createTurnRecorder("codex", scope, headlessTurn())(primary, {
           type: "run.cancelled", sessionId: primary, timestamp: new Date().toISOString(), reason: "user_interrupt",
         });
         await poll();
@@ -646,16 +635,12 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
       }
       finish(primary, "Controller has 10 letters.");
       await poll();
-      const first = updates.next();
-      assert.equal(first.length, 1);
-      assert.equal(first[0].detail, "Controller has 10 letters.");
-      assert.equal(first[0].status, undefined);
-      updates.delivered(first);
+      assert.deepEqual(updates.next(), []);
       if (!approvalFirst) await approve();
       markSessionActive(primary, { metadata: scope });
       finish(primary, "Which word should I count next?");
       await poll();
-      assert.deepEqual(updates.next().map(update => update.detail), ["Which word should I count next?"]);
+      assert.deepEqual(updates.next(), []);
     } finally {
       // Wait for the verification route's background dispatch to release
       // the task lock before the fixture removes its Git worktree.
@@ -665,3 +650,84 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
     }
   });
 }
+
+test("Voice delivers only published coordinator words once, independently of requested answers and silent decisions", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { withTaskFixture } = await import("./task-fixtures.js");
+  const { createTask } = await import("../tasks.js");
+  const { ensureCoordinator } = await import("../coordinators.js");
+  const { getEvents, getEventsTail, hasDeliveryReceipt } = await import("../sessions.js");
+  const { listQueue } = await import("../session-queue.js");
+  const { reportVerification, dispatchTaskVerification, publishTaskNotification } = await import("../task-verification.js");
+  const { watchCoordinator, coordinatorTurn, readCoordinatorReply, stopWatchingCoordinator } = await import("../voice-replies.js");
+  const { voiceRouter } = await import("../../routes/voice.js");
+  const { VoiceUpdates } = await import("../../../client/src/lib/voice-updates.js");
+  await withTaskFixture([
+    { id: "main", name: "main", isMain: true },
+    { id: "feature", name: "feature", isMain: false },
+  ], async fixture => {
+    const { projectId } = fixture;
+    const cwd = fixture.worktreePath("feature");
+    const main = fixture.worktreePath("main");
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+      "commit", "--allow-empty", "-qm", "fixture"], { cwd });
+    const { sessionId } = await ensureCoordinator(projectId);
+    const app = express();
+    app.use("/voice", voiceRouter);
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise<void>(resolve => server.once("listening", resolve));
+    const port = (server.address() as { port: number }).port;
+    const poll = async (): Promise<VoiceTaskState[]> => (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
+    const updates = new VoiceUpdates();
+    const first = watchCoordinator(sessionId, "first");
+    const second = watchCoordinator(sessionId, "second");
+    try {
+      updates.observe(await poll());
+      for (const stage of ["approved", "blocked"] as const) {
+        const task = await createTask({ projectId, worktreeId: "feature", primarySessionId: stage,
+          title: stage, description: "", createdBy: { kind: "coordinator", sessionId } });
+        const { verifierId, attempt } = (await reportVerification(task.id, "ready", "Private evidence", stage)).verification!;
+        await reportVerification(task.id, stage === "approved" ? "approve" : "blocked", "Private findings", verifierId, attempt);
+        await dispatchTaskVerification(task.id, async () => {});
+        const message = (await listQueue(sessionId)).find(item => item.verification?.taskId === task.id)!;
+        assert.match(message.text, /\[SILENT\]/);
+        assert.deepEqual(await poll(), []);
+        const publish = (text: string) => publishTaskNotification(projectId, "main", main, sessionId, message, text);
+        if (stage === "approved") {
+          assert.equal(await publish(" [SILENT] "), false);
+          assert.equal(await hasDeliveryReceipt(main, sessionId, message.id), true);
+          assert.deepEqual(await getEvents(main, sessionId), []);
+          assert.deepEqual(await getEventsTail(main, sessionId, { limit: 1 }), []);
+        } else {
+          assert.equal(await publish("Which region should receive the rollout?"), true);
+        }
+        assert.equal(await publish("Duplicate"), false);
+      }
+      const answer = (id: string, text: string) => {
+        const observer = coordinatorTurn(sessionId, id, "codex")!;
+        observer.observe({ type: "assistant.text", text });
+        observer.observe({ type: "run.completed", sessionId, timestamp: "", status: "completed", stopReason: "completed" });
+        observer.finish(true);
+        assert.equal(coordinatorTurn(sessionId, id, "codex"), undefined);
+      };
+      answer("second", "Second answer");
+      assert.equal(readCoordinatorReply(first).status, "pending");
+      answer("first", "First answer");
+      assert.deepEqual(readCoordinatorReply(first), { status: "answered", text: "First answer", clipped: false });
+      assert.deepEqual(readCoordinatorReply(second), { status: "answered", text: "Second answer", clipped: false });
+      const rows = await poll();
+      assert.deepEqual(rows.map(({ event }) => [event?.origin, event?.source, event?.detail]),
+        [["proactive", "coordinator", "Which region should receive the rollout?"]]);
+      updates.observe(rows);
+      assert.equal(updates.next().length, 1);
+      updates.delivered(updates.next());
+      updates.observe(await poll());
+      assert.deepEqual(updates.next(), []);
+    } finally {
+      stopWatchingCoordinator(first);
+      stopWatchingCoordinator(second);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});

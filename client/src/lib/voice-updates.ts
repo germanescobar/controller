@@ -31,7 +31,10 @@ export class VoiceUpdates {
   }
 
   next(): VoiceUpdate[] {
-    return this.pending.slice(0, 3);
+    // Play each coordinator reply on its own, without blending in task records.
+    const batch = this.pending.slice(0, 3);
+    const index = batch.findIndex(update => update.origin === "proactive");
+    return index < 0 ? batch : batch.slice(0, index || 1);
   }
 
   delivered(updates: VoiceUpdate[]) {

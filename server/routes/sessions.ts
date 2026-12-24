@@ -1,4 +1,4 @@
-import { coordinatorMessageRemoved, coordinatorTurn } from "../lib/voice-replies.js";
+import { coordinatorMessageRemoved, coordinatorText, coordinatorTurn } from "../lib/voice-replies.js";
 import { verificationIsCurrent, publishTaskNotification } from "../lib/task-verification.js";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { randomUUID } from "node:crypto";
@@ -955,7 +955,8 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
         agentInactivityTimeoutMs: body.agentInactivityTimeoutMs,
       }),
       shim.res,
-      headlessTurn(),
+      // A POST resume is a direct follow-up. New sessions can be delegated workers.
+      headlessTurn({ origin: body.resumeSessionId ? "user" : undefined }),
     );
   } catch (error) {
     shim.fail(error instanceof Error ? error.message : String(error));
@@ -2114,7 +2115,7 @@ async function launchSessionStream(
   // a brand-new session, where the id only exists once the provider
   // reports it at `run.started`.
   let streamSessionId = controllerSessionId ?? "";
-  const recordTurn = createTurnRecorder(providerId, { projectId: req.params.projectId, worktreeId: worktree.id });
+  const recordTurn = createTurnRecorder(providerId, { projectId: req.params.projectId, worktreeId: worktree.id }, turn);
   let pausedForClaudeUserInput = false;
   let runTerminated = false;
   const failures = createTurnFailureRecorder(turn, recordTurn, worktree.path, sendAgentEvent, persistSessionStart);
@@ -2200,7 +2201,7 @@ async function launchSessionStream(
    */
   async function persistAgentEvent(event: AgentStreamEvent): Promise<string | undefined> {
     if (notification) {
-      if (event.type === "assistant.text") notification.text = event.text;
+      notification.text = coordinatorText(providerId, notification.text ?? "", event);
       return;
     }
     if (!streamSessionId) return;
@@ -3090,7 +3091,7 @@ async function streamCodexPlanSession(
   // Keyed by the Controller id, not the provider thread id — they
   // differ on a branched session (issue #382).
   let streamSessionId = controllerSessionId ?? "";
-  const recordTurn = createTurnRecorder(providerId, { projectId, worktreeId });
+  const recordTurn = createTurnRecorder(providerId, { projectId, worktreeId }, turn);
   const failures = createTurnFailureRecorder(turn, recordTurn, worktreePath, sendAgentEvent, persistSessionStart);
   let finished = false;
   let eventProcessing = Promise.resolve();
@@ -3175,7 +3176,7 @@ async function streamCodexPlanSession(
   /* Append a persisted event; awaited via the chain to keep file order. */
   async function persistAgentEvent(event: AgentStreamEvent): Promise<string | undefined> {
     if (notification) {
-      if (event.type === "assistant.text") notification.text = event.text;
+      notification.text = coordinatorText(providerId, notification.text ?? "", event);
       return;
     }
     if (!streamSessionId) return;
@@ -3993,7 +3994,7 @@ type FollowUpTarget = {
 export async function enqueueExternalFollowUp(
   target: FollowUpTarget,
   text: string,
-  origin: "send" | "monitor",
+  origin: "send" | "monitor" | "user",
   skillName?: string,
   onQueued?: (message: QueuedMessage) => void
 ): Promise<QueuedMessage> {
@@ -4005,7 +4006,7 @@ export async function enqueueExternalFollowUp(
     if (!current || current.session.status === "archived") {
       throw new Error(`Session ${session.id} is archived`);
     }
-    if (origin === "send") await queue.clearPause();
+    if (origin !== "monitor") await queue.clearPause();
     const queued = await queue.enqueue({
       text,
       visibleText: skillName ? buildSkillHistoryMessage(skillName, text) : text,

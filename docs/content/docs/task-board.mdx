@@ -51,9 +51,11 @@ sessions:
 | **In Review** | Otherwise. The agent finished and you should check the result. |
 | **Done** | You (or the task's agent) marked it done. |
 
-During a call, Voice announces the agent’s result. Successful turns without a
-reply or recorded result stay silent. The coordinator
-posts the ready-for-review update in chat without a spoken announcement.
+During a call, the coordinator decides whether to announce a delegated task
+update. Voice uses the coordinator’s words. Worker results and verification
+reports stay in the task sessions. Requests for input or tool approval still
+come through. Answers to questions you ask the coordinator go only to the
+originating call, where you can ask follow-up questions.
 You can ask Voice for the task’s status or to repeat the last played notification.
 
 If a provider fails during verification, Controller keeps the failed turn
@@ -137,7 +139,7 @@ verified, and spawn child tasks for separate work.
 
 When approving a task, a verifier can send a separate follow-up with
 `controller tasks verify self approve <attempt> "<findings>" --follow-up "<message>"`.
-Voice announces the follow-up once during an active call. Include only new
+The coordinator decides whether to relay the follow-up. Include only new
 information or a request (up to 800 characters). The verifier’s final chat
 reply stays in chat. Use `blocked` if a decision is required before approval.
 
