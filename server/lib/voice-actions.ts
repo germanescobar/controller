@@ -189,7 +189,7 @@ async function prepareAction(fields: Record<string, unknown>, actions: typeof de
           target.worktreeId !== task.worktreeId || target.session.status === "archived") {
         throw new Error("The task’s primary session is unavailable.");
       }
-      await actions.enqueueExternalFollowUp(target, message, "send", skillName);
+      await actions.enqueueExternalFollowUp(target, message, "user", skillName);
       return { message: `Queued the follow-up for ${label}.` };
     }, { skillName, followUpTaskId: task.id });
   }
