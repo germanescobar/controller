@@ -41,6 +41,9 @@ export interface TurnContext {
    * fails; headless starts reject the launch instead.
    */
   readonly attached: boolean;
+  /* Explicit origin survives queue acknowledgement. Internal starts with
+   * no origin still use the historical user fallback in the transcript. */
+  readonly origin: QueuedMessage["origin"];
   /* The queued message this turn replays. Cleared once dispatch is acknowledged. */
   queued?: QueuedTurn;
   /* A task-verification turn; never also `queued`. */
@@ -48,13 +51,14 @@ export interface TurnContext {
 }
 
 export function attachedTurn(): TurnContext {
-  return { attached: true };
+  return { attached: true, origin: "user" };
 }
 
 export function headlessTurn(
-  source: { queued?: QueuedTurn; verification?: VerificationTurn } = {},
+  source: { queued?: QueuedTurn; verification?: VerificationTurn; origin?: "user" } = {},
 ): TurnContext {
-  return { attached: false, ...source };
+  const origin = source.verification?.message.origin ?? source.queued?.message.origin ?? source.origin;
+  return { attached: false, ...source, origin };
 }
 
 /* A verification turn that only produces a notification for the task owner. */
@@ -68,7 +72,7 @@ export function turnSubmissionId(turn: TurnContext): string | undefined {
 }
 
 export function turnOrigin(turn: TurnContext): NonNullable<QueuedMessage["origin"]> {
-  return turn.verification?.message.origin ?? turn.queued?.message.origin ?? "user";
+  return turn.origin ?? "user";
 }
 
 export async function beginTurnDispatch(turn: TurnContext): Promise<void> {

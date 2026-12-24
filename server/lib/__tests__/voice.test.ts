@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import express from "express";
 import type { VoiceTaskState } from "../../../shared/voice.js";
+import { attachedTurn, headlessTurn } from "../session-turn.js";
 import { localApiGuard } from "../local-request-guard.js";
 import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
@@ -202,8 +203,8 @@ test("voice reads archived worktree history and ignores task status transitions"
         const scope = { projectId: fixture.projectId, worktreeId: "old" };
         const finish = { type: "run.completed", status: "completed", sessionId: "provider-thread",
           stopReason: "completed", timestamp: "2026-12-11T01:00:00Z" } as const;
-        const primary = createTurnRecorder("codex", scope, { attached: true });
-        const reviewer = createTurnRecorder("claude", scope, { attached: true });
+        const primary = createTurnRecorder("codex", scope, attachedTurn());
+        const reviewer = createTurnRecorder("claude", scope, attachedTurn());
         primary("history", { type: "assistant.text", text: "Progress" });
         reviewer("review", { type: "assistant.text", text: "Missing rollback." });
         primary("history", { type: "assistant.text", text: "Implemented migration." });
@@ -214,7 +215,7 @@ test("voice reads archived worktree history and ignores task status transitions"
         primary("history", { type: "tool.call", name: "Bash", id: "tool", input: {} });
         primary("history", finish);
         for (const wrong of [{ ...scope, worktreeId: "main" }, { ...scope, projectId: "other" }]) {
-          const unrelated = createTurnRecorder("codex", wrong, { attached: true });
+          const unrelated = createTurnRecorder("codex", wrong, attachedTurn());
           unrelated("history", { type: "assistant.text", text: "Private" });
           unrelated("history", finish);
         }
@@ -509,17 +510,17 @@ test("Voice keeps failed reviews, revisions and verifier transcripts in the task
       stopReason: "completed", timestamp: new Date().toISOString() } as const;
     try {
       markSessionActive(reviewerId, { metadata: scope });
-      const review = createTurnRecorder("codex", scope, { attached: false });
+      const review = createTurnRecorder("codex", scope, headlessTurn());
       await reportVerification(task.id, "fail", "Missing rollback.", reviewerId, attempt);
       review(reviewerId, finish);
-      const verify = createTurnRecorder("claude", scope, { attached: false });
+      const verify = createTurnRecorder("claude", scope, headlessTurn());
       markSessionActive(verifierId, { metadata: scope });
       await reportVerification(task.id, "revise", "Add recovery tests.", verifierId, attempt);
       verify(verifierId, { type: "assistant.text", text: "Sent back for changes." });
       verify(verifierId, finish);
       markSessionActive(reviewerId, { metadata: scope });
       await assert.rejects(reportVerification(task.id, "pass", "Stale approval", reviewerId, attempt));
-      createTurnRecorder("codex", scope, { attached: false })(reviewerId, finish);
+      createTurnRecorder("codex", scope, headlessTurn())(reviewerId, finish);
       const port = (server.address() as { port: number }).port;
       const rows = await (await fetch(`http://127.0.0.1:${port}/voice/updates`)).json();
       const events = rows.filter((row: { id: string }) => row.id === task.id).map((row: { event: object }) => row.event);
@@ -590,7 +591,7 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
       updates.observe(await response.json());
     };
     const finish = (sessionId: string, text: string) => {
-      const record = createTurnRecorder("codex", scope, { attached: false });
+      const record = createTurnRecorder("codex", scope, headlessTurn());
       record(sessionId, { type: "assistant.text", text });
       record(sessionId, { type: "run.completed", status: "completed", sessionId,
         stopReason: "completed", timestamp: new Date().toISOString() });
@@ -625,7 +626,7 @@ async function checkCompletionOrder({ name, order, followUp, reply }: Completion
       const approvalFirst = order === "approval first" || order === "primary cancelled";
       if (approvalFirst) await approve();
       if (order === "primary cancelled") {
-        createTurnRecorder("codex", scope, { attached: false })(primary, {
+        createTurnRecorder("codex", scope, headlessTurn())(primary, {
           type: "run.cancelled", sessionId: primary, timestamp: new Date().toISOString(), reason: "user_interrupt",
         });
         await poll();

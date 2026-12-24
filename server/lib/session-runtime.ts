@@ -207,8 +207,7 @@ export function recentSessionTurns() {
 // One accumulator per provider invocation. A later turn can start before
 // Voice polls, so never look up the latest session text at announcement time.
 export function createTurnRecorder(provider: string, scope: SessionRuntimeMetadata, turn: TurnContext) {
-  // Capture the origin before dispatch acknowledgement clears turn.queued.
-  if (!turn.attached && turn.queued?.message.origin !== "user") return recordSessionAttentionEvent;
+  if (turn.origin !== "user") return recordSessionAttentionEvent;
   let reply = "";
   return (sessionId: string, event: AgentStreamEvent) => {
     if (event.type === "assistant.text") {

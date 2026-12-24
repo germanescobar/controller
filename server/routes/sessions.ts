@@ -955,7 +955,8 @@ sessionsRouter.post("/:projectId/sessions", async (req, res) => {
         agentInactivityTimeoutMs: body.agentInactivityTimeoutMs,
       }),
       shim.res,
-      headlessTurn(),
+      // A POST resume is a direct follow-up. New sessions can be delegated workers.
+      headlessTurn({ origin: body.resumeSessionId ? "user" : undefined }),
     );
   } catch (error) {
     shim.fail(error instanceof Error ? error.message : String(error));
