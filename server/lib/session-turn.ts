@@ -128,7 +128,7 @@ export interface SessionStartOptions {
  */
 export function createSessionStartPersistence(setup: SessionStartSetup) {
   const { turn, projectId, worktree, provider, historyText } = setup;
-  let userMessageWritten = false;
+  let userMessageTimestamp: string | undefined;
 
   async function persist(sessionId: string, options: SessionStartOptions = {}): Promise<void> {
     if (setup.controllerSessionId) await clearQueuePause(sessionId);
@@ -142,12 +142,13 @@ export function createSessionStartPersistence(setup: SessionStartSetup) {
     // sessions. Some providers (e.g. Anita) also write their own user_message
     // event with empty attachments; the GET /events endpoint collapses
     // consecutive duplicates with the same text.
-    if (!userMessageWritten && !turnNotification(turn)) {
+    if (!userMessageTimestamp && !turnNotification(turn)) {
       const skillMarker = sharedParseSkillMarker(historyText);
+      const timestamp = new Date().toISOString();
       await appendEvent(worktree.path, sessionId, {
         id: randomUUID(),
         sessionId,
-        timestamp: new Date().toISOString(),
+        timestamp,
         type: "user_message",
         data: {
           origin: turnOrigin(turn),
@@ -157,7 +158,7 @@ export function createSessionStartPersistence(setup: SessionStartSetup) {
           attachments: setup.attachments,
         },
       });
-      userMessageWritten = true;
+      userMessageTimestamp = timestamp;
     }
 
     // A startup rejection can record the submitted message without ever
@@ -215,7 +216,10 @@ export function createSessionStartPersistence(setup: SessionStartSetup) {
 
   return {
     get userMessageWritten() {
-      return userMessageWritten;
+      return !!userMessageTimestamp;
+    },
+    get userMessageTimestamp() {
+      return userMessageTimestamp;
     },
     persist,
   };

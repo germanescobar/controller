@@ -2170,10 +2170,11 @@ async function launchSessionStream(
    * has no events file and no URL. The provider's id is captured
    * separately as `providerThreadId` before this rewrite happens.
    */
-  function sendAgentEvent(event: AgentStreamEvent) {
+  function sendAgentEvent(event: AgentStreamEvent, messageTimestamp?: string) {
     reply?.observe(event);
     sseSend({
       type: "anita_event",
+      messageTimestamp: event.type === "run.started" ? sessionStart.userMessageTimestamp : messageTimestamp,
       event:
         streamSessionId &&
         "sessionId" in event &&
@@ -2197,7 +2198,7 @@ async function launchSessionStream(
    * fire-and-forget writes let the OS reorder them, so a reloaded transcript
    * could render an assistant response ahead of the user turn that prompted it.
    */
-  async function persistAgentEvent(event: AgentStreamEvent): Promise<void> {
+  async function persistAgentEvent(event: AgentStreamEvent): Promise<string | undefined> {
     if (notification) {
       if (event.type === "assistant.text") notification.text = event.text;
       return;
@@ -2219,6 +2220,7 @@ async function launchSessionStream(
     if (event.type === "assistant.text" && project && project.coordinatorSessionId === streamSessionId) {
       emitProjectEvent({ type: "coordinator_activity", projectId: project.id });
     }
+    return event.type === "assistant.text" ? agentEvent.timestamp : undefined;
   }
 
   // Track whether the SSE client is still connected so we avoid writing
@@ -2422,6 +2424,7 @@ async function launchSessionStream(
     // provider/model are available when loading any session,
     // then persist each transcript event to
     // .coding-agent/events/ so it can be read back on reload.
+    let messageTimestamp: string | undefined;
     if (event.type === "run.started") {
       // Persist under the Controller id when we have one
       // (resume + branched first turn); fall back to the
@@ -2440,12 +2443,12 @@ async function launchSessionStream(
       runTerminated = true;
       runCancelled ||= event.type === "run.cancelled";
     } else {
-      await persistAgentEvent(event);
+      messageTimestamp = await persistAgentEvent(event);
     }
     if (!notification && streamSessionId) {
       recordTurn(streamSessionId, event);
     }
-    sendAgentEvent(event);
+    sendAgentEvent(event, messageTimestamp);
   }
 
   child.stdout?.on("data", (data: Buffer) => {
@@ -3125,10 +3128,11 @@ async function streamCodexPlanSession(
   /** Controller-id-stamped event forward; see the SSE-stream twin
    *  for why the provider's own thread id must not reach the client
    *  on a branched session (issue #382). */
-  function sendAgentEvent(event: AgentStreamEvent) {
+  function sendAgentEvent(event: AgentStreamEvent, messageTimestamp?: string) {
     reply?.observe(event);
     sseSend({
       type: "anita_event",
+      messageTimestamp: event.type === "run.started" ? sessionStart.userMessageTimestamp : messageTimestamp,
       event:
         streamSessionId &&
         "sessionId" in event &&
@@ -3169,7 +3173,7 @@ async function streamCodexPlanSession(
   }
 
   /* Append a persisted event; awaited via the chain to keep file order. */
-  async function persistAgentEvent(event: AgentStreamEvent): Promise<void> {
+  async function persistAgentEvent(event: AgentStreamEvent): Promise<string | undefined> {
     if (notification) {
       if (event.type === "assistant.text") notification.text = event.text;
       return;
@@ -3186,6 +3190,7 @@ async function streamCodexPlanSession(
     if (event.type === "assistant.text" && (await getProject(projectId))?.coordinatorSessionId === streamSessionId) {
       emitProjectEvent({ type: "coordinator_activity", projectId });
     }
+    return event.type === "assistant.text" ? agentEvent.timestamp : undefined;
   }
 
   const commentLaunch = controllerSessionId ? undefined : registerTaskCommentLaunch(requestedTaskId);
@@ -3203,6 +3208,7 @@ async function streamCodexPlanSession(
         } else if (!notification && streamSessionId && event.type === "run.cancelled") {
           await pauseQueue(streamSessionId, "cancelled");
         }
+        let messageTimestamp: string | undefined;
         if (event.type === "run.started") {
           // Same Controller-id-first rule as the SSE path (issue
           // #382): persist under the Controller id when we have one,
@@ -3221,14 +3227,14 @@ async function streamCodexPlanSession(
           event.type !== "plan.delta" &&
           event.type !== "run.idle"
         ) {
-          await persistAgentEvent(event);
+          messageTimestamp = await persistAgentEvent(event);
         }
 
         if (!notification && streamSessionId) {
           recordTurn(streamSessionId, event);
         }
 
-        sendAgentEvent(event);
+        sendAgentEvent(event, messageTimestamp);
 
         if (event.type === "run.completed" && !streamSessionId) streamSessionId = event.sessionId;
       })
@@ -3494,14 +3500,15 @@ sessionsRouter.post(
         return;
       }
       const eventId = randomUUID();
+      const timestamp = new Date().toISOString();
       await appendEvent(worktree.path, req.params.sessionId, {
         id: eventId,
         sessionId: req.params.sessionId,
-        timestamp: new Date().toISOString(),
+        timestamp,
         type: "user_message",
         data: { text: message, source: "codex_steer" },
       });
-      res.json({ ok: true, ...result, eventId });
+      res.json({ ok: true, ...result, eventId, timestamp });
     } catch (error) {
       res.status(400).json({
         error: error instanceof Error ? error.message : String(error),
