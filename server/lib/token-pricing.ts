@@ -22,6 +22,9 @@ const prices = new Map<string, Rates>([
   ["gpt-6-sol", [2, 0.2, 10, 2.5]],
   ["gpt-5.6-sol", [5, 0.5, 30, 6.25]],
   ["gpt-5.5", [5, 0.5, 30]],
+  // Claude 5.6 standard rates checked 2026-12-27.
+  ["claude-opus-5-6", [4, 0.2, 20, 5, 8]],
+  ["claude-sonnet-5-6", [2, 0.1, 10, 2.5, 4]],
   ["claude-opus-5-5", [4, 0.2, 20, 5, 8]],
   ["claude-opus-5", [5, 0.5, 25, 6.25, 10]],
   ["claude-opus-4-8", [5, 0.5, 25, 6.25, 10]],

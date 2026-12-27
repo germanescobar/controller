@@ -4707,13 +4707,13 @@ export function SessionView({
 
   useEffect(() => {
     const requestedModel = savedModel || defaultModel;
-    if (sessionId || !requestedModel || !models.length || models.some((model) => model.id === requestedModel)) return;
+    if (sessionId || !requestedModel || !models.length || selectedModel === requestedModel) return;
     const agentName = agentProviders.find((provider) => provider.id === selectedProvider)?.name ?? selectedProvider;
     toast.info(
       `Your default model for ${agentName} (${requestedModel}) is no longer available. Using ${models[0].name} for this session. Update it in Settings.`,
       { duration: 6000 }
     );
-  }, [sessionId, savedModel, defaultModel, models, agentProviders, selectedProvider]);
+  }, [sessionId, savedModel, defaultModel, models, agentProviders, selectedProvider, selectedModel]);
 
   const loadAgentProviders = () => {
     setProvidersLoaded(false);

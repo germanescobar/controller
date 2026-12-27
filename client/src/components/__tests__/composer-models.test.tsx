@@ -68,6 +68,15 @@ test("composer catalogs follow the latest visit and keep its saved model", async
     await visit("fallback-draft", "codex", "picked-codex");
     expectCatalog(true, "picked-codex", "codex-default", "picked-codex");
     assert.deepEqual(requests.map(({ provider }) => provider), ["anita", "codex", "anita", "anita", "anita", "codex", "codex"]);
+
+    await visit("saved", "claude", "claude-opus-5");
+    await respond(7, "claude-opus-5-6", "claude-sonnet-5-6");
+    for (const pin of ["claude-opus-5", "claude-sonnet-5"]) {
+      await visit("saved", "claude", pin);
+      expectCatalog(true, pin, "claude-opus-5-6", "claude-sonnet-5-6");
+    }
+    await visit("saved", "claude", "unknown");
+    expectCatalog(true, "claude-opus-5-6", "claude-opus-5-6", "claude-sonnet-5-6");
   } finally {
     await act(async () => root.unmount());
     await window.happyDOM.close();

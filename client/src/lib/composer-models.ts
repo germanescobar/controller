@@ -31,7 +31,11 @@ export function useComposerModels(
 
   const current = result?.scope === scope ? result : undefined;
   const models = current?.models ?? EMPTY_MODELS;
-  const preferredAvailable = models.some((model) => model.id === preferredModel);
+  // Honor existing Claude pins without offering retired IDs as new choices.
+  const savedClaudePin = provider === "claude" &&
+    (preferredModel === "claude-opus-5" || preferredModel === "claude-sonnet-5");
+  const preferredAvailable = models.some((model) => model.id === preferredModel) ||
+    (savedClaudePin && !!current?.models);
   return {
     models,
     selectedModel: preferredAvailable ? preferredModel : models[0]?.id ?? "",

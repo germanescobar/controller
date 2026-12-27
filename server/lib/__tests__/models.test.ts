@@ -128,17 +128,17 @@ test("falls back to the model id when the upstream omits a name", async () => {
   }
 });
 
-test("getClaudeModels lists the Claude 5.5 lineup first, then legacy pins", () => {
+test("getClaudeModels lists the Claude 5.6 lineup first, then legacy pins", () => {
   const models = getClaudeModels();
   assert.deepEqual(
     models.map((m) => [m.id, m.name, m.size]),
     [
-      ["claude-opus-5-5", "Opus 5.5", "default"],
-      ["claude-sonnet-5-5", "Sonnet 5.5", ""],
+      ["claude-opus-5-6", "Opus 5.6", "default"],
+      ["claude-sonnet-5-6", "Sonnet 5.6", ""],
       ["claude-haiku-5-5", "Haiku 5.5", ""],
       ["claude-fable-5-2", "Fable 5.2", ""],
-      ["claude-opus-5", "Opus 5", ""],
-      ["claude-sonnet-5", "Sonnet 5", ""],
+      ["claude-opus-5-5", "Opus 5.5", ""],
+      ["claude-sonnet-5-5", "Sonnet 5.5", ""],
       ["claude-fable-5", "Fable 5", ""],
     ],
   );

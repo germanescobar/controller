@@ -369,6 +369,10 @@ export function AgentRow({
                   className="min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
                 >
                   <option value="">{modelsLoading ? "Loading..." : "(none)"}</option>
+                  {agent.id === "claude" && agent.defaultModel && !modelsLoading &&
+                    !models.some((model) => model.id === agent.defaultModel) && (
+                      <option disabled value={agent.defaultModel}>{agent.defaultModel} (saved)</option>
+                    )}
                   {(() => {
                     const groups = groupModelsByProvider(models);
                     // When more than one provider is available, prefix each
