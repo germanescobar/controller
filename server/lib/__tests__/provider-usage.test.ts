@@ -14,6 +14,21 @@ const end = start + 86_400_000;
 const iso = (time: number) => new Date(time).toISOString();
 const worktrees = [{ id: "main", name: "main", isMain: true }];
 
+test("Claude 5.6 standard rates include cache reads and both write lifetimes", () => {
+  const million = 1_000_000;
+  const empty = { input: 0, cached: 0, output: 0, writes: 0, hourWrites: 0 };
+  for (const [model, rates] of [
+    ["claude-opus-5-6", [4, 20, 0.2, 5, 8]],
+    ["claude-sonnet-5-6", [2, 10, 0.1, 2.5, 4]],
+  ] as const) {
+    const requests = [
+      { input: million }, { output: million }, { cached: million },
+      { writes: million }, { writes: million, hourWrites: million },
+    ];
+    assert.deepEqual(requests.map(tokens => estimateUsd(model, { ...empty, ...tokens })), rates);
+  }
+});
+
 test("Codex reads the branched thread, counts usage once, and prices the logged model per request", async () => {
   await withTaskFixture(worktrees, async fixture => {
     const home = path.join(fixture.home, "codex");

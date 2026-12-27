@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { getClaudeModels } from "../lib/models.js";
 import { getProject, getProjects } from "../lib/projects.js";
 import {
   getProjectWorktrees,
@@ -1817,10 +1818,8 @@ async function launchSessionStream(
   const queryModel = typeof req.query.model === "string" ? req.query.model.trim() : "";
   let model: string | undefined = queryModel || undefined;
   if (!model && !resumeSessionId) {
-    const fallback = agentSetting.defaultModel;
-    if (fallback && fallback.trim()) {
-      model = fallback.trim();
-    }
+    // Match the composer's first choice for headless Claude starts.
+    model = agentSetting.defaultModel ?? (providerId === "claude" ? getClaudeModels()[0].id : undefined);
   }
   const mode = providerId === "codex" || providerId === "claude"
     ? "default"

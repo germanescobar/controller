@@ -403,6 +403,29 @@ exit 1
   );
 });
 
+test("new Claude sessions without a model or preference launch Opus 5.6", async () => {
+  await withSessionStartEnv(
+    async ({ binDir, homeDir }) => {
+      const script = `#!/bin/sh
+printf '%s\\n' "$@" > "${homeDir}/claude-args"
+echo '{"type":"system","subtype":"init","session_id":"claude-default"}'
+echo '{"type":"result","subtype":"success","session_id":"claude-default"}'
+`;
+      await fs.writeFile(path.join(binDir, "claude"), script, { mode: 0o755 });
+    },
+    async ({ baseUrl, worktreeId, homeDir }) => {
+      const res = await fetch(`${baseUrl}/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ worktreeId, provider: "claude", message: "Hello" }),
+      });
+      assert.ok(res.ok, await res.text());
+      const args = (await fs.readFile(path.join(homeDir, "claude-args"), "utf8")).split("\n");
+      assert.equal(args[args.indexOf("--model") + 1], "claude-opus-5-6");
+    },
+  );
+});
+
 test("POST /api/projects/:projectId/sessions falls back to the agent's configured defaultModel when no --model is sent (issue #213)", async () => {
   const sessionId = "sess-issue-213-default-model";
   // The settings file lives at ${CONTROLLER_HOME}/agents.json —
