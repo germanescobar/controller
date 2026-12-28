@@ -107,7 +107,10 @@ test("transparent page background is restored after capture", async () => {
     style,
     getURL: () => "http://localhost:3000/",
     executeJavaScript: async (code) => {
-      if (code.includes("getComputedStyle")) return "";
+      if (code.includes("getComputedStyle")) {
+        assert.match(code, /backgroundColor = 'Canvas'/);
+        return "";
+      }
       assert.match(code, /style\.backgroundColor = ""/);
       restored = true;
       return null;
@@ -122,4 +125,43 @@ test("transparent page background is restored after capture", async () => {
   });
   assert.equal((await capturePreviewScreenshot(webview, false)).ok, true);
   assert.equal(restored, true);
+});
+
+test("overlapping screenshots wait for scroll and layout restoration even after failure", async () => {
+  const style = { width: "390px", height: "844px", left: "-100000px", top: "0px", zIndex: "-1", clipPath: "" };
+  const original = { ...style };
+  const events: string[] = [];
+  const guest: CaptureWebview = {
+    style,
+    getURL: () => "http://localhost/",
+    executeJavaScript: async code => {
+      if (code.includes("scrollWidth")) {
+        events.push("measure");
+        return { width: 390, height: 1700, viewportWidth: 390, viewportHeight: 844, scrollY: 200 };
+      }
+      if (code.includes("scrollTo")) {
+        events.push(code.includes("0, 200") ? "restore" : "scroll");
+        return 0;
+      }
+      return null;
+    },
+    capturePage: async () => {
+      events.push("failed tile");
+      throw new Error("tile failed");
+    },
+  };
+  const first = assert.rejects(capturePreviewScreenshot(guest, true), /tile failed/);
+  // The host builds a new adapter for each command against the same element.
+  const second = capturePreviewScreenshot({
+    ...guest,
+    capturePage: async () => {
+      events.push("viewport");
+      assert.equal(style.left, "0px");
+      return { ok: true, width: 390, height: 844, data: "AQ==" };
+    },
+  }, false);
+  await first;
+  assert.equal((await second).ok, true);
+  assert.deepEqual(events, ["measure", "scroll", "failed tile", "restore", "viewport"]);
+  assert.deepEqual(style, original);
 });

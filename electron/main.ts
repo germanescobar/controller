@@ -18,6 +18,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { canNavigatePreviewDirectly, canonicalizeForBoundary, validatePreviewUrl } from "./preview-url-policy.js";
+import { captureGuestPage } from "./preview-capture.js";
 import { completedPreviewRequest } from "./preview-request-tracker.js";
 import { diagnosticUrl, diagnosticMessage, MAX_DIAGNOSTICS } from "../shared/preview-diagnostics.js";
 import type { BrowserDiagnostic } from "../shared/preview-browser.js";
@@ -846,14 +847,8 @@ function registerIpcHandlers(): void {
     }
     const guest = electronWebContents.fromId(guestId);
     if (!guest || guest.isDestroyed()) return { ok: false, error: "Preview guest is unavailable" };
-    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const image = await Promise.race([
-        guest.capturePage(),
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error("Capture timed out after 8 seconds")), 8_000);
-        }),
-      ]);
+      const image = await captureGuestPage(guest);
       const { width, height } = image.getSize();
       if (width < 1 || height < 1) return { ok: false, error: "Screenshot capture returned an empty image" };
       const png = image.toPNG();
@@ -861,8 +856,6 @@ function registerIpcHandlers(): void {
       return { ok: true, data: png.toString("base64"), width, height };
     } catch (error) {
       return { ok: false, error: `Screenshot capture failed: ${error instanceof Error ? error.message : String(error)}` };
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   });
 

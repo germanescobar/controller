@@ -22,8 +22,25 @@ const MAX_DIMENSION = 8192;
 const MAX_PIXELS = 16_000_000;
 const MAX_PNG_BYTES = 12 * 1024 * 1024;
 
-/** Capture a guest, scrolling and stitching when its document exceeds one viewport. */
+// Each command gets a fresh adapter, but the webview's style object is stable.
+// Serialize the whole operation, including scroll, background and layout cleanup.
+const screenshotQueues = new WeakMap<CaptureWebview["style"], Promise<CaptureResult>>();
+
 export async function capturePreviewScreenshot(webview: CaptureWebview, fullPage: boolean): Promise<CaptureResult> {
+  const key = webview.style;
+  const previous = screenshotQueues.get(key);
+  const run = () => captureScreenshot(webview, fullPage);
+  const current = previous ? previous.then(run, run) : run();
+  screenshotQueues.set(key, current);
+  try {
+    return await current;
+  } finally {
+    if (screenshotQueues.get(key) === current) screenshotQueues.delete(key);
+  }
+}
+
+/** Capture a guest, scrolling and stitching when its document exceeds one viewport. */
+async function captureScreenshot(webview: CaptureWebview, fullPage: boolean): Promise<CaptureResult> {
   const style = webview.style;
   const previous = { width: style.width, height: style.height, left: style.left,
     top: style.top, zIndex: style.zIndex, clipPath: style.clipPath };
@@ -57,7 +74,8 @@ export async function capturePreviewScreenshot(webview: CaptureWebview, fullPage
       const color = getComputedStyle(root).backgroundColor;
       if (color !== 'transparent' && !/^rgba?\\([^)]*,\\s*0(?:\\.0+)?\\)$/.test(color)) return null;
       const previous = root.style.backgroundColor;
-      root.style.backgroundColor = '#fff';
+      // Match the browser canvas, including dark-mode JSON and text documents.
+      root.style.backgroundColor = 'Canvas';
       return previous;
     })()`) as string | null;
     if (previousBackground !== null) await paintDelay();
@@ -103,7 +121,7 @@ async function captureFullPage(webview: CaptureWebview, metrics: PageMetrics): P
   const context = canvas.getContext("2d");
   if (!context) return { ok: false, error: "Canvas capture is unavailable" };
 
-  let tile = first;
+  let tile: PreviewCaptureResult = first;
   for (let destinationY = 0; destinationY < metrics.height; destinationY += tileHeight) {
     if (destinationY > 0) {
       const requestedY = Math.min(destinationY, Math.max(0, metrics.height - metrics.viewportHeight));
