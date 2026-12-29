@@ -2003,8 +2003,10 @@ const EventBlock = memo(function EventBlock({
   const data = event.data;
 
   if (event.type === "voice_playback") {
-    return <p className="border-l-2 pl-3 text-sm text-muted-foreground">
-      <strong>{data.kind === "announcement" ? "Task announcement" : "Spoken reply"}</strong>{" "}{String(data.text)}
+    const label = data.kind === "reply" ? "Spoken reply"
+      : data.partial ? "Task announcement interrupted · Task details" : "Task announcement";
+    return <p className="whitespace-pre-wrap border-l-2 pl-3 text-sm text-muted-foreground">
+      <strong>{label}</strong>{" "}{String(data.text)}
     </p>;
   }
 

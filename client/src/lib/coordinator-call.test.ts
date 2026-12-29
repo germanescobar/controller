@@ -120,11 +120,27 @@ test("a pinned call orders final speech and playback across retry, interruption 
   assert.equal(writes[3].submissionId, writes[0].submissionId);
   assert.equal(writes[3].text, "First, briefly.");
   assert.equal(direct.answer, undefined);
-  direct.record("Build passed.");
+  // The clear acknowledgment can trail speech. Persist task identity before
+  // the new turn without claiming the generated transcript was heard.
+  updates.observe([{ id: "build", title: "Build", project: "Other",
+    event: { id: "update", detail: "Build passed." } }]);
+  t.mock.timers.tick(3000);
+  await flush();
+  t.mock.timers.tick(1100);
+  assert.match(sends.at(-1).response.input[0].content[0].text, /Build passed/);
+  channel!.emit("response.created", { response: { id: "notice" } });
+  channel!.emit("output_audio_buffer.started", { response_id: "notice" });
+  channel!.emit("response.output_audio_transcript.done", { response_id: "notice", transcript: "Unheard words." });
+  channel!.emit("input_audio_buffer.speech_started");
   commit("c");
   final("c", "What passed?");
+  channel!.emit("output_audio_buffer.cleared", { response_id: "notice" });
+  channel!.emit("response.done", { response: { id: "notice", status: "cancelled" } });
   second.stop();
   direct.end();
   await flush();
-  assert.deepEqual(writes.slice(4).map(row => row.text), ["Build passed.", "What passed?"]);
+  assert.deepEqual(writes.slice(4).map(row => row.text), ["Other · Build · Build passed.", "What passed?"]);
+  assert.equal(writes[4].partial, true);
+  assert.equal(writes[4].kind, "announcement");
+  assert.deepEqual(updates.next(), []);
 });

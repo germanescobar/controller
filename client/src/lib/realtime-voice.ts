@@ -52,6 +52,7 @@ interface ResponseTurn {
   confirmationId?: string;
   interrupted?: boolean;
   playbackStarted?: boolean;
+  partialRecorded?: boolean;
 }
 
 export class RealtimeVoice {
@@ -186,6 +187,7 @@ export class RealtimeVoice {
 
   stop() {
     if (this.abort.signal.aborted) return;
+    if (this.turn) this.recordPartialAnnouncement(this.turn);
     if (this.direct) this.direct.listener = undefined;
     this.abort.abort();
     this.replies.length = 0;
@@ -428,7 +430,7 @@ export class RealtimeVoice {
             transcript: complete ? turn.transcript : undefined,
           };
           if (!this.direct) this.pendingHistory = { notice, playback: complete ? "complete" : "partial" };
-          if (this.direct && turn.interrupted) this.updates.delivered(turn.announcement);
+          if (!complete) this.recordPartialAnnouncement(turn);
           if (complete) {
             this.notifications.unshift(notice);
             if (this.notifications.length > 5) this.notifications.pop();
@@ -465,10 +467,24 @@ export class RealtimeVoice {
     this.scheduleTurn();
   }
 
+  // Reserve the write before barge-in speech can commit. The buffer-clear
+  // acknowledgment can arrive after the next transcription, or never on hangup.
+  private recordPartialAnnouncement(turn: ResponseTurn) {
+    if (!this.direct || !Array.isArray(turn.announcement) || !turn.playbackStarted ||
+        turn.partialRecorded || turn.playback === "stopped" || this.playbackBlocked) return;
+    turn.partialRecorded = true;
+    const details = turn.announcement.map(({ project, title, status, detail }) =>
+      [project, title, status, detail].filter(Boolean).join(" · ")
+    ).join("\n");
+    this.direct.record(details.slice(0, 32000), undefined, true);
+    this.updates.delivered(turn.announcement);
+  }
+
   interrupt() {
     const turn = this.turn;
     if (!turn || turn.interrupted) return;
     turn.interrupted = true;
+    this.recordPartialAnnouncement(turn);
     this.audio.muted = true;
     this.interruptTurn(turn);
   }
@@ -566,6 +582,7 @@ export class RealtimeVoice {
           if (turn.announcement && turn.playback === "cleared") break;
           turn.playback = event.type === "output_audio_buffer.started" ? "playing"
             : event.type === "output_audio_buffer.stopped" ? "stopped" : "cleared";
+          if (turn.playback === "cleared") this.recordPartialAnnouncement(turn);
           if (turn.playback === "playing") {
             if (turn.interrupted) this.send({ type: "output_audio_buffer.clear" });
             else {

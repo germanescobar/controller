@@ -92,13 +92,13 @@ export class CoordinatorCall {
 
   consumed() { this.answers.delete(this.order.shift()!); }
 
-  record(wording: string | Promise<string>, submissionId?: string) {
+  record(wording: string | Promise<string>, submissionId?: string, partial = false) {
     const { projectId, sessionId } = this.target;
     this.write(async () => {
       const text = await wording;
       if (!text) throw new Error("Missing playback transcript");
       const body = JSON.stringify({
-        id: "play-" + crypto.randomUUID(), kind: submissionId ? "reply" : "announcement", submissionId, text,
+        id: "play-" + crypto.randomUUID(), kind: submissionId ? "reply" : "announcement", submissionId, text, partial,
       });
       await retry(async () => {
         const res = await fetch(`/api/projects/${projectId}/sessions/${sessionId}/playback`, {
