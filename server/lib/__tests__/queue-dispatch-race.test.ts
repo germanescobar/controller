@@ -1,3 +1,4 @@
+import { readCoordinatorReply, stopWatchingCoordinator } from "../voice-replies.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -430,7 +431,7 @@ test("a malformed queue does not keep a completed stream open", async () => {
   });
 });
 
-for (const timing of ["before", "during", "at publication of", "after", "with lost receipt during"] as const) {
+for (const timing of ["before", "during", "at publication of", "after", "with lost receipt during", "by voice during"] as const) {
   test(`coordinator Send ${timing} verification notification processes both turns once`, async (t) => {
     await withDispatchEnv(async ({ projectId, worktreeId, projectPath, sessionId, startsFile, baseUrl }) => {
       await run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org",
@@ -459,16 +460,24 @@ echo '{"type":"assistant.text.delta","text":"'"$reply"'"}'
 echo '{"type":"run.completed","sessionId":"${sessionId}"}'
 `);
       const url = `${baseUrl}/api/projects/${projectId}/sessions`;
+      const voice = timing === "by voice during";
+      const submissionId = voice ? "voice-12345678-0000-4000-8000-000000000001" : "send-original";
+      let token: string | undefined;
       const send = async (dropReceipt = false) => {
         const response = await fetch(`${url}/${sessionId}/queue`, {
           method: "POST",
           headers: { "content-type": "application/json", ...(dropReceipt ? { "x-drop-receipt": "1" } : {}) },
           body: JSON.stringify({
-            origin: "user", provider: "anita", model: "", text: "My question", submissionId: "send-original",
+            origin: "user", provider: "anita", model: "", text: "My question", submissionId, voice,
           }),
         });
         assert.equal(response.status, 200);
         const receipt = await response.json();
+        if (voice) {
+          assert.ok(receipt.token);
+          token ??= receipt.token;
+          assert.equal(receipt.token, token);
+        }
         if (timing === "before" || timing === "after") assert.equal(receipt.waiting, false);
         if (timing === "during" || receipt.existing) assert.equal(receipt.waiting, true);
         return receipt.message;
@@ -494,7 +503,7 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
         assert.deepEqual((await (await fetch(`${url}/${sessionId}/queue`)).json()).queue, []);
         await send();
       }
-      if (timing === "with lost receipt during") {
+      if (voice || timing === "with lost receipt during") {
         await assert.rejects(send(true), /fetch failed/);
         assert.equal(await send(), null, "retry while waiting must acknowledge the existing submission");
         assert.equal((await listQueue(sessionId)).filter((item) => item.origin === "user").length, 1);
@@ -539,16 +548,31 @@ echo '{"type":"run.completed","sessionId":"${sessionId}"}'
       await waitUntil(async () => !getSessionRuntime(sessionId).active &&
         !(await listQueue(sessionId)).length && (await getEvents(projectPath, sessionId))
           .filter((event) => event.type === "assistant_response").length === 2);
-      if (timing === "with lost receipt during") {
+      if (voice || timing === "with lost receipt during") {
         assert.equal(await send(), null, "reloading the draft after drain must not dispatch a second turn");
         assert.deepEqual(await listQueue(sessionId), []);
+      }
+      if (voice) {
+        assert.ok(token);
+        assert.deepEqual(readCoordinatorReply(token), { status: "answered", text: "Answered", clipped: false });
+        stopWatchingCoordinator(token);
+        const playback = () => fetch(`${url}/${sessionId}/playback`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: "play-12345678-0000-4000-8000-000000000002", kind: "reply", submissionId, text: "Spoken." }),
+        });
+        const responses = await Promise.all([playback(), playback()]);
+        assert.deepEqual(responses.map(r => r.status), [204, 204]);
+        const events = await getEvents(projectPath, sessionId);
+        assert.equal(events.filter(e => e.type === "voice_playback").length, 1);
+        assert.equal(events.findLast(e => e.type === "assistant_response")?.data.submissionId, submissionId);
+        assert.equal(events.find(e => e.type === "assistant_response")?.data.submissionId, undefined);
       }
       assert.deepEqual((await fs.readFile(startsFile, "utf8")).trim().split("\n"),
         timing === "before" ? ["Answered", "Verified"] : ["Verified", "Answered"]);
       for (const suffix of ["", "&limit=100"]) {
         const events = await (await fetch(`${url}/${sessionId}/events?worktreeId=${worktreeId}${suffix}`)).json();
         assert.doesNotMatch(JSON.stringify(events), /Internal delegated task event/);
-        assert.equal(events.find((event: { type: string }) => event.type === "user_message").data.submissionId, "send-original");
+        assert.equal(events.find((event: { type: string }) => event.type === "user_message").data.submissionId, submissionId);
         assert.deepEqual(events.flatMap((event: { type: string; data: { text: string; content: { text: string }[] } }) =>
           event.type === "user_message" ? [event.data.text] :
             event.type === "assistant_response" ? [event.data.content[0].text] : []),

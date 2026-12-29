@@ -396,11 +396,11 @@ export async function getVoiceUpdates(signal: AbortSignal): Promise<VoiceTaskSta
   return (await voiceRequest("updates", { signal })).json();
 }
 
-export async function negotiateVoice(sdp: string, signal: AbortSignal): Promise<string> {
+export async function negotiateVoice(sdp: string, signal: AbortSignal, coordinator?: boolean): Promise<string> {
   return (await voiceRequest("call", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sdp }),
+    body: JSON.stringify({ sdp, coordinator }),
     signal,
   })).text();
 }

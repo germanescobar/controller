@@ -58,6 +58,12 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.equal((init?.body as FormData).get("sdp"), "v=0 mock offer");
     const session = JSON.parse(String((init?.body as FormData).get("session")));
     assert.equal(session.type, "realtime");
+    if (session.audio.input.transcription) {
+      assert.equal(session.audio.input.transcription.model, "gpt-4o-transcribe");
+      assert.equal(session.audio.input.turn_detection.create_response, false);
+      assert.deepEqual(session.tools, []);
+      return new Response("direct", { status: 201 });
+    }
     const { instructions, tools: [lookup, action] } = session;
     assert.deepEqual(instructions.match(/^# .+$/gm), [
       "# Role and preferences",
@@ -113,9 +119,9 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     method: "PUT", headers: { "Content-Type": "application/json", ...(origin && { origin }) },
     body: JSON.stringify({ key }),
   });
-  const call = () => realFetch(`${base}/call`, {
+  const call = (coordinator = false) => realFetch(`${base}/call`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sdp: "v=0 mock offer" }),
+    body: JSON.stringify({ sdp: "v=0 mock offer", coordinator }),
   });
   const status = async () => (await realFetch(`${base}/key`)).json();
 
@@ -135,6 +141,7 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     setup: true, error: "OpenAI rejected the API key or denied Realtime access. Check the key in Voice settings.",
   });
   denied = false;
+  assert.equal(await (await call(true)).text(), "direct");
   const accepted = await call();
   assert.match(accepted.headers.get("Content-Type") ?? "", /^application\/sdp/);
   assert.equal(await accepted.text(), "v=0 mock answer");

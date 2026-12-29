@@ -785,6 +785,7 @@ export async function fetchQueueSnapshot(projectId: string, sessionId: string, s
 }
 
 export interface QueueReceipt {
+  token?: string;
   message: QueuedMessage | null;
   existing?: QueuedMessage;
   waiting?: boolean;
@@ -793,7 +794,7 @@ export interface QueueReceipt {
 export async function enqueueSessionMessage(
   projectId: string,
   sessionId: string,
-  input: QueuedMessageInput
+  input: QueuedMessageInput & { voice?: boolean }
 ): Promise<QueueReceipt> {
   const res = await fetch(
     `${BASE}/projects/${projectId}/sessions/${sessionId}/queue`,
@@ -801,6 +802,7 @@ export async function enqueueSessionMessage(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
+      signal: input.voice ? AbortSignal.timeout(10000) : undefined,
     }
   );
   await throwIfNotOk(res, "Failed to enqueue message");

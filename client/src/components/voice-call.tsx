@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { CoordinatorCall, type CallTarget } from "../lib/coordinator-call";
+import { useImperativeHandle, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { sidebarActionClass } from "./task-queue";
@@ -15,7 +16,8 @@ const callLabels: Record<CallState, string> = {
   disconnected: "Disconnected",
 };
 
-export function VoiceCall({ onStart, onOpenSettings }: {
+export function VoiceCall({ onStart, onOpenSettings, ref }: {
+  ref?: React.Ref<(target: CallTarget) => void>;
   onStart: () => void;
   onOpenSettings: () => boolean;
 }) {
@@ -47,6 +49,15 @@ export function VoiceCall({ onStart, onOpenSettings }: {
   const panel = useRef<HTMLElement>(null);
   const launch = useRef<HTMLButtonElement>(null);
   const call = useRef<RealtimeVoice>(null);
+  const direct = useRef<CoordinatorCall | null>(null);
+  useImperativeHandle(ref, () => target => {
+    if (state !== "closed") {
+      panel.current?.focus();
+      return;
+    }
+    direct.current = new CoordinatorCall(target);
+    start();
+  });
   const updates = useRef<VoiceUpdates>(null);
 
   useEffect(() => {
@@ -54,6 +65,8 @@ export function VoiceCall({ onStart, onOpenSettings }: {
       call.current?.stop();
       call.current = null;
       updates.current = null;
+      direct.current?.end();
+      direct.current = null;
       clearPending();
     };
     const pageHide = () => {
@@ -123,6 +136,7 @@ export function VoiceCall({ onStart, onOpenSettings }: {
         cards: pending.current,
         processingId: processing.current?.id,
       }),
+      direct.current ?? undefined,
     );
     call.current = next;
     next.setMuted(muted);
@@ -183,6 +197,8 @@ export function VoiceCall({ onStart, onOpenSettings }: {
     call.current?.stop();
     call.current = null;
     updates.current = null;
+    direct.current?.end();
+    direct.current = null;
     setState("closed");
     setError(undefined);
     setMuted(false);
@@ -205,7 +221,7 @@ export function VoiceCall({ onStart, onOpenSettings }: {
               <AudioLines className="size-5" aria-hidden="true" />
             </div>
             <div className="flex-1">
-              <h2 id="voice-call-title" className="text-sm font-semibold">Voice call</h2>
+              <h2 id="voice-call-title" className="text-sm font-semibold">{direct.current ? direct.current.target.project + " coordinator" : "Voice call"}</h2>
               <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span aria-hidden="true" className={`size-1.5 rounded-full ${active ? "bg-emerald-500" : state === "connecting" ? "animate-pulse bg-amber-400" : "bg-muted-foreground"}`} />
                 {state === "listening" && muted ? "Microphone muted" : callLabels[state]}
@@ -241,6 +257,9 @@ export function VoiceCall({ onStart, onOpenSettings }: {
             </div>
           ))}
           {actionResult && <p role="status" className="mb-3 break-words text-sm">{actionResult.message}</p>}
+          {direct.current && state === "speaking" && (
+            <Button variant="outline" className="mb-2 h-11 w-full" onClick={() => call.current?.interrupt()}>Stop audio</Button>
+          )}
           <div className="flex gap-2">
             {state === "disconnected" ? (
               <>
