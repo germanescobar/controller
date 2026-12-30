@@ -28,7 +28,7 @@ For confirmation questions or changes, fetch confirmations anew, including after
 } as const;
 
 export type CoordinatorReply =
-  | { status: "pending"; running?: boolean }
+  | { status: "pending"; running?: boolean; finishing?: boolean }
   | { status: "answered"; text: string; clipped: boolean }
   | { status: "error"; error: string };
 

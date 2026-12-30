@@ -180,7 +180,9 @@ test("a pinned call supports hold, tap, cancellation and scoped Space without ta
     await window.happyDOM.close();
   });
   const actions: string[] = [];
+  let voice!: RealtimeVoice;
   t.mock.method(RealtimeVoice.prototype, "start", async function(this: RealtimeVoice) {
+    voice = this;
     this["onState"]("listening");
   });
   for (const name of ["startTalking", "finishTalking", "cancelTalking"] as const) {
@@ -193,6 +195,10 @@ test("a pinned call supports hold, tap, cancellation and scoped Space without ta
   await act(async () => app.render(<VoiceCall ref={ref} onStart={() => {}} onOpenSettings={() => false} />));
   const target = { projectId: "one", project: "First", sessionId: "original", settings: { provider: "codex" as const, model: "chosen" } };
   await act(async () => ref.current!(target));
+  for (const progress of [undefined, "Queued", "Working…", "Finishing…"]) {
+    await act(async () => voice["onTalk"]?.("empty", progress));
+    assert.equal(document.querySelector('[role="status"]')?.textContent, progress ?? "No speech detected");
+  }
   const button = document.querySelector<import("happy-dom").HTMLButtonElement>('button[aria-keyshortcuts="Space"]')!;
   Object.assign(button, { setPointerCapture() {} });
   const pointer = (type: string, timeStamp: number) => act(async () => {

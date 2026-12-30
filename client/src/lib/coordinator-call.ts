@@ -21,13 +21,15 @@ async function retry<T>(operation: () => Promise<T>) {
 export class CoordinatorCall {
   private writes = Promise.resolve();
   private seen = new Set<string>();
-  private pending = new Map<string, boolean>();
+  private pending = new Map<string, "Queued" | "Working…" | "Finishing…">();
   private order: string[] = [];
   private answers = new Map<string, Answer>();
   private abort = new AbortController();
   listener?: Listener;
   get status() {
-    if ([...this.pending.values()].some(Boolean)) return "Working…";
+    const statuses = [...this.pending.values()];
+    if (statuses.includes("Working…")) return "Working…";
+    if (statuses.includes("Finishing…")) return "Finishing…";
     if (this.pending.size) return "Queued";
   }
 
@@ -57,7 +59,7 @@ export class CoordinatorCall {
       }));
       this.refresh();
       if (!token) throw new Error("Lost reply subscription");
-      this.pending.set(submissionId, false);
+      this.pending.set(submissionId, "Queued");
       this.listener?.changed();
       this.order.push(submissionId);
       void this.poll(submissionId, text, token);
@@ -76,8 +78,9 @@ export class CoordinatorCall {
           this.refresh();
           return;
         }
-        if (this.pending.get(submissionId) !== !!result.running) {
-          this.pending.set(submissionId, !!result.running);
+        const status = result.running ? "Working…" : result.finishing ? "Finishing…" : "Queued";
+        if (this.pending.get(submissionId) !== status) {
+          this.pending.set(submissionId, status);
           this.listener?.changed();
         }
         await new Promise(resolve => setTimeout(resolve, 800));

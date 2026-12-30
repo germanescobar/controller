@@ -22,8 +22,7 @@ function talkLabel(state: TalkState, speaking: boolean, progress?: string) {
   if (state === "recording") return "Recording…";
   if (state === "transcribing") return "Transcribing…";
   if (speaking) return "Speaking";
-  if (state === "empty") return "No speech detected";
-  return progress ?? "Ready to talk";
+  return progress ?? (state === "empty" ? "No speech detected" : "Ready to talk");
 }
 
 export function VoiceCall({ onStart, onOpenSettings, ref }: {

@@ -10,7 +10,7 @@ const byMessage = new Map<string, Subscription>();
 
 class Subscription {
   readonly token = randomUUID();
-  selected = false;
+  phase: "queued" | "selected" | "running" | "finishing" = "queued";
   result: CoordinatorReply = { status: "pending" };
   private timer = setTimeout(() => this.close(), 90_000).unref();
 
@@ -18,8 +18,9 @@ class Subscription {
 
   read() {
     this.timer.refresh();
-    if (this.submissionId && this.selected && this.result.status === "pending") {
-      return { ...this.result, running: true };
+    if (this.submissionId && this.result.status === "pending") {
+      if (this.phase === "running") return { ...this.result, running: true };
+      if (this.phase === "finishing") return { ...this.result, finishing: true };
     }
     return this.result;
   }
@@ -57,7 +58,7 @@ export function stopWatchingCoordinator(token: string) {
 // Removing a retained Codex item after selection does not cancel its run.
 export function coordinatorMessageRemoved(sessionId: string, messageId: string) {
   const entry = byMessage.get(messageId);
-  if (entry?.sessionId === sessionId && !entry.selected) {
+  if (entry?.sessionId === sessionId && entry.phase === "queued") {
     entry.result = { status: "error", error: "The coordinator message was removed from the queue." };
   }
 }
@@ -104,15 +105,20 @@ export function coordinatorText(provider: string, previous: string, event: Agent
 export function coordinatorTurn(sessionId: string, messageId: string, provider: string) {
   const entry = byMessage.get(messageId);
   if (!entry || entry.sessionId !== sessionId || entry.result.status !== "pending") return;
-  entry.selected = true;
+  // Selection protects the retained queue row before the provider starts.
+  entry.phase = "selected";
   let text = "";
   let completed = false;
   let error = "";
   return {
     deferred() {
-      entry.selected = false;
+      entry.phase = "queued";
     },
     observe(event: AgentStreamEvent) {
+      if (event.type === "run.started") entry.phase = "running";
+      if (event.type === "run.completed" || event.type === "run.failed" || event.type === "run.cancelled") {
+        entry.phase = "finishing";
+      }
       // Retain one extra character to detect clipping across blocks.
       text = coordinatorText(provider, text, event).slice(0, replyLimit + 1);
       if (event.type === "run.completed") completed = event.status === "completed";

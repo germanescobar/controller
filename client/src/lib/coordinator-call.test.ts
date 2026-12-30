@@ -16,6 +16,7 @@ test("a pinned call orders final speech and playback across retry, interruption 
   const writes: any[] = [];
   let channel: Channel;
   let ready = false;
+  let finishing = false;
   let attempt = 0;
   class Channel {
     readyState = "open";
@@ -76,7 +77,7 @@ test("a pinned call orders final speech and playback across retry, interruption 
       case "/api/voice/reply":
         return Response.json(ready || body.token === "second"
           ? { status: "answered", text: body.token + " full answer", clipped: false }
-          : { status: "pending", running: attempt > 2 });
+          : { status: "pending", running: !finishing && attempt > 2, finishing });
       default: throw new Error(url);
     }
   });
@@ -163,6 +164,10 @@ test("a pinned call orders final speech and playback across retry, interruption 
   t.mock.timers.tick(1900);
   await flush();
   assert.equal(direct.status, "Working…");
+  finishing = true;
+  t.mock.timers.tick(900);
+  await flush();
+  assert.equal(direct.status, "Finishing…");
   assert.ok(!sends.some(event => event.type === "response.create"));
   record(first);
   commit("unfinished");
