@@ -164,3 +164,75 @@ test("Voice scopes each decision to its card and retires previews across calls",
   assert.equal((await lookup()).pendingCount, 0);
   assert.deepEqual(confirmed, ["1", "8", "handoff"]);
 });
+
+test("a pinned call supports hold, tap, cancellation and scoped Space without taking typing", async t => {
+  const window = new Window();
+  const { document } = window;
+  Object.assign(globalThis, {
+    window, document, HTMLElement: window.HTMLElement, HTMLButtonElement: window.HTMLButtonElement, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createRoot(host as unknown as HTMLElement);
+  t.after(async () => {
+    await act(async () => app.unmount());
+    await window.happyDOM.close();
+  });
+  const actions: string[] = [];
+  t.mock.method(RealtimeVoice.prototype, "start", async function(this: RealtimeVoice) {
+    this["onState"]("listening");
+  });
+  for (const name of ["startTalking", "finishTalking", "cancelTalking"] as const) {
+    t.mock.method(RealtimeVoice.prototype, name, function(this: RealtimeVoice) {
+      actions.push(name);
+      this["onTalk"]?.(name === "startTalking" ? "recording" : "idle");
+    });
+  }
+  const ref = { current: null as ((target: import("../../lib/coordinator-call").CallTarget) => void) | null };
+  await act(async () => app.render(<VoiceCall ref={ref} onStart={() => {}} onOpenSettings={() => false} />));
+  const target = { projectId: "one", project: "First", sessionId: "original", settings: { provider: "codex" as const, model: "chosen" } };
+  await act(async () => ref.current!(target));
+  const button = document.querySelector<import("happy-dom").HTMLButtonElement>('button[aria-keyshortcuts="Space"]')!;
+  Object.assign(button, { setPointerCapture() {} });
+  const pointer = (type: string, timeStamp: number) => act(async () => {
+    const event = new window.PointerEvent(type, { pointerId: 1, isPrimary: true, bubbles: true, button: 0 });
+    Object.defineProperty(event, "timeStamp", { value: timeStamp });
+    button.dispatchEvent(event);
+  });
+  await pointer("pointerdown", 1);
+  assert.match(document.body.textContent, /Recording/);
+  await act(async () => ref.current!({ ...target, project: "Second", sessionId: "other" }));
+  assert.match(document.body.textContent, /First coordinator/);
+  await pointer("pointerup", 500);
+  await pointer("pointerdown", 600);
+  await pointer("pointerup", 650);
+  assert.match(document.body.textContent, /Recording/);
+  await pointer("pointerdown", 800);
+  await pointer("pointerup", 850);
+  await pointer("pointerdown", 900);
+  await pointer("pointercancel", 950);
+  await pointer("pointerup", 1400);
+  assert.deepEqual(actions.splice(0), ["startTalking", "finishTalking", "startTalking", "finishTalking", "startTalking", "cancelTalking"]);
+
+  const input = document.createElement("textarea");
+  document.body.append(input);
+  const key = (type: string, opts = {}) => act(async () => {
+    document.activeElement!.dispatchEvent(new window.KeyboardEvent(type, { code: "Space", key: " ", bubbles: true, cancelable: true, ...opts }));
+  });
+  input.focus();
+  await key("keydown");
+  await key("keyup");
+  button.focus();
+  await key("keydown", { ctrlKey: true });
+  await key("keydown", { isComposing: true });
+  assert.deepEqual(actions, []);
+  await key("keydown");
+  await key("keydown", { repeat: true });
+  await key("keyup");
+  assert.deepEqual(actions.splice(0), ["startTalking", "finishTalking"]);
+  await key("keydown");
+  await act(async () => { window.dispatchEvent(new window.Event("blur")); });
+  await key("keyup");
+  assert.deepEqual(actions, ["startTalking", "cancelTalking"]);
+});

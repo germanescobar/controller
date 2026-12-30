@@ -18,6 +18,9 @@ class Subscription {
 
   read() {
     this.timer.refresh();
+    if (this.submissionId && this.selected && this.result.status === "pending") {
+      return { ...this.result, running: true };
+    }
     return this.result;
   }
 

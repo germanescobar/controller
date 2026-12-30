@@ -33,13 +33,14 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   const reply = (token: string, stop = false) => realFetch(`${base}/reply`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, stop }),
   });
-  const token = watchCoordinator("coordinator", "queued");
+  const token = watchCoordinator("coordinator", "queued", "voice-1");
   assert.equal(coordinatorTurn("other", "queued", "claude"), undefined);
   assert.equal(coordinatorTurn("coordinator", "task-notification", "claude"), undefined);
   assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
   assert.equal((await (await reply("queued")).json()).status, "error");
   const stream = coordinatorTurn("coordinator", "queued", "claude")!;
-  stream.observe({ type: "assistant.text", text: "still working" });
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending", running: true });
+  stream.deferred();
   assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
   assert.equal((await reply(token, true)).status, 204);
   stream.observe({ type: "run.completed", sessionId: "coordinator", status: "completed", stopReason: "completed", timestamp: "" });
@@ -60,10 +61,11 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.equal(session.type, "realtime");
     if (session.audio.input.transcription) {
       assert.equal(session.audio.input.transcription.model, "gpt-4o-transcribe");
-      assert.equal(session.audio.input.turn_detection.create_response, false);
+      assert.equal(session.audio.input.turn_detection, null);
       assert.deepEqual(session.tools, []);
       return new Response("direct", { status: 201 });
     }
+    assert.deepEqual(session.audio.input.turn_detection, { type: "server_vad", create_response: false, interrupt_response: true });
     const { instructions, tools: [lookup, action] } = session;
     assert.deepEqual(instructions.match(/^# .+$/gm), [
       "# Role and preferences",
