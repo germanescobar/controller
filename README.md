@@ -118,6 +118,26 @@ This starts both the Express server (port 3102 by default) and the Vite dev serv
 
 The Vite dev server listens on port 4502 by default and proxies `/api` and both `/ws` endpoints to the Express server. Devices on the same Tailscale network can reach it using the host's Tailscale name or address. See [Remote access](docs/content/docs/remote-access.mdx).
 
+### Before merging
+
+Run the local checks from the task worktree root on macOS with Node.js 24
+and `tmux` on your PATH (`brew install tmux`). Run `npm ci` first if the
+worktree dependencies are missing or stale.
+
+```bash
+npm run premerge
+```
+
+The command runs `npm run build`, `npm test` (parallel), then
+`npm run test:serial`, stopping at the first failure. Both test runs use a
+temporary directory with spaces in its name. Use a checkout path containing
+spaces (as in Controller's default macOS worktrees under `Application Support`)
+to exercise checkout quoting too.
+
+GitHub Actions no longer runs the test suite automatically on pull requests
+or pushes to main. For an optional hosted run, select **Actions → CI → Run
+workflow** and choose the branch.
+
 ### Electron Development
 
 ```bash
