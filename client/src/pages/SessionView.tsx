@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import type { CallTarget } from "../lib/coordinator-call";
 import { MessageClock, MessageTime } from "../components/MessageTime.tsx";
 import { useComposerModels } from "../lib/composer-models.ts";
@@ -191,6 +192,7 @@ interface SessionViewProps {
   onCallCoordinator?: (target: CallTarget) => void;
   onCoordinatorChanged?: () => void;
   mobileSidebarOpen?: boolean;
+  mobileCallSlot?: HTMLSpanElement | null;
   mobileSidebarTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   onMobileSidebarClose?: () => void;
   onMobileHeadingChange?: (heading: { sessionId: string; title: string; context: string }) => void;
@@ -3819,6 +3821,7 @@ export function SessionView({
   onCallCoordinator,
   onCoordinatorChanged,
   mobileSidebarOpen = false,
+  mobileCallSlot,
   mobileSidebarTriggerRef,
   onMobileSidebarClose,
   onMobileHeadingChange,
@@ -7679,6 +7682,26 @@ export function SessionView({
     onMobileSidebarClose?.();
   };
 
+  const callButton = isCoordinator && sessionId && project && onCallCoordinator ? (
+    <button
+      type="button"
+      title="Call this coordinator"
+      aria-label="Call this coordinator"
+      className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+      disabled={!composerReady}
+      onClick={() => onCallCoordinator({
+        projectId, project: project.name, sessionId,
+        settings: {
+          provider: selectedProvider, model: selectedModel,
+          reasoningEffort: providerSupportsReasoningEffort ? selectedReasoningEffort : undefined,
+          serviceTier: providerSupportsServiceTier && selectedServiceTier === "fast" ? "fast" : undefined,
+        },
+      })}
+    >
+      <Phone className="h-4 w-4" />
+    </button>
+  ) : null;
+
   return (
     <>
       <Dialog open={coordinatorSwitch.selection !== null} onOpenChange={(open) => { if (!open) coordinatorSwitch.cancel(); }}>
@@ -7827,19 +7850,9 @@ export function SessionView({
               </span>
             );
           })()}
-          <div className="ml-3 flex items-center gap-1">
-            {sessionId && onArchive && (
-              <button
-                type="button"
-                onClick={onArchive}
-                className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-                title="Archive session"
-                aria-label="Archive session"
-              >
-                <Archive className="h-4 w-4" />
-              </button>
-            )}
-          </div>
+          {mobileCallSlot && isMobileComposerViewport && callButton
+            ? createPortal(callButton, mobileCallSlot)
+            : callButton}
           <button
             onClick={() => setTerminalOpen(!terminalOpen)}
             className={`ml-2 rounded-md p-1.5 transition-colors ${
@@ -7982,21 +7995,6 @@ export function SessionView({
             />
           ) : null}
 
-          {isCoordinator && sessionId && project && onCallCoordinator && (
-            <div className="flex justify-start border-b px-3 py-1">
-              <Button variant="ghost" size="sm" disabled={!composerReady}
-                onClick={() => onCallCoordinator({
-                  projectId, project: project.name, sessionId,
-                  settings: {
-                    provider: selectedProvider, model: selectedModel,
-                    reasoningEffort: providerSupportsReasoningEffort ? selectedReasoningEffort : undefined,
-                    serviceTier: providerSupportsServiceTier && selectedServiceTier === "fast" ? "fast" : undefined,
-                  },
-                })}>
-                <Phone className="size-4" /> Call this coordinator
-              </Button>
-            </div>
-          )}
           {/* Messages / Events area */}
           <div className="relative flex flex-1 min-h-0 flex-col">
             <div
