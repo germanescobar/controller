@@ -10,6 +10,24 @@ import { attachedTurn, headlessTurn } from "../session-turn.js";
 import { localApiGuard } from "../local-request-guard.js";
 import { waitForRunLeasesReleased } from "./run-lease-teardown.js";
 
+test("pinned reply progress stops on provider failure or cancellation before stream teardown", async t => {
+  const { watchCoordinator, coordinatorTurn, readCoordinatorReply, stopWatchingCoordinator } = await import("../voice-replies.js");
+  for (const terminal of [
+    { type: "run.failed", error: "failed" },
+    { type: "run.cancelled", reason: "stopped" },
+  ] as const) {
+    const token = watchCoordinator("session", terminal.type, "voice-" + terminal.type);
+    t.after(() => stopWatchingCoordinator(token));
+    const turn = coordinatorTurn("session", terminal.type, "codex")!;
+    turn.observe({ type: "run.started", sessionId: "session", model: "test", workingDirectory: "/", timestamp: "" });
+    assert.deepEqual(readCoordinatorReply(token), { status: "pending", running: true });
+    turn.observe({ ...terminal, sessionId: "session", timestamp: "" });
+    assert.deepEqual(readCoordinatorReply(token), { status: "pending", finishing: true });
+    turn.finish(false);
+    assert.equal(readCoordinatorReply(token).status, "error");
+  }
+});
+
 test("voice key lifecycle and OpenAI call negotiation stay behind Controller's API guard", async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "controller-voice-"));
   const previousHome = process.env.CONTROLLER_HOME;
@@ -33,16 +51,26 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
   const reply = (token: string, stop = false) => realFetch(`${base}/reply`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, stop }),
   });
-  const token = watchCoordinator("coordinator", "queued");
+  const token = watchCoordinator("coordinator", "queued", "voice-1");
   assert.equal(coordinatorTurn("other", "queued", "claude"), undefined);
   assert.equal(coordinatorTurn("coordinator", "task-notification", "claude"), undefined);
   assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
   assert.equal((await (await reply("queued")).json()).status, "error");
-  const stream = coordinatorTurn("coordinator", "queued", "claude")!;
-  stream.observe({ type: "assistant.text", text: "still working" });
+  const first = coordinatorTurn("coordinator", "queued", "claude")!;
   assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
-  assert.equal((await reply(token, true)).status, 204);
+  const started = { type: "run.started", sessionId: "coordinator", model: "test", workingDirectory: "/", timestamp: "" } as const;
+  first.observe(started);
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending", running: true });
+  first.deferred();
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
+  const stream = coordinatorTurn("coordinator", "queued", "claude")!;
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending" });
+  stream.observe(started);
+  stream.observe({ type: "assistant.text", text: "still working" });
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending", running: true });
   stream.observe({ type: "run.completed", sessionId: "coordinator", status: "completed", stopReason: "completed", timestamp: "" });
+  assert.deepEqual(await (await reply(token)).json(), { status: "pending", finishing: true });
+  assert.equal((await reply(token, true)).status, 204);
   stream.finish(true);
   assert.equal((await (await reply(token)).json()).status, "error");
   const removed = watchCoordinator("coordinator", "removed");
@@ -60,10 +88,11 @@ test("voice key lifecycle and OpenAI call negotiation stay behind Controller's A
     assert.equal(session.type, "realtime");
     if (session.audio.input.transcription) {
       assert.equal(session.audio.input.transcription.model, "gpt-4o-transcribe");
-      assert.equal(session.audio.input.turn_detection.create_response, false);
+      assert.equal(session.audio.input.turn_detection, null);
       assert.deepEqual(session.tools, []);
       return new Response("direct", { status: 201 });
     }
+    assert.deepEqual(session.audio.input.turn_detection, { type: "server_vad", create_response: false, interrupt_response: true });
     const { instructions, tools: [lookup, action] } = session;
     assert.deepEqual(instructions.match(/^# .+$/gm), [
       "# Role and preferences",

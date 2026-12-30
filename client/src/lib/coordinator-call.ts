@@ -21,12 +21,17 @@ async function retry<T>(operation: () => Promise<T>) {
 export class CoordinatorCall {
   private writes = Promise.resolve();
   private seen = new Set<string>();
-  private pending = new Set<string>();
+  private pending = new Map<string, "Queued" | "Working…" | "Finishing…">();
   private order: string[] = [];
   private answers = new Map<string, Answer>();
   private abort = new AbortController();
   listener?: Listener;
-  acknowledge = false;
+  get status() {
+    const statuses = [...this.pending.values()];
+    if (statuses.includes("Working…")) return "Working…";
+    if (statuses.includes("Finishing…")) return "Finishing…";
+    if (this.pending.size) return "Queued";
+  }
 
   constructor(readonly target: CallTarget) {}
 
@@ -43,7 +48,7 @@ export class CoordinatorCall {
   }
 
   submit(itemId: string, text: string) {
-    if (!text.trim() || this.seen.has(itemId)) return;
+    if (this.abort.signal.aborted || !text.trim() || this.seen.has(itemId)) return;
     this.seen.add(itemId);
     const submissionId = "voice-" + crypto.randomUUID();
     const { projectId, sessionId, settings } = this.target;
@@ -54,7 +59,8 @@ export class CoordinatorCall {
       }));
       this.refresh();
       if (!token) throw new Error("Lost reply subscription");
-      this.pending.add(submissionId);
+      this.pending.set(submissionId, "Queued");
+      this.listener?.changed();
       this.order.push(submissionId);
       void this.poll(submissionId, text, token);
     });
@@ -62,10 +68,6 @@ export class CoordinatorCall {
 
   private async poll(submissionId: string, request: string, token: string) {
     const { signal } = this.abort;
-    const timer = setTimeout(() => {
-      this.acknowledge = true;
-      this.listener?.changed();
-    }, 1800);
     try {
       while (!signal.aborted) {
         const result = await retry(() => getCoordinatorReply(token, AbortSignal.any([signal, AbortSignal.timeout(5000)])));
@@ -76,15 +78,18 @@ export class CoordinatorCall {
           this.refresh();
           return;
         }
+        const status = result.running ? "Working…" : result.finishing ? "Finishing…" : "Queued";
+        if (this.pending.get(submissionId) !== status) {
+          this.pending.set(submissionId, status);
+          this.listener?.changed();
+        }
         await new Promise(resolve => setTimeout(resolve, 800));
       }
     } catch {
       if (!signal.aborted) this.listener?.failed(new Error("Couldn’t retrieve the reply. Check the coordinator conversation."));
     } finally {
-      clearTimeout(timer);
       this.pending.delete(submissionId);
       if (!this.answers.has(submissionId)) this.order = this.order.filter(id => id !== submissionId);
-      if (!this.pending.size) this.acknowledge = false;
       stopCoordinatorReply(token);
       this.listener?.changed();
     }

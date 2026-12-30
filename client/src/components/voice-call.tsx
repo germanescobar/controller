@@ -1,3 +1,5 @@
+import { TalkButton } from "./talk-button";
+import type { TalkState } from "../lib/push-to-talk";
 import { CoordinatorCall, type CallTarget } from "../lib/coordinator-call";
 import { useImperativeHandle, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -16,6 +18,13 @@ const callLabels: Record<CallState, string> = {
   disconnected: "Disconnected",
 };
 
+function talkLabel(state: TalkState, speaking: boolean, progress?: string) {
+  if (state === "recording") return "Recording…";
+  if (state === "transcribing") return "Transcribing…";
+  if (speaking) return "Speaking";
+  return progress ?? (state === "empty" ? "No speech detected" : "Ready to talk");
+}
+
 export function VoiceCall({ onStart, onOpenSettings, ref }: {
   ref?: React.Ref<(target: CallTarget) => void>;
   onStart: () => void;
@@ -23,6 +32,8 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
 }) {
   const [state, setState] = useState<CallState | "closed">("closed");
   const [error, setError] = useState<Error>();
+  const [talk, setTalk] = useState<TalkState>("idle");
+  const [progress, setProgress] = useState<string>();
   const [muted, setMuted] = useState(false);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [cards, setCards] = useState<VoiceConfirmation[]>([]);
@@ -99,6 +110,8 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
     if (!audio.current) return;
     call.current?.stop();
     onStart();
+    setTalk("idle");
+    setProgress(undefined);
     setState("connecting");
     requestAnimationFrame(() => panel.current?.focus());
     setError(undefined);
@@ -137,6 +150,7 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
         processingId: processing.current?.id,
       }),
       direct.current ?? undefined,
+      (phase, status) => { setTalk(phase); setProgress(status); },
     );
     call.current = next;
     next.setMuted(muted);
@@ -206,6 +220,10 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
   }
 
   const active = state === "listening" || state === "speaking";
+  const recording = active && talk === "recording";
+  const status = direct.current && active
+    ? talkLabel(talk, state === "speaking", progress)
+    : state === "listening" && muted ? "Microphone muted" : state !== "closed" && callLabels[state];
   return (
     <>
       <audio ref={audio} autoPlay playsInline />
@@ -223,8 +241,8 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
             <div className="flex-1">
               <h2 id="voice-call-title" className="text-sm font-semibold">{direct.current ? direct.current.target.project + " coordinator" : "Voice call"}</h2>
               <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span aria-hidden="true" className={`size-1.5 rounded-full ${active ? "bg-emerald-500" : state === "connecting" ? "animate-pulse bg-amber-400" : "bg-muted-foreground"}`} />
-                {state === "listening" && muted ? "Microphone muted" : callLabels[state]}
+                <span aria-hidden="true" className={`size-1.5 rounded-full ${recording ? "animate-pulse bg-red-500" : active ? "bg-emerald-500" : state === "connecting" ? "animate-pulse bg-amber-400" : "bg-muted-foreground"}`} />
+                {status}
               </p>
             </div>
             {state === "disconnected" && (
@@ -257,6 +275,7 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
             </div>
           ))}
           {actionResult && <p role="status" className="mb-3 break-words text-sm">{actionResult.message}</p>}
+          {direct.current && active && call.current && <TalkButton call={call.current} state={talk} />}
           {direct.current && state === "speaking" && (
             <Button variant="outline" className="mb-2 h-11 w-full" onClick={() => call.current?.interrupt()}>Stop audio</Button>
           )}
@@ -272,7 +291,7 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
               </>
             ) : (
               <>
-                <Button
+                {!direct.current && <Button
                   className="h-11 flex-1"
                   variant="outline"
                   aria-pressed={muted}
@@ -284,7 +303,7 @@ export function VoiceCall({ onStart, onOpenSettings, ref }: {
                 >
                   {muted ? <MicOff /> : <Mic />}
                   {muted ? "Unmute" : "Mute"}
-                </Button>
+                </Button>}
                 <Button variant="destructive" className="h-11 flex-1" onClick={() => end()}>
                   <PhoneOff /> Hang up
                 </Button>

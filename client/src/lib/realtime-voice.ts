@@ -1,3 +1,4 @@
+import { PushToTalk, type TalkState } from "./push-to-talk";
 import type { CoordinatorCall } from "./coordinator-call";
 import { VOICE_LOOKUP_TOOL, VOICE_ACTION_TOOL, type CoordinatorReply } from "../../../shared/voice";
 import { getCoordinatorReply, stopCoordinatorReply, confirmVoiceAction, getVoiceUpdates, lookupController, negotiateVoice, voiceKeyStatus, VoiceApiError, discardVoiceAction, prepareVoiceAction, type VoiceConfirmation, type LookupContinuations } from "./voice-data";
@@ -78,8 +79,7 @@ export class RealtimeVoice {
   private answeringTool = false;
   private confirmationPrompt?: VoiceConfirmation;
   private turn?: ResponseTurn;
-  private seenCommits = new Set<string>();
-  private committed = new Map<string, string | undefined>();
+  private talk?: PushToTalk;
   private muted = false;
   private playbackBlocked = false;
 
@@ -92,11 +92,26 @@ export class RealtimeVoice {
     private onPendingChange?: (args: Record<string, unknown>) => ReturnType<typeof prepareVoiceAction>,
     private readPanel?: () => { cards: VoiceConfirmation[]; processingId?: string },
     private direct?: CoordinatorCall,
+    private onTalk?: (state: TalkState, status?: string) => void,
   ) {}
+
+  private talkChanged() {
+    this.onTalk?.(this.talk?.state ?? "idle", this.direct?.status);
+    this.scheduleTurn();
+  }
+
+  startTalking() {
+    if (!this.ready || !this.talk || this.talk.busy) return;
+    this.interrupt();
+    this.talk.start();
+  }
+
+  finishTalking() { this.talk?.finish(); }
+  cancelTalking() { this.talk?.cancel(); }
 
   async start() {
     if (this.direct) this.direct.listener = {
-      changed: () => this.scheduleTurn(),
+      changed: () => this.talkChanged(),
       failed: error => this.fail(error),
     };
     const { signal } = this.abort;
@@ -127,7 +142,25 @@ export class RealtimeVoice {
       this.mic = mic;
       this.setMuted(this.muted);
       const peer = this.peer = new RTCPeerConnection();
-      for (const track of mic.getAudioTracks()) peer.addTrack(track, mic);
+      if (this.direct) {
+        peer.addTransceiver("audio", { direction: "recvonly" });
+        for (const track of mic.getAudioTracks()) {
+          track.onmute = () => this.cancelTalking();
+          track.onended = () => this.fail(new Error("Microphone disconnected. Reconnect to try again."));
+        }
+        const direct = this.direct;
+        this.talk = new PushToTalk(
+          mic,
+          event => this.send({ ...event, event_id: "talk-" + crypto.randomUUID() }),
+          () => this.talkChanged(),
+          error => this.fail(error),
+          (id, text) => direct.submit(id, text),
+        );
+        await this.talk.prepare();
+        if (signal.aborted) return;
+      } else {
+        for (const track of mic.getAudioTracks()) peer.addTrack(track, mic);
+      }
       peer.ontrack = ({ streams, track }) => {
         if (signal.aborted) return;
         this.audio.srcObject = streams[0] ?? new MediaStream([track]);
@@ -176,7 +209,7 @@ export class RealtimeVoice {
 
   setMuted(muted: boolean) {
     this.muted = muted;
-    for (const track of this.mic?.getAudioTracks() ?? []) track.enabled = !muted;
+    for (const track of this.mic?.getAudioTracks() ?? []) track.enabled = !this.direct && !muted;
   }
 
   async enablePlayback() {
@@ -190,6 +223,8 @@ export class RealtimeVoice {
     if (this.turn) this.recordPartialAnnouncement(this.turn);
     if (this.direct) this.direct.listener = undefined;
     this.abort.abort();
+    this.talk?.close();
+    this.talk = undefined;
     this.replies.length = 0;
     this.notifications.length = 0;
     this.pendingHistory = undefined;
@@ -278,7 +313,7 @@ export class RealtimeVoice {
     if (!this.ready || this.abort.signal.aborted || this.turn || this.historyWrite || this.speech === "speaking" || this.answeringTool) return;
     clearTimeout(this.timer);
     if (this.direct) {
-      if (this.speech || this.playbackBlocked || this.committed.size) return;
+      if (this.speech || this.playbackBlocked || this.talk?.busy) return;
       const answer = this.direct.answer;
       if (answer) {
         this.playAnnouncement({
@@ -286,13 +321,6 @@ export class RealtimeVoice {
           submissionId: answer.submissionId, request: answer.request,
           result: { status: "answered", text: answer.text, clipped: answer.clipped },
         });
-        return;
-      }
-      if (this.direct.acknowledge) {
-        this.direct.acknowledge = false;
-        this.createResponse(undefined, {
-          conversation: "none", input: [], tools: [], instructions: 'Say only "I’m waiting for your coordinator."',
-        }, "acknowledgment");
         return;
       }
     }
@@ -502,11 +530,13 @@ export class RealtimeVoice {
       case "session.created":
         if (this.ready) return;
         this.ready = true;
+        if (this.direct) this.onTalk?.("idle", this.direct.status);
         this.onState("listening");
         this.scheduleTurn();
         void this.pollUpdates();
         break;
       case "input_audio_buffer.speech_started":
+        if (this.direct) break;
         this.speech = "speaking";
         if (turn?.confirmationId) this.dismissActionPrompt(turn.confirmationId);
         if (turn?.announcement && turn.playback !== "stopped") {
@@ -515,30 +545,18 @@ export class RealtimeVoice {
         }
         break;
       case "input_audio_buffer.speech_stopped":
+        if (this.direct) break;
         this.speech = "awaitingCommit";
         break;
       case "conversation.item.input_audio_transcription.failed":
-        if (this.direct) this.fail(new Error("Couldn’t transcribe speech. Reconnect to continue."));
+        if (this.talk?.expects(event.item_id)) this.fail(new Error("Couldn’t transcribe speech. Reconnect to continue."));
         break;
       case "conversation.item.input_audio_transcription.completed":
-        if (this.direct && event.item_id && this.committed.has(event.item_id)) {
-          this.committed.set(event.item_id, event.transcript ?? "");
-          // Transcriptions may finish out of commit order.
-          for (const [id, text] of this.committed) {
-            if (text === undefined) break;
-            this.committed.delete(id);
-            this.direct.submit(id, text);
-          }
-          this.scheduleTurn();
-        }
+        if (event.item_id) this.talk?.completed(event.item_id, event.transcript ?? "");
         break;
       case "input_audio_buffer.committed":
         if (this.direct) {
-          this.speech = undefined;
-          if (event.item_id && !this.seenCommits.has(event.item_id)) {
-            this.seenCommits.add(event.item_id);
-            this.committed.set(event.item_id, undefined);
-          }
+          if (event.item_id) this.talk?.committed(event.item_id);
           break;
         }
         this.committedUser ??= {
@@ -623,6 +641,11 @@ export class RealtimeVoice {
         }
         break;
       case "error":
+        // A rejected append or clear makes subsequent buffer contents unsafe.
+        if (this.direct && event.error?.event_id?.startsWith("talk-")) {
+          this.fail(new Error("Couldn’t capture the full recording. Reconnect to try again."));
+          break;
+        }
         if (this.historyWrite && event.error?.event_id === this.historyWrite.eventId) {
           clearTimeout(this.responseTimer);
           if (!this.historyWrite.anchored) {
