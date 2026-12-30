@@ -1,4 +1,5 @@
-import { coordinatorMessageRemoved, coordinatorText, coordinatorTurn } from "../lib/voice-replies.js";
+import { callHistoryContext, hasPlayback } from "../lib/call-history.js";
+import { watchCoordinator, recoverCallToken, coordinatorMessageRemoved, coordinatorText, coordinatorTurn } from "../lib/voice-replies.js";
 import { verificationIsCurrent, publishTaskNotification } from "../lib/task-verification.js";
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { randomUUID } from "node:crypto";
@@ -1679,6 +1680,8 @@ async function launchSessionStream(
   const verification = turn.verification;
   const reply = turn.queued?.reply;
   const notification = turnNotification(turn);
+  // Queue acknowledgment clears turn.queued before the assistant answers.
+  const replySubmission = turnSubmissionId(turn);
   const message = typeof req.query.message === "string" ? req.query.message : "";
   // `historyText` overrides the text the persistence layer records
   // as the user_message event. The branch route sets this to the
@@ -1951,9 +1954,15 @@ async function launchSessionStream(
     role: preambleRole,
   });
   const usesSystemPrompt = providerId === "anita";
-  const baseAgentMessage = mentionResolution.prefix
+  // Provider threads do not see playback events. Include recent spoken context
+  // for typed follow-ups as well, without changing the visible user message.
+  let spokenContext = "";
+  if (controllerSessionId && project.coordinatorSessionId === controllerSessionId && !notification) {
+    spokenContext = await callHistoryContext(worktree.path, controllerSessionId);
+  }
+  const baseAgentMessage = spokenContext + (mentionResolution.prefix
     ? `${mentionResolution.prefix}${skillResolution.agentMessage}`
-    : skillResolution.agentMessage;
+    : skillResolution.agentMessage);
   // On a branched session's first turn (issue #382) the provider
   // starts a fresh thread, so there is no `--resume` to carry the
   // prior conversation. Prepend the branched transcript so the agent
@@ -2216,6 +2225,9 @@ async function launchSessionStream(
       type: getPersistedEventType(event),
       data: getPersistedEventData(event),
     };
+    if (event.type === "assistant.text" && replySubmission?.startsWith("voice-")) {
+      agentEvent.data.submissionId = replySubmission;
+    }
     await appendEvent(worktreePath, streamSessionId, agentEvent);
     if (event.type === "assistant.text" && project && project.coordinatorSessionId === streamSessionId) {
       emitProjectEvent({ type: "coordinator_activity", projectId: project.id });
@@ -3086,6 +3098,8 @@ async function streamCodexPlanSession(
   const verification = turn.verification;
   const reply = turn.queued?.reply;
   const notification = turnNotification(turn);
+  // Queue acknowledgment clears turn.queued before the assistant answers.
+  const replySubmission = turnSubmissionId(turn);
   let clientConnected = true;
   // Keyed by the Controller id, not the provider thread id — they
   // differ on a branched session (issue #382).
@@ -3186,6 +3200,9 @@ async function streamCodexPlanSession(
       type: getPersistedEventType(event),
       data: getPersistedEventData(event),
     };
+    if (event.type === "assistant.text" && replySubmission?.startsWith("voice-")) {
+      agentEvent.data.submissionId = replySubmission;
+    }
     await appendEvent(worktreePath, streamSessionId, agentEvent);
     if (event.type === "assistant.text" && (await getProject(projectId))?.coordinatorSessionId === streamSessionId) {
       emitProjectEvent({ type: "coordinator_activity", projectId });
@@ -3671,6 +3688,31 @@ sessionsRouter.get(
   }
 );
 
+sessionsRouter.post("/:projectId/sessions/:sessionId/playback", async (req, res) => {
+  const { sessionId, projectId } = req.params;
+  const project = await getProject(projectId);
+  const main = project && await resolveWorktree(projectId);
+  if (!main || project?.coordinatorSessionId !== sessionId) {
+    res.status(409).json({ error: "Coordinator unavailable" });
+    return;
+  }
+  const { id, kind, submissionId, text, partial } = req.body ?? {};
+  if (typeof id !== "string" || !/^play-[a-f0-9-]{36}$/.test(id) ||
+      typeof text !== "string" || !text.trim() || text.length > 32000 ||
+      !(kind === "announcement" || (kind === "reply" && typeof submissionId === "string" && /^voice-[a-f0-9-]{36}$/.test(submissionId)))) {
+    res.status(400).json({ error: "Invalid playback" });
+    return;
+  }
+  await withSessionQueueTransaction(sessionId, async () => {
+    if (await hasPlayback(main.path, sessionId, id)) return;
+    await appendEvent(main.path, sessionId, {
+      id, sessionId, timestamp: new Date().toISOString(), type: "voice_playback",
+      data: { kind, text, partial: kind === "announcement" && partial === true ? true : undefined, submissionId: kind === "reply" ? submissionId : undefined },
+    });
+  });
+  res.sendStatus(204);
+});
+
 sessionsRouter.post(
   "/:projectId/sessions/:sessionId/queue",
   async (req, res) => {
@@ -3686,6 +3728,12 @@ sessionsRouter.post(
     }
     try {
       const { sessionId } = req.params;
+      const voice = req.body.voice === true;
+      if (voice && (project.coordinatorSessionId !== sessionId || input.origin !== "user" ||
+          typeof req.body.submissionId !== "string" || !/^voice-[a-f0-9-]{36}$/.test(req.body.submissionId))) {
+        res.status(409).json({ error: "This call no longer targets an available coordinator." });
+        return;
+      }
       // Coordinator sends share the notification queue even if the client
       // hasn't observed a running turn yet. A late POST can also miss the
       // finishing turn's drain, so give every send its own dispatch trigger.
@@ -3711,10 +3759,11 @@ sessionsRouter.post(
           if (!session || session.status === "archived") throw new Error("Coordinator unavailable");
           await queue.clearPause();
           const message = await queue.enqueue({ ...input, submissionId });
+          if (voice) watchCoordinator(sessionId, message.id, submissionId);
           return { message, waiting: waitsForTurn(sessionId, message, [...items, message]) };
         });
         if (receipt.message) void scheduleSessionQueueAdvance(project.id, main.id, sessionId);
-        res.json(receipt);
+        res.json(voice ? { ...receipt, token: recoverCallToken(sessionId, submissionId) } : receipt);
         return;
       }
       const message = await enqueueMessage(sessionId, input);

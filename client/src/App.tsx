@@ -1,3 +1,4 @@
+import type { CallTarget } from "./lib/coordinator-call";
 import { TaskQueue } from "./components/task-queue";
 import { formatChord, isMacPlatform } from "./lib/shortcut-match.ts";
 import { Component, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
@@ -156,8 +157,10 @@ function AppBody() {
     }
     return null;
   });
+  const callCoordinator = useRef<((target: CallTarget) => void) | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sessionSidebarOpen, setSessionSidebarOpen] = useState(false);
+  const [mobileCallSlot, setMobileCallSlot] = useState<HTMLSpanElement | null>(null);
   const sessionSidebarTriggerRef = useRef<HTMLButtonElement>(null);
   const [mobileSessionHeading, setMobileSessionHeading] = useState<{ sessionId: string; title: string; context: string } | null>(null);
   const [prPanelRequest, setPrPanelRequest] = useState<{ worktreeId: string; id: number } | null>(null);
@@ -779,7 +782,7 @@ function AppBody() {
             return confirmDiscardSourceEdits();
           }}
           tasks={tasksStore.tasks}
-          callAction={<VoiceCall onStart={closeSidebar} onOpenSettings={() => {
+          callAction={<VoiceCall ref={callCoordinator} onStart={closeSidebar} onOpenSettings={() => {
             if (!setView({ page: "settings", section: "voice" })) return false;
             closeSidebar();
             return true;
@@ -837,6 +840,7 @@ function AppBody() {
               <span className="text-red-400/90">-{mobileDiffSummary.deleted}</span>
             </span>
           )}
+          <span ref={setMobileCallSlot} className="contents" />
           {activeView.page === "session" && activeView.sessionId && (
             <button
               ref={sessionSidebarTriggerRef}
@@ -891,10 +895,12 @@ function AppBody() {
             projectId={activeView.projectId}
             sessionId={activeView.sessionId}
             worktreeId={activeView.worktreeId}
+            onCallCoordinator={target => callCoordinator.current?.(target)}
             onCoordinatorChanged={() => void loadProjects()}
             projectTaskQueue={<TaskQueue compact showBoard={false} tasks={tasksStore.tasks} projectId={activeView.projectId} boardOpen={false} onOpenBoard={handleOpenBoard} onOpenTask={openTask} onMarkDone={(task) => void completeTask(task)} onOpenPullRequest={(task) => handleOpenPullRequest(task.projectId, task.worktreeId, task.primarySessionId)} />}
             project={projects.find((p) => p.id === activeView.projectId)}
             mobileSidebarOpen={sessionSidebarOpen}
+            mobileCallSlot={mobileCallSlot}
             mobileSidebarTriggerRef={sessionSidebarTriggerRef}
             onMobileSidebarClose={() => setSessionSidebarOpen(false)}
             onMobileHeadingChange={setMobileSessionHeading}

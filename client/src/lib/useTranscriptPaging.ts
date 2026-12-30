@@ -65,7 +65,9 @@ export function useTranscriptPaging({
     const previousScrollHeight = el.scrollHeight;
     try {
       const page = await fetchOlder(sessionId, anchor);
-      if (generation !== generationRef.current) return false;
+      // Autoload and scroll can request the same page before React renders
+      // the prepend. Only stitch against the head this request was for.
+      if (generation !== generationRef.current || eventsRef.current[0]?.id !== anchor) return false;
       if (page.length === 0) {
         setReachedTranscriptStart(true);
         return false;
@@ -76,10 +78,13 @@ export function useTranscriptPaging({
         return false;
       }
       // Drop loaded head entries the seam dedupe merged into the new page.
-      commit(sessionId, (previous) => [
+      const prepend = (previous: AgentEvent[]) => previous[0]?.id !== anchor ? previous : [
         ...stitch.newPage,
         ...previous.filter((event) => !stitch.consumedHeadIds.has(event.id)),
-      ]);
+      ];
+      // The autoload loop can continue before React commits this update.
+      eventsRef.current = prepend(eventsRef.current);
+      commit(sessionId, prepend);
       requestAnimationFrame(() => {
         const after = scrollContainerRef.current;
         if (!after || after.scrollTop === 0) return;

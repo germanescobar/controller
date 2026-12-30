@@ -14,7 +14,7 @@ class Subscription {
   result: CoordinatorReply = { status: "pending" };
   private timer = setTimeout(() => this.close(), 90_000).unref();
 
-  constructor(readonly sessionId: string, readonly messageId: string) {}
+  constructor(readonly sessionId: string, readonly messageId: string, readonly submissionId?: string) {}
 
   read() {
     this.timer.refresh();
@@ -28,11 +28,18 @@ class Subscription {
   }
 }
 
-export function watchCoordinator(sessionId: string, messageId: string) {
-  const entry = new Subscription(sessionId, messageId);
+export function watchCoordinator(sessionId: string, messageId: string, submissionId?: string) {
+  const entry = new Subscription(sessionId, messageId, submissionId);
   subscriptions.set(entry.token, entry);
   byMessage.set(messageId, entry);
   return entry.token;
+}
+
+// A retry can arrive after the queue row was acknowledged.
+export function recoverCallToken(sessionId: string, submissionId: string) {
+  for (const entry of subscriptions.values()) {
+    if (entry.sessionId === sessionId && entry.submissionId === submissionId) return entry.token;
+  }
 }
 
 export function readCoordinatorReply(token: string): CoordinatorReply {

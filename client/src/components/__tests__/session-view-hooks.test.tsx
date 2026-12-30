@@ -208,6 +208,26 @@ test("transcript paging prepends older pages at the top and latches at the start
   });
 });
 
+test("overlapping requests for an older announcement page prepend it once", async () => {
+  await withDom(async ({ root }) => {
+    const gate = deferred<AgentEvent[]>();
+    const { element, harness } = renderPaging(root, {
+      sessionId: "s",
+      initial: [event("head")],
+      fetchOlder: () => gate.promise,
+      overflow: () => true,
+    });
+    await act(async () => root.render(element));
+    await act(async () => {
+      const first = harness.paging.loadEarlierOnePage();
+      const second = harness.paging.loadEarlierOnePage();
+      gate.resolve(["a", "b", "c"].map(id => ({ ...event(id), type: "voice_playback" })));
+      await Promise.all([first, second]);
+    });
+    assert.deepEqual(harness.events.map(row => row.id), ["a", "b", "c", "head"]);
+  });
+});
+
 test("one autoload chain stops at the page cap", async () => {
   await withDom(async ({ root }) => {
     const requests: string[] = [];

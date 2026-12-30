@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import type { CallTarget } from "../lib/coordinator-call";
 import { MessageClock, MessageTime } from "../components/MessageTime.tsx";
 import { useComposerModels } from "../lib/composer-models.ts";
 import { useCoordinatorSwitch } from "../lib/coordinator-switch.ts";
@@ -5,7 +7,7 @@ import { markCoordinatorSeen, switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
 import { diffLines } from "diff";
-import { ArrowLeft, ArrowDown, ArrowUp, Loader2, Copy, Check, ChevronDown, ChevronRight, TerminalSquare, MessageSquare, Square, Diff, PanelRight, Zap, Plus, X, Paperclip, FileText, FileCode, Folder, FolderOpen, StepForward, Play, Sparkles, Globe2, RefreshCw, Pencil, Archive, GitFork, ListChecks } from "lucide-react";
+import { Phone, ArrowLeft, ArrowDown, ArrowUp, Loader2, Copy, Check, ChevronDown, ChevronRight, TerminalSquare, MessageSquare, Square, Diff, PanelRight, Zap, Plus, X, Paperclip, FileText, FileCode, Folder, FolderOpen, StepForward, Play, Sparkles, Globe2, RefreshCw, Pencil, Archive, GitFork, ListChecks } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { visit, SKIP } from "unist-util-visit";
@@ -187,8 +189,10 @@ interface SessionViewProps {
   worktreeId?: string;
   project?: Project;
   projectTaskQueue?: React.ReactNode;
+  onCallCoordinator?: (target: CallTarget) => void;
   onCoordinatorChanged?: () => void;
   mobileSidebarOpen?: boolean;
+  mobileCallSlot?: HTMLSpanElement | null;
   mobileSidebarTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   onMobileSidebarClose?: () => void;
   onMobileHeadingChange?: (heading: { sessionId: string; title: string; context: string }) => void;
@@ -1817,7 +1821,27 @@ function groupEventsForRender(events: AgentEvent[]): EventRenderItem[] {
     group = [];
   };
 
+  // Playback may arrive several turns later. Attach only to the exact
+  // submission's last assistant block, even across pagination boundaries.
+  const replies = new Map<string, AgentEvent>();
   for (const event of events) {
+    if (event.type === "assistant_response" && typeof event.data.submissionId === "string" && assistantResponseHasText(event)) {
+      replies.set(event.data.submissionId, event);
+    }
+  }
+  const spoken = new Map<AgentEvent, string>();
+  const attached = new Set<AgentEvent>();
+  for (const event of events) {
+    if (event.type !== "voice_playback" || event.data.kind !== "reply") continue;
+    const reply = replies.get(String(event.data.submissionId));
+    if (reply) {
+      spoken.set(reply, String(event.data.text));
+      attached.add(event);
+    }
+  }
+  for (let event of events) {
+    if (attached.has(event)) continue;
+    if (spoken.has(event)) event = { ...event, data: { ...event.data, spoken: spoken.get(event) } };
     if (isWorkingEvent(event)) {
       group.push(event);
     } else {
@@ -1980,6 +2004,14 @@ const EventBlock = memo(function EventBlock({
   const [expanded, setExpanded] = useState(false);
   const data = event.data;
 
+  if (event.type === "voice_playback") {
+    const label = data.kind === "reply" ? "Spoken reply"
+      : data.partial ? "Task announcement interrupted · Task details" : "Task announcement";
+    return <p className="whitespace-pre-wrap border-l-2 pl-3 text-sm text-muted-foreground">
+      <strong>{label}</strong>{" "}{String(data.text)}
+    </p>;
+  }
+
   // user_message: show as chat bubble. If one or more skills were active,
   // render a `Skill: <name>` badge per marker (in declaration order) and
   // strip the leading `[/skill: name]` chain from the visible text.
@@ -2105,6 +2137,12 @@ const EventBlock = memo(function EventBlock({
             branching={branching}
           />
         ) : null}
+        {typeof data.spoken === "string" && (
+          <details className="text-sm text-muted-foreground">
+            <summary className="cursor-pointer">Spoken reply</summary>
+            <p className="mt-1 whitespace-pre-wrap">{data.spoken}</p>
+          </details>
+        )}
       </div>
     );
   }
@@ -3780,8 +3818,10 @@ export function SessionView({
   worktreeId,
   project,
   projectTaskQueue,
+  onCallCoordinator,
   onCoordinatorChanged,
   mobileSidebarOpen = false,
+  mobileCallSlot,
   mobileSidebarTriggerRef,
   onMobileSidebarClose,
   onMobileHeadingChange,
@@ -3952,6 +3992,24 @@ export function SessionView({
   const PAGE_SIZE = 100;
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const isCoordinator = Boolean(sessionId && project?.coordinatorSessionId === sessionId);
+  useEffect(() => {
+    if (!isCoordinator || !sessionId) return;
+    let cancelled = false;
+    const refresh = (event: Event) => {
+      if ((event as CustomEvent).detail !== sessionId) return;
+      fetchEventsPage(projectId, sessionId, { worktreeId, limit: PAGE_SIZE }).then(next => {
+        if (!cancelled) commitEvents(sessionId, current => {
+          const ids = new Set(current.map(item => item.id));
+          return [...current, ...next.filter(item => !ids.has(item.id))];
+        });
+      }).catch(() => {});
+    };
+    window.addEventListener("coordinator-transcript", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("coordinator-transcript", refresh);
+    };
+  }, [isCoordinator, projectId, sessionId, worktreeId]);
   const coordinatorMessageId = isCoordinator ? project?.coordinatorLatestMessageId : undefined;
   const coordinatorMessageRendered = !!coordinatorMessageId && events.some((event) => event.id === coordinatorMessageId);
   useEffect(() => {
@@ -7624,6 +7682,26 @@ export function SessionView({
     onMobileSidebarClose?.();
   };
 
+  const callButton = isCoordinator && sessionId && project && onCallCoordinator ? (
+    <button
+      type="button"
+      title="Call this coordinator"
+      aria-label="Call this coordinator"
+      className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+      disabled={!composerReady}
+      onClick={() => onCallCoordinator({
+        projectId, project: project.name, sessionId,
+        settings: {
+          provider: selectedProvider, model: selectedModel,
+          reasoningEffort: providerSupportsReasoningEffort ? selectedReasoningEffort : undefined,
+          serviceTier: providerSupportsServiceTier && selectedServiceTier === "fast" ? "fast" : undefined,
+        },
+      })}
+    >
+      <Phone className="h-4 w-4" />
+    </button>
+  ) : null;
+
   return (
     <>
       <Dialog open={coordinatorSwitch.selection !== null} onOpenChange={(open) => { if (!open) coordinatorSwitch.cancel(); }}>
@@ -7772,19 +7850,9 @@ export function SessionView({
               </span>
             );
           })()}
-          <div className="ml-3 flex items-center gap-1">
-            {sessionId && onArchive && (
-              <button
-                type="button"
-                onClick={onArchive}
-                className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-                title="Archive session"
-                aria-label="Archive session"
-              >
-                <Archive className="h-4 w-4" />
-              </button>
-            )}
-          </div>
+          {mobileCallSlot && isMobileComposerViewport && callButton
+            ? createPortal(callButton, mobileCallSlot)
+            : callButton}
           <button
             onClick={() => setTerminalOpen(!terminalOpen)}
             className={`ml-2 rounded-md p-1.5 transition-colors ${
