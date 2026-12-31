@@ -18,17 +18,17 @@ function wording(node: Nodes): string {
   return node.children.map(wording).join(inline ? "" : "\n");
 }
 
+// Require a path, query or fragment on unprefixed domains to spare filenames.
+// Consume balanced parentheses in paths, leaving surrounding wrappers in prose.
+const rawUrl = /\b(?:[a-z][\w+.-]*:\/\/|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?=[/?#]))(?:[^\s<>"`()\]—–]|\([^\s()]*\))+/gi;
+
 export function speechText(text: string): string {
-  if (!/\]\(|\]\[|:\/\/|www\.|github\.com\//i.test(text)) return text;
+  if (!/\]\(|\]\[/.test(text) && text.search(rawUrl) < 0) return text;
   // Autolinks and code spans can still have a URL as their visible text.
   const spoken = wording(fromMarkdown(text))
-    .replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.|github\.com\/)[^\s<>"`]+/gi, (url, index, source) => {
-      const punctuation = url.match(/[.,!?;:]+$/)?.[0] ?? "";
-      const wrapper = source[index - 1];
-      return (wrapper === "(" ? ")" : wrapper === "[" ? "]" : "") + punctuation;
-    })
+    .replace(rawUrl, url => url.match(/[.,!?;:]+$/)?.[0] ?? "")
     .replace(/\(\s*\)|\[\s*\]/g, "")
-    .replace(/[ \t]+([.,!?;:])/g, "$1")
+    .replace(/[ \t]+([.,!?;:]|[—–](?=\S))/g, "$1")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
   return /[\p{L}\p{N}]/u.test(spoken) ? spoken : "Link in chat.";

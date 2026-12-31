@@ -5,7 +5,7 @@ export type TalkState = "idle" | "recording" | "transcribing" | "empty";
 export function isPlaybackStop(text: string) {
   const words = text.toLowerCase().replace(/[.,!?…¡¿]+/g, " ").trim().replace(/\s+/g, " ");
   const command = words.replace(/^(?:can|could|would) you /, "").replace(/^please | please$/g, "");
-  return /^stop(?: (?:speaking|talking|reading(?: aloud)?|(?:playing )?(?:the )?audio|(?:the )?playback))?$/.test(command);
+  return /^stop(?: (?:speaking|talking|reading(?: (?:this|that|it))?(?: aloud| out loud)?|(?:playing )?(?:the )?audio|(?:the )?playback))?$/.test(command);
 }
 
 // Direct calls receive WebRTC playback only. Sending PCM and the commit on

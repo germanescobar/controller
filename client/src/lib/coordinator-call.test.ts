@@ -203,6 +203,10 @@ test("a pinned call orders final speech and playback across retry, interruption 
   channel!.emit("response.done", { response: { id: "two", status: "cancelled" } });
   await flush();
   assert.equal(speaker.muted, false);
+  record(second);
+  commit("stop-reading");
+  final("stop-reading", "Stop reading this aloud.");
+  await flush();
   assert.equal(writes.length, 4);
   assert.equal(writes[3].submissionId, writes[0].submissionId);
   assert.equal(writes[3].text, "First, briefly.");

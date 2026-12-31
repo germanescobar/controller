@@ -23,3 +23,21 @@ test("speech retains link labels and surrounding text without destinations", () 
   assert.equal(speechText("Merged. github.com/org/project/pull/42"), "Merged.");
   assert.equal(speechText("Use a/b and PR #42."), "Use a/b and PR #42.");
 });
+
+test("stop reading this aloud controls playback without capturing work instructions", () => {
+  assert.ok(isPlaybackStop("Stop reading this aloud."));
+  assert.ok(isPlaybackStop("Please stop reading that out loud."));
+  assert.ok(!isPlaybackStop("Stop reading this file and summarize the logs."));
+});
+
+test("speech omits scheme-less domain paths without removing filenames", () => {
+  assert.equal(speechText("See example.com/docs for details."), "See for details.");
+  assert.equal(speechText("Read docs.example.co.uk:8080/start?lang=en#intro next."), "Read next.");
+  assert.equal(speechText("Open README.md and index.ts."), "Open README.md and index.ts.");
+});
+
+test("URL wrappers end before adjacent prose", () => {
+  assert.equal(speechText("See (https://github.com/o/r/pull/42)—the build failed."), "See—the build failed.");
+  assert.equal(speechText("Check (controller://task/42)—then retry."), "Check—then retry.");
+  assert.equal(speechText("Check (https://example.org/docs_(new)), then retry."), "Check, then retry.");
+});
