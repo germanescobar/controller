@@ -41,3 +41,11 @@ test("URL wrappers end before adjacent prose", () => {
   assert.equal(speechText("Check (controller://task/42)—then retry."), "Check—then retry.");
   assert.equal(speechText("Check (https://example.org/docs_(new)), then retry."), "Check, then retry.");
 });
+
+test("dashes inside bare URLs and autolinks stay part of the omitted path", () => {
+  const season = "https://en.wikipedia.org/wiki/2024–25_Premier_League";
+  assert.equal(speechText(`See ${season} for details.`), "See for details.");
+  assert.equal(speechText(`See <${season}> for details.`), "See for details.");
+  assert.equal(speechText(`See (${season})—the season ended.`), "See—the season ended.");
+  assert.equal(speechText("Check <https://example.org/a—b>—then retry."), "Check—then retry.");
+});
