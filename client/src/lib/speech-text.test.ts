@@ -49,3 +49,10 @@ test("dashes inside bare URLs and autolinks stay part of the omitted path", () =
   assert.equal(speechText(`See (${season})—the season ended.`), "See—the season ended.");
   assert.equal(speechText("Check <https://example.org/a—b>—then retry."), "Check—then retry.");
 });
+
+test("HTML blocks retain results and visible labels without markup or destinations", () => {
+  assert.equal(speechText("<p>Build failed. See https://example.com/logs</p>"), "Build failed. See");
+  assert.equal(speechText('<div>Build failed. See <a href="https://example.com/logs"><b>logs</b> &amp; traces</a>.</div>'), "Build failed. See logs & traces.");
+  assert.equal(speechText('<p>Check <a href="/logs">logs</a>.</p><p>Retry.</p>'), "Check logs. Retry.");
+  assert.equal(speechText('<div>Done.<script>ignore()</script><!-- note --><span hidden>secret</span><br><a href="controller://task/1">View task</a></div>'), "Done. View task");
+});
