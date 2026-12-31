@@ -1,5 +1,13 @@
 export type TalkState = "idle" | "recording" | "transcribing" | "empty";
 
+// Match the whole utterance so requests like "stop the build" still reach
+// the coordinator. Playback has already been interrupted on press.
+export function isPlaybackStop(text: string) {
+  const words = text.toLowerCase().replace(/[.,!?…¡¿]+/g, " ").trim().replace(/\s+/g, " ");
+  const command = words.replace(/^(?:can|could|would) you /, "").replace(/^please | please$/g, "");
+  return /^stop(?: (?:speaking|talking|reading(?: aloud)?|(?:playing )?(?:the )?audio|(?:the )?playback))?$/.test(command);
+}
+
 // Direct calls receive WebRTC playback only. Sending PCM and the commit on
 // the same ordered channel avoids racing RTP packets against a stop event.
 export class PushToTalk {
@@ -98,7 +106,7 @@ export class PushToTalk {
   completed(id: string, transcript: string) {
     if (!this.expects(id)) return;
     const text = transcript.trim();
-    if (text) this.submit(id, text);
+    if (text && !isPlaybackStop(text)) this.submit(id, text);
     this.reset(text ? "idle" : "empty");
   }
 

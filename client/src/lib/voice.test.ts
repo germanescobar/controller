@@ -152,7 +152,7 @@ test("voice reads both projects, yields to speech, announces each result once an
   tasks = [awaitingInput, historical,
     { id: "finished", project: "Coliseo", title: "Search", pr: "PR #42 merged",
       event: { id: "turn", source: "primary", sessionId: "search-session", provider: "codex", detail: "Please choose a rollout date." } },
-    { id: "draft", project: "Coliseo", title: "Draft PR", event: { id: "draft-turn", detail: "Opened the draft PR." } },
+    { id: "draft", project: "Coliseo", title: "Draft PR", event: { id: "draft-turn", detail: "Opened the [draft PR](https://github.com/org/project/pull/42)." } },
     { id: "ready", project: "Coliseo", title: "Silent approval", ready: "verified-attempt" },
   ];
   t.mock.timers.tick(3000);
@@ -181,7 +181,7 @@ test("voice reads both projects, yields to speech, announces each result once an
   assert.doesNotMatch(notice.instructions, /preserve status|Without detail|finished turn/i);
   assert.doesNotMatch(notice.instructions, /Index missing/);
   assert.match(data, /Migration decision.*agent needs your input.*Choose a date/);
-  assert.doesNotMatch(data, /Old completion/);
+  assert.doesNotMatch(data, /Old completion|github.com/);
   assert.match(data, /Search.*PR #42 merged.*primary.*choose a rollout date/);
   assert.match(data, /Draft PR.*Opened the draft PR/);
   assert.equal("status" in JSON.parse(data)[2], false);
@@ -236,7 +236,7 @@ test("voice reads both projects, yields to speech, announces each result once an
   const approval = { ...deploy, ready: "deploy-attempt" };
   await t.test("which agent finished uses the played batch even with a newer pending turn", async () => {
     updates.observe([{ ...deploy,
-      event: { id: "newer", origin: "proactive", source: "coordinator", detail: "Deploy finished.", provider: "claude" } }]);
+      event: { id: "newer", origin: "proactive", source: "coordinator", detail: "[Deploy](controller://task/123) finished. https://example.org", provider: "claude" } }]);
     receive({ type: "input_audio_buffer.speech_started" });
     receive({ type: "input_audio_buffer.speech_stopped" });
     t.mock.timers.tick(1200);
@@ -266,10 +266,11 @@ test("voice reads both projects, yields to speech, announces each result once an
     assert.match(sent.at(-1)?.response.input[0].content[0].text, /Deploy/);
     assert.match(sent.at(-1)?.response.instructions, /only the coordinator.*original wording/);
     const interruptedUpdates = JSON.parse(sent.at(-1)?.response.input[0].content[0].text);
+    assert.equal(interruptedUpdates[0].detail, "Deploy finished.");
     created("interrupted");
     buffer("started", "interrupted");
     updates.observe([approval]);
-    assert.deepEqual(updates.next().map(update => update.detail), ["Deploy finished."]);
+    assert.deepEqual(updates.next().map(update => update.detail), ["[Deploy](controller://task/123) finished. https://example.org"]);
     transcript("interrupted", "Partial");
     done("interrupted");
     receive({ type: "input_audio_buffer.speech_started" });
@@ -460,7 +461,7 @@ test("voice reads both projects, yields to speech, announces each result once an
     assert.deepEqual(previews, ["approval", "approval"]);
     assert.deepEqual(confirmations, [{ id: "fresh-1" }, { id: "fresh-4" }, { id: "fresh-5" }, { id: "fresh-6" }]);
     replies.set("fresh-6", { status: "answered", text: "Use SQLite for drafts", clipped: false });
-    replies.set("fresh-1", { status: "answered", text: "Login uses OAuth", clipped: false });
+    replies.set("fresh-1", { status: "answered", text: "Login uses [OAuth](https://example.com/oauth)", clipped: false });
     replies.set("fresh-5", { status: "error", error: "Turn failed" });
     receive({ type: "input_audio_buffer.speech_started" });
     const beforeReplies = sent.length;
@@ -507,6 +508,7 @@ test("voice reads both projects, yields to speech, announces each result once an
       buffer("stopped", id);
     }
     assert.equal(relays[0], interrupted[0].content[0].text);
+    assert.ok(relays.every(text => !text.includes("example.com/oauth")));
     assert.ok(relays.some(text => /Investigate login.*Login uses OAuth/.test(text)));
     assert.ok(relays.some(text => /Check checkout.*Turn failed/.test(text)));
     assert.ok(relays.some(text => /drafts offline.*"consultation":true.*Use SQLite/.test(text)));
