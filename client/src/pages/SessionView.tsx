@@ -1,3 +1,4 @@
+import { useFileIndexContext } from "../lib/useFileIndex";
 import { createPortal } from "react-dom";
 import type { CallTarget } from "../lib/coordinator-call";
 import { MessageClock, MessageTime } from "../components/MessageTime.tsx";
@@ -71,6 +72,7 @@ import {
   fetchBranchDiff,
   fetchGitDiff,
   fetchPullRequest,
+  hasPendingSourceSave,
   mutateSourceEntry,
   PartialDeleteError,
   fetchSourceDirectory,
@@ -3201,7 +3203,6 @@ function SourceViewerPanel({
   onChangeEntry,
   onPreviewSaved,
   changingPath,
-  onSavingChange,
   onDirtyChange,
   onDraftEdit,
   onBackToExplorer,
@@ -3212,7 +3213,6 @@ function SourceViewerPanel({
   onOpenFile: (path: string) => void;
   onChangeEntry: ChangeEntry;
   changingPath: string | null;
-  onSavingChange: (path: string | null) => void;
   onPreviewSaved?: (saved: { path: string; relativePath: string; content: string; savedAt: string }) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onDraftEdit?: () => void;
@@ -3301,7 +3301,6 @@ function SourceViewerPanel({
               lineNavigationId={preview?.navigationId}
               onDirtyChange={onDirtyChange}
               onDraftEdit={onDraftEdit}
-              onSavingChange={onSavingChange}
               onSaved={(saved) => {
                 // Refresh the parent cache so the file-tree active
                 // marker and the Files tab title both reflect the
@@ -4006,7 +4005,7 @@ export function SessionView({
   const [sourcePreview, setSourcePreview] = useState<SourceFilePreview | null>(null);
   const sourceNavigationIdRef = useRef(0);
   const [changingPath, setChangingPath] = useState<string | null>(null);
-  const [savingPath, setSavingPath] = useState<string | null>(null);
+  const { invalidate } = useFileIndexContext();
   // True while the SourceEditor (Files tab) has unsaved edits.
   // Drives the browser, Files tab, and app navigation guards.
   const [sourceEditorDirty, setSourceEditorDirty] = useState(false);
@@ -6946,7 +6945,7 @@ export function SessionView({
   }, [projectId, worktreeId, changingPath]);
 
   const changeEntry: ChangeEntry = async (entry, newName) => {
-    if (changingPath || includesPath(entry.path, savingPath)) {
+    if (changingPath || hasPendingSourceSave(entry.path)) {
       throw new Error("Wait for the current file operation to finish.");
     }
     const activePath = sourcePreview?.file.path;
@@ -6961,7 +6960,7 @@ export function SessionView({
       const directory = entry.relativePath.slice(0, -(entry.name.length + 1));
       const renamed = await mutateSourceEntry(
         projectId, newName === undefined ? "delete" : "rename",
-        { directory, name: entry.name, newName, type: entry.type }, worktreeId
+        { directory, name: entry.name, newName, type: entry.type }, worktreeId, invalidate
       );
       setRecentFilePaths((paths) => paths.flatMap((path) =>
         remapPath(path, entry.path, renamed?.path) ?? []
@@ -9306,7 +9305,6 @@ export function SessionView({
                   <SourceViewerPanel
                     onChangeEntry={changeEntry}
                     changingPath={changingPath}
-                    onSavingChange={setSavingPath}
                     onOpenFile={requestOpenSourcePath}
                     onBackToExplorer={confirmLeaveFilesIfDirty}
                     onDirtyChange={(dirty) => {

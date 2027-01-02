@@ -6,6 +6,7 @@ import type {
   PrErrorCode,
   PrResponse,
 } from "../../shared/controller.ts";
+import { includesPath } from "./lib/explorer-paths.ts";
 import { shouldExcludeDirectory } from "./lib/file-excludes.ts";
 import { encodeSelectionsWire } from "../../shared/diff-selection.ts";
 import type { TaskView } from "../../shared/tasks.ts";
@@ -1932,6 +1933,17 @@ export class SourceFileConflictError extends Error {
   }
 }
 
+// A PUT can outlive the editor that started it. Use a distinct token even
+// when two editors save the same canonical absolute path.
+const pendingSourceSaves = new Set<{ path: string }>();
+
+export function hasPendingSourceSave(root: string): boolean {
+  for (const save of pendingSourceSaves) {
+    if (includesPath(root, save.path)) return true;
+  }
+  return false;
+}
+
 export async function saveSourceFile(
   projectId: string,
   filePath: string,
@@ -1939,35 +1951,41 @@ export async function saveSourceFile(
   worktreeId?: string,
   baseMtime?: string
 ): Promise<SavedSourceFile> {
-  const params = new URLSearchParams({ path: filePath });
-  const query = withWorktree(worktreeId, params);
-  const body: { content: string; baseMtime?: string } = { content };
-  if (baseMtime) body.baseMtime = baseMtime;
-  const res = await fetch(`${BASE}/projects/${projectId}/source${query}`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (res.status === 412) {
-    // Don't run the generic `throwIfNotOk` path — we want to
-    // preserve the structured `currentMtime` field for the
-    // editor's Reload action. Fall back to the raw body if the
-    // JSON parse fails so the error message is still useful.
-    const conflictBody = await res
-      .clone()
-      .json()
-      .catch(() => null) as { error?: unknown; currentMtime?: unknown } | null;
-    const message =
-      (typeof conflictBody?.error === "string" && conflictBody.error) ||
-      "File changed on disk";
-    const currentMtime =
-      typeof conflictBody?.currentMtime === "string"
-        ? conflictBody.currentMtime
-        : undefined;
-    throw new SourceFileConflictError(message, currentMtime);
+  const save = { path: filePath };
+  pendingSourceSaves.add(save);
+  try {
+    const params = new URLSearchParams({ path: filePath });
+    const query = withWorktree(worktreeId, params);
+    const body: { content: string; baseMtime?: string } = { content };
+    if (baseMtime) body.baseMtime = baseMtime;
+    const res = await fetch(`${BASE}/projects/${projectId}/source${query}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 412) {
+      // Don't run the generic `throwIfNotOk` path — we want to
+      // preserve the structured `currentMtime` field for the
+      // editor's Reload action. Fall back to the raw body if the
+      // JSON parse fails so the error message is still useful.
+      const conflictBody = await res
+        .clone()
+        .json()
+        .catch(() => null) as { error?: unknown; currentMtime?: unknown } | null;
+      const message =
+        (typeof conflictBody?.error === "string" && conflictBody.error) ||
+        "File changed on disk";
+      const currentMtime =
+        typeof conflictBody?.currentMtime === "string"
+          ? conflictBody.currentMtime
+          : undefined;
+      throw new SourceFileConflictError(message, currentMtime);
+    }
+    await throwIfNotOk(res, "Failed to save source file");
+    return await res.json();
+  } finally {
+    pendingSourceSaves.delete(save);
   }
-  await throwIfNotOk(res, "Failed to save source file");
-  return res.json();
 }
 
 export class PartialDeleteError extends Error {}
@@ -1976,7 +1994,8 @@ export async function mutateSourceEntry(
   projectId: string,
   operation: "create" | "rename" | "delete",
   entry: { directory: string; name: string; newName?: string; type: SourceDirectoryEntry["type"] },
-  worktreeId?: string
+  worktreeId: string | undefined,
+  invalidateIndex: (projectId: string, worktreeId: string | undefined) => void,
 ): Promise<SourceDirectoryEntry | null> {
   const method = { create: "POST", rename: "PATCH", delete: "DELETE" }[operation];
   const res = await fetch(`${BASE}/projects/${projectId}/files${withWorktree(worktreeId)}`, {
@@ -1987,10 +2006,12 @@ export async function mutateSourceEntry(
   if (operation === "delete" && res.status === 409) {
     const body = await res.clone().json().catch(() => null);
     if (body?.code === "PARTIAL_DELETE") {
+      invalidateIndex(projectId, worktreeId);
       throw new PartialDeleteError(body.error);
     }
   }
   await throwIfNotOk(res, `Failed to ${operation} ${entry.type === "directory" ? "folder" : "file"}`);
+  invalidateIndex(projectId, worktreeId);
   return operation === "delete" ? null : res.json();
 }
 

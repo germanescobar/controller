@@ -1,3 +1,4 @@
+import { useFileIndexContext } from "../lib/useFileIndex";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { Menu } from "@base-ui/react/menu";
@@ -34,6 +35,7 @@ export const FileTree = memo(function FileTree({
   projectId: string;
   worktreeId?: string;
 }) {
+  const { invalidate } = useFileIndexContext();
   const [entriesByPath, setEntriesByPath] = useState<Record<string, SourceDirectoryEntry[]>>({});
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set([""]));
   const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
@@ -129,7 +131,7 @@ export const FileTree = memo(function FileTree({
       if (action.kind === "create") {
         const created = await mutateSourceEntry(projectId, "create", {
           directory: action.entry?.relativePath ?? "", name, type: action.type,
-        }, worktreeId);
+        }, worktreeId, invalidate);
         if (created?.type === "file") openFile.current?.(created.path);
       } else {
         const changed = await onChangeEntry(action.entry, action.kind === "rename" ? name : undefined);
