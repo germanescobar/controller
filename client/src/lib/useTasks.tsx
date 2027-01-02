@@ -121,18 +121,21 @@ export function useTasks(): TasksStore {
 
 /**
  * The task a session belongs to, including Done tasks: active tasks come
- * from the store; anything else is looked up once per session.
+ * from the store. Refresh an open Done task alongside the active list so
+ * sessions attached to it appear without reopening the task.
  * `undefined` while loading, `null` when the session is not a task's.
  */
 export function useTaskForSession(sessionId: string | undefined): TaskView | null | undefined {
-  const { taskForSession, recentlyDone, loaded } = useTasks();
+  const { taskForSession, recentlyDone, loaded, tasks } = useTasks();
   const active = taskForSession(sessionId);
   const done = useMemo(
     () => (sessionId ? [...recentlyDone.values()].find((task) => task.sessionIds.includes(sessionId)) : undefined),
     [recentlyDone, sessionId]
   );
   const [fetched, setFetched] = useState<{ sessionId: string; task: TaskView | null } | null>(null);
-  const needsLookup = Boolean(sessionId) && loaded && !active && !done;
+  const lookup = fetched?.sessionId === sessionId ? fetched?.task : undefined;
+  const needsLookup = Boolean(sessionId) && loaded && !active;
+  const refreshDone = done || lookup?.status === "done" ? tasks : undefined;
   useEffect(() => {
     if (!needsLookup || !sessionId) return;
     let cancelled = false;
@@ -144,10 +147,9 @@ export function useTaskForSession(sessionId: string | undefined): TaskView | nul
     return () => {
       cancelled = true;
     };
-  }, [needsLookup, sessionId]);
+  }, [needsLookup, sessionId, refreshDone]);
   if (!sessionId) return null;
   if (active) return active;
-  if (done) return done;
-  if (fetched?.sessionId === sessionId) return fetched.task;
-  return undefined;
+  if (done && lookup?.status !== "done") return done;
+  return lookup;
 }

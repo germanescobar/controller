@@ -39,6 +39,7 @@ import { Terminal, type TerminalHandle } from "@/components/terminal";
 import { TerminalMobileControls } from "@/components/terminal-mobile-controls";
 import { PrPanel } from "@/components/PrPanel";
 import { PullRequestBadge, PullRequestStateIcon } from "@/components/PullRequestBadge";
+import { TaskSessionTabs } from "../components/TaskSessionTabs.tsx";
 import { TaskDetailsPanel } from "../components/TaskDetailsPanel.tsx";
 import { FocusConversationControls } from "@/components/focus-conversation-controls";
 import { JumpToBottomButton } from "@/components/JumpToBottomButton";
@@ -231,7 +232,7 @@ interface SessionViewProps {
   onTaskChange?: (task: TaskView) => void;
   onReopenTask?: (task: TaskView) => void;
   /* Start a new conversation in the task's worktree (it joins the task). */
-  onNewTaskSession?: (task: TaskView) => void;
+  onNewTaskSession?: (task: TaskView) => Promise<void>;
   // Opens the archive confirmation dialog for the current session.
   // Owned by the parent because it shares its `archiveConfirmOpen`
   // state with the mobile header archive button (App.tsx) so a single
@@ -7891,6 +7892,16 @@ export function SessionView({
             />
           ) : null}
 
+          {task && sessionId && onOpenConversation && onNewTaskSession && (
+            <TaskSessionTabs
+              key={task.id}
+              task={task}
+              sessionId={sessionId}
+              onSelect={(id) => onOpenConversation({ projectId: task.projectId, worktreeId: task.worktreeId, sessionId: id })}
+              onCreate={() => onNewTaskSession(task)}
+            />
+          )}
+
           {/* Messages / Events area */}
           <div className="relative flex flex-1 min-h-0 flex-col">
             <div
@@ -9350,7 +9361,10 @@ export function SessionView({
                     onTaskChange={(updated) => onTaskChange?.(updated)}
                     onDone={() => onFocusDone?.()}
                     onReopen={() => onReopenTask?.(task)}
-                    onOpenSession={(target) => onOpenConversation?.(target)}
+                    onOpenSession={(target) => {
+                      if (!isDesktopViewport) selectMobilePanel("agent");
+                      onOpenConversation?.(target);
+                    }}
                     onNewSession={() => onNewTaskSession?.(task)}
                   />
                 </div>
