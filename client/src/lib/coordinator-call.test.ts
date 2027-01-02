@@ -76,13 +76,14 @@ test("a pinned call orders final speech and playback across retry, interruption 
         return new Response(null, { status: 204 });
       case "/api/voice/reply":
         return Response.json(ready || body.token === "second"
-          ? { status: "answered", text: body.token + " full answer", clipped: false }
+          ? { status: "answered", text: body.token + " full [answer](https://github.com/org/project/pull/42) controller://project/one/session/pinned", clipped: false }
           : { status: "pending", running: !finishing && attempt > 2, finishing });
       default: throw new Error(url);
     }
   });
+  const speaker = { muted: false } as HTMLAudioElement;
   async function connect() {
-    const voice = new RealtimeVoice({} as HTMLAudioElement, updates, () => {}, () => {},
+    const voice = new RealtimeVoice(speaker, updates, () => {}, () => {},
       undefined, undefined, undefined, direct);
     await voice.start();
     await flush();
@@ -182,15 +183,29 @@ test("a pinned call orders final speech and playback across retry, interruption 
   t.mock.timers.tick(900);
   await flush();
   assert.match(sends.at(-1).response.input[0].content[0].text, /first full answer/);
+  assert.doesNotMatch(sends.at(-1).response.input[0].content[0].text, /:\/\//);
+  assert.match(direct.answer!.text, /github.com/);
   play("one");
   assert.match(sends.at(-1).response.input[0].content[0].text, /second full answer/);
   channel!.emit("response.output_audio_transcript.done", { response_id: "one", transcript: "First, briefly." });
   channel!.emit("response.created", { response: { id: "two" } });
   channel!.emit("output_audio_buffer.started", { response_id: "two" });
-  second.interrupt();
+  channel!.emit("response.output_audio_transcript.done", { response_id: "two", transcript: "Not all heard." });
+  second.startTalking();
+  assert.equal(speaker.muted, true);
   assert.equal(sends.at(-1).type, "output_audio_buffer.clear");
+  push(audio);
+  second.finishTalking();
+  push(null);
+  commit("stop");
+  final("stop", "Stop!");
   channel!.emit("output_audio_buffer.cleared", { response_id: "two" });
   channel!.emit("response.done", { response: { id: "two", status: "cancelled" } });
+  await flush();
+  assert.equal(speaker.muted, false);
+  record(second);
+  commit("stop-reading");
+  final("stop-reading", "Stop reading this aloud.");
   await flush();
   assert.equal(writes.length, 4);
   assert.equal(writes[3].submissionId, writes[0].submissionId);
@@ -199,11 +214,12 @@ test("a pinned call orders final speech and playback across retry, interruption 
   // The clear acknowledgment can trail speech. Persist task identity before
   // the new turn without claiming the generated transcript was heard.
   updates.observe([{ id: "build", title: "Build", project: "Other",
-    event: { id: "update", detail: "Build passed." } }]);
+    event: { id: "update", detail: "[Build](controller://project/test) passed. https://github.com/org/project/actions/123" } }]);
   t.mock.timers.tick(3000);
   await flush();
   t.mock.timers.tick(1100);
   assert.match(sends.at(-1).response.input[0].content[0].text, /Build passed/);
+  assert.doesNotMatch(sends.at(-1).response.input[0].content[0].text, /:\/\//);
   channel!.emit("response.created", { response: { id: "notice" } });
   channel!.emit("output_audio_buffer.started", { response_id: "notice" });
   channel!.emit("response.output_audio_transcript.done", { response_id: "notice", transcript: "Unheard words." });
@@ -213,12 +229,15 @@ test("a pinned call orders final speech and playback across retry, interruption 
   channel!.emit("output_audio_buffer.cleared", { response_id: "notice" });
   channel!.emit("response.done", { response: { id: "notice", status: "cancelled" } });
   record(second);
+  commit("work");
+  final("work", "Stop the build.");
+  record(second);
   commit("hangup");
   second.stop();
   direct.end();
   final("hangup", "Do not send");
   await flush();
-  assert.deepEqual(writes.slice(4).map(row => row.text), ["Other · Build · Build passed.", "What passed?"]);
+  assert.deepEqual(writes.slice(4).map(row => row.text), ["Other · Build · Build passed.", "What passed?", "Stop the build."]);
   assert.equal(writes[4].partial, true);
   assert.equal(writes[4].kind, "announcement");
   assert.deepEqual(updates.next(), []);
