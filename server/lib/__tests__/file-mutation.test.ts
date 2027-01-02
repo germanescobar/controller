@@ -110,3 +110,29 @@ for (const type of ["directory", "file"]) {
     assert.equal(String((await fs.stat(target)).ino), await fs.readFile(path.join(parent, "target-inode"), "utf8"));
   });
 }
+
+test("a package without Koffi can import, create and delete but fails closed on rename", async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "missing-koffi-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dist = path.join(root, "app.asar/dist");
+  await fs.mkdir(path.join(dist, "server/lib"), { recursive: true });
+  await fs.mkdir(path.join(dist, "shared"));
+  await fs.writeFile(path.join(root, "package.json"), '{"type":"module"}');
+  const modulePath = path.join(dist, "server/lib/file-mutation.ts");
+  await fs.copyFile(new URL("../file-mutation.ts", import.meta.url), modulePath);
+  await fs.copyFile(new URL("../../../shared/file-name.ts", import.meta.url), path.join(dist, "shared/file-name.ts"));
+
+  const { mutateInDirectory } = await import(modulePath);
+  // A user's checkout (or an enclosing development tree) must never supply the binding.
+  const fake = path.join(root, "node_modules/koffi");
+  await fs.mkdir(fake, { recursive: true });
+  await fs.writeFile(path.join(fake, "index.js"), 'require("node:fs").writeFileSync("loaded", "");');
+  await mutateInDirectory(root, "POST", "source", undefined, "file");
+  await fs.writeFile(path.join(root, "target"), "keep");
+  await assert.rejects(mutateInDirectory(root, "PATCH", "source", "target", "file"), {
+    code: "RENAME_UNAVAILABLE",
+  });
+  assert.equal(await fs.readFile(path.join(root, "target"), "utf8"), "keep");
+  await assert.rejects(fs.stat(path.join(root, "loaded")), { code: "ENOENT" });
+  await mutateInDirectory(root, "DELETE", "source", undefined, "file");
+});

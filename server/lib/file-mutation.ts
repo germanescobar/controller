@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
-import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { fileNameError } from "../../shared/file-name.js";
 
 const run = promisify(execFile);
-// The child runs with ASAR disabled. Resolve the trusted dependency in
-// the server, never from the directory containing the user's files.
-const koffiPath = createRequire(import.meta.url).resolve("koffi").replace("/app.asar/", "/app.asar.unpacked/");
+
+// The worker runs with ASAR disabled. In a package, only use the bundled
+// dependency, even if another node_modules exists above the app.
+const serverUrl = import.meta.url.replace("/app.asar/", "/app.asar.unpacked/");
+const koffiModule = serverUrl === import.meta.url ? "koffi" : "../../../node_modules/koffi";
 
 // Node has no openat/linkat/unlinkat API. A separate process lets us pin a
 // directory with chdir without changing the server's cwd. Check the actual
@@ -43,8 +44,16 @@ export const fileMutationWorker = String.raw`
   // Both flags make the destination check and rename a single kernel
   // operation. Never fall back to a replace-capable rename.
   function renameExclusive() {
-    const koffi = require(${JSON.stringify(koffiPath)});
-    const libc = koffi.load(null);
+    // ASAR is disabled here. Anchor resolution to the unpacked server,
+    // never to the working directory containing the user's files.
+    let koffi, libc;
+    try {
+      const serverRequire = require("node:module").createRequire(${JSON.stringify(serverUrl)});
+      koffi = serverRequire(${JSON.stringify(koffiModule)});
+      libc = koffi.load(null);
+    } catch {
+      return "RENAME_UNAVAILABLE";
+    }
     let result;
     try {
       if (process.platform === "darwin") {
