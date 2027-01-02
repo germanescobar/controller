@@ -457,6 +457,13 @@ export function FileIndexProvider({ children }: { children: ReactNode }) {
     (projectId: string, worktreeId: string | undefined) => {
       const key = indexKey(projectId, worktreeId);
       const state = ensureState(key);
+      // A closed finder can wait until the next subscription to rebuild.
+      if (state.refCount === 0) {
+        state.cancelled = true;
+        state.seq += 1;
+        indexMapRef.current.delete(key);
+        return;
+      }
       // Clear visible state up-front so the user doesn't see a
       // flash of the previous (stale) list between this call and
       // the new walk's first flush commit. The walk still has to
@@ -473,7 +480,7 @@ export function FileIndexProvider({ children }: { children: ReactNode }) {
       for (const listener of state.listeners) listener();
       startWalk(state, projectId, worktreeId);
     },
-    [startWalk],
+    [ensureState, startWalk],
   );
 
   const value = useMemo<FileIndexContextValue>(
