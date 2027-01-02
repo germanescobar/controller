@@ -19,6 +19,15 @@ function readHidden(key: string): string[] {
   }
 }
 
+function writeHidden(key: string, ids: string[]) {
+  try {
+    if (ids.length) localStorage.setItem(key, JSON.stringify(ids));
+    else localStorage.removeItem(key);
+  } catch {
+    // Storage may be unavailable. Keep the current strip usable.
+  }
+}
+
 const iconButton = "grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50";
 
 // Mounted with key={task.id}. Navigation (including a deep link) is the
@@ -36,14 +45,9 @@ export function TaskSessionTabs({ task, sessionId, onSelect, onCreate }: Props) 
 
   useEffect(() => {
     if (hidden.includes(sessionId) || hidden.includes(main)) {
-      setHidden(hidden.filter(id => id !== sessionId && id !== main));
-      return;
-    }
-    try {
-      if (hidden.length) localStorage.setItem(key, JSON.stringify(hidden));
-      else localStorage.removeItem(key);
-    } catch {
-      // Storage may be unavailable. Keep the current strip usable.
+      const next = hidden.filter(id => id !== sessionId && id !== main);
+      writeHidden(key, next);
+      setHidden(next);
     }
   }, [key, hidden, sessionId, main]);
 
@@ -70,8 +74,11 @@ export function TaskSessionTabs({ task, sessionId, onSelect, onCreate }: Props) 
               {id !== main && (
                 <button type="button" aria-label={`Hide ${name}`} title="Hide tab · Reopen from Task → Sessions" className={iconButton}
                   onClick={() => {
+                    // Looking up Main on a completed task can unmount this strip immediately.
+                    const next = [...hidden, id];
+                    writeHidden(key, next);
+                    setHidden(next);
                     if (active) onSelect(main);
-                    setHidden([...hidden, id]);
                   }}>
                   <X className="size-3.5" />
                 </button>
