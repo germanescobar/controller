@@ -693,6 +693,9 @@ async function mutateFile(req: Request<{ projectId: string }>, res: Response) {
       case "NOT_FILE":
         res.status(400).json({ error: "Only regular files can be renamed or deleted." });
         return;
+      case "RENAME_UNAVAILABLE":
+        res.status(503).json({ error: "Safe rename is unavailable because Controller could not load Koffi. Reinstall Controller and try again." });
+        return;
       case "ENOTSUP":
       case "EOPNOTSUPP":
       case "ENOSYS":
