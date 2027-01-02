@@ -1970,15 +1970,41 @@ export async function saveSourceFile(
   return res.json();
 }
 
+export class PartialDeleteError extends Error {}
+
+export async function mutateSourceEntry(
+  projectId: string,
+  operation: "create" | "rename" | "delete",
+  entry: { directory: string; name: string; newName?: string; type: SourceDirectoryEntry["type"] },
+  worktreeId?: string
+): Promise<SourceDirectoryEntry | null> {
+  const method = { create: "POST", rename: "PATCH", delete: "DELETE" }[operation];
+  const res = await fetch(`${BASE}/projects/${projectId}/files${withWorktree(worktreeId)}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(entry),
+  });
+  if (operation === "delete" && res.status === 409) {
+    const body = await res.clone().json().catch(() => null);
+    if (body?.code === "PARTIAL_DELETE") {
+      throw new PartialDeleteError(body.error);
+    }
+  }
+  await throwIfNotOk(res, `Failed to ${operation} ${entry.type === "directory" ? "folder" : "file"}`);
+  return operation === "delete" ? null : res.json();
+}
+
 export async function fetchSourceDirectory(
   projectId: string,
   dirPath?: string,
-  worktreeId?: string
+  worktreeId?: string,
+  options?: { missingAsEmpty?: boolean }
 ): Promise<SourceDirectoryEntry[]> {
   const params = new URLSearchParams();
   if (dirPath) params.set("path", dirPath);
   const query = withWorktree(worktreeId, params);
   const res = await fetch(`${BASE}/projects/${projectId}/files${query}`);
+  if (res.status === 404 && options?.missingAsEmpty) return [];
   await throwIfNotOk(res, "Failed to list files");
   const body = (await res.json()) as { entries?: unknown };
   const raw = Array.isArray(body.entries) ? (body.entries as SourceDirectoryEntry[]) : [];

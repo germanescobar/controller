@@ -35,6 +35,8 @@
     ],
     "asarUnpack": [
       "node_modules/node-pty/**/*",
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/koffi-*/**/*",
       "node_modules/fs-native-extensions/prebuilds/**/*.node",
       "dist/electron/**/*",
       "dist/client/**/*",
@@ -88,6 +90,7 @@
     "express": "^5.1.0",
     "fs-native-extensions": "^1.6.0",
     "highlight.js": "^11.11.1",
+    "koffi": "3.6.0",
     "lucide-react": "^1.7.0",
     "mermaid": "^11.17.2",
     "next-themes": "^0.4.6",

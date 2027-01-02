@@ -1,3 +1,5 @@
+import { withLock } from "../lib/json-registry.js";
+import { mutateInDirectory } from "../lib/file-mutation.js";
 import { terminalHasServer } from "../lib/terminal-servers.js";
 import { Router, type Request, type Response } from "express";
 import fs from "node:fs/promises";
@@ -615,6 +617,113 @@ worktreesRouter.put("/:projectId/source", async (req, res) => {
     res.status(500).json({ error: (err as Error).message });
   }
 });
+
+async function mutateFile(req: Request<{ projectId: string }>, res: Response) {
+  const { name, newName, directory = "", type = "file" } = req.body ?? {};
+  if (type !== "directory" && type !== "file") {
+    res.status(400).json({ error: "Expected a file or folder." });
+    return;
+  }
+  const rename = req.method === "PATCH";
+  if (typeof directory !== "string" || directory.includes("\0") ||
+      path.isAbsolute(directory) || directory.split(/[/\\]/).some(part => part === ".." || part.toLowerCase() === ".git")) {
+    res.status(400).json({ error: "Choose a folder in this worktree." });
+    return;
+  }
+  const project = await getProject(req.params.projectId);
+  if (!project) {
+    res.status(404).json({ error: "Project not found" });
+    return;
+  }
+  const { worktreeId } = req.query;
+  if (worktreeId !== undefined && (typeof worktreeId !== "string" || !worktreeId)) {
+    res.status(400).json({ error: "Invalid worktree" });
+    return;
+  }
+  const worktree = await resolveWorktree(project.id, worktreeId);
+  if (!worktree) {
+    res.status(404).json(await worktreeNotFoundPayload(project.id, worktreeId));
+    return;
+  }
+
+  try {
+    const root = await fs.realpath(worktree.path);
+    // Serialize explorer changes, including recursive folder removals.
+    await withLock(root, async () => {
+      const parent = path.join(root, directory);
+      // Compare canonical paths on both sides (e.g. /var and /private/var).
+      // A nested checkout belongs to its own explorer, including its contents.
+      const worktrees = await getProjectWorktrees(project.id);
+      for (const other of worktrees) {
+        if (other.id === worktree.id || isWorktreeUnavailable(other)) continue;
+        const nested = await fs.realpath(other.path);
+        if (!nested.startsWith(root + path.sep)) continue;
+        const folder = type === "directory" && req.method !== "POST" && typeof name === "string"
+          ? path.join(parent, name) : null;
+        if (parent === nested || parent.startsWith(nested + path.sep) ||
+            (folder && (folder === nested || nested.startsWith(folder + path.sep)))) {
+          res.status(403).json({ error: "This operation would change another worktree." });
+          return;
+        }
+      }
+      await mutateInDirectory(parent, req.method, name, newName, type);
+      if (req.method === "DELETE") {
+        res.sendStatus(204);
+        return;
+      }
+      const target = path.join(parent, rename ? newName : name);
+      res.status(rename ? 200 : 201).json({
+        name: path.basename(target), path: target, relativePath: path.relative(root, target), type,
+      });
+    });
+  } catch (err) {
+    switch ((err as NodeJS.ErrnoException).code) {
+      case "EINVAL":
+        res.status(400).json({ error: (err as Error).message });
+        return;
+      case "NOT_FOLDER":
+        res.status(400).json({ error: "Expected a folder, not a file or symbolic link." });
+        return;
+      case "PARTIAL_DELETE":
+        res.status(409).json({
+          code: "PARTIAL_DELETE",
+          error: "Could not delete the entire folder. Some contents may have been removed.",
+        });
+        return;
+      case "NOT_FILE":
+        res.status(400).json({ error: "Only regular files can be renamed or deleted." });
+        return;
+      case "ENOTSUP":
+      case "EOPNOTSUPP":
+      case "ENOSYS":
+        res.status(409).json({ error: "This filesystem does not support safe renaming." });
+        return;
+      case "ENOTEMPTY":
+      case "EEXIST":
+        res.status(409).json({ error: "A file or folder with this name already exists." });
+        return;
+      case "ENOENT":
+      case "ENOTDIR":
+        res.status(404).json({ error: "File or folder not found." });
+        return;
+      case "ENAMETOOLONG":
+        res.status(400).json({ error: "File name is too long." });
+        return;
+      case "ELOOP":
+      case "EPERM":
+      case "EACCES":
+        res.status(403).json({ error: "Cannot modify files in this folder." });
+        return;
+      default:
+        console.error(req.method, "/projects/:projectId/files error:", err);
+        res.status(500).json({ error: "File operation failed." });
+    }
+  }
+}
+
+worktreesRouter.post("/:projectId/files", mutateFile);
+worktreesRouter.patch("/:projectId/files", mutateFile);
+worktreesRouter.delete("/:projectId/files", mutateFile);
 
 worktreesRouter.get("/:projectId/files", async (req, res) => {
   const project = await getProject(req.params.projectId);

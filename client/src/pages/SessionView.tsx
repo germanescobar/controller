@@ -7,7 +7,7 @@ import { markCoordinatorSeen, switchCoordinator } from "../api.ts";
 import { MarkdownImage } from "../components/MarkdownImage.tsx";
 import { Fragment, memo, useCallback, useMemo, useState, useEffect, useLayoutEffect, useRef, createContext, useContext } from "react";
 import { diffLines } from "diff";
-import { Phone, ArrowLeft, ArrowDown, ArrowUp, Loader2, Copy, Check, ChevronDown, ChevronRight, TerminalSquare, MessageSquare, Square, Diff, PanelRight, Zap, Plus, X, Paperclip, FileText, FileCode, Folder, FolderOpen, StepForward, Play, Sparkles, Globe2, RefreshCw, Pencil, Archive, GitFork, ListChecks } from "lucide-react";
+import { Phone, ArrowLeft, ArrowDown, ArrowUp, Loader2, Copy, Check, ChevronDown, ChevronRight, TerminalSquare, MessageSquare, Square, Diff, PanelRight, Zap, Plus, X, Paperclip, FileText, FileCode, Folder, StepForward, Play, Sparkles, Globe2, RefreshCw, Pencil, Archive, GitFork, ListChecks } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { visit, SKIP } from "unist-util-visit";
@@ -18,6 +18,8 @@ import {
   type ControllerLinkTarget,
 } from "../../../shared/conversation-links.ts";
 import { sharedDedupeUserMessageEvents } from "../../../shared/events-dedupe.ts";
+import { FileTree, type ChangeEntry } from "../components/FileTree";
+import { includesPath, remapPath, removedExplorerPaths } from "../lib/explorer-paths";
 import type { PullRequest } from "../../../shared/controller.ts";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -69,6 +71,8 @@ import {
   fetchBranchDiff,
   fetchGitDiff,
   fetchPullRequest,
+  mutateSourceEntry,
+  PartialDeleteError,
   fetchSourceDirectory,
   fetchSourceFile,
   fetchSourceIndex,
@@ -95,7 +99,6 @@ import {
   type QueuedMessageInput,
   type AgentSkill,
   type Project,
-  type SourceDirectoryEntry,
   type SourceFile,
   uploadSessionAttachments,
   updateTerminalTabs,
@@ -3195,7 +3198,10 @@ function SourceViewerPanel({
   preview,
   worktreeId,
   onOpenFile,
+  onChangeEntry,
   onPreviewSaved,
+  changingPath,
+  onSavingChange,
   onDirtyChange,
   onDraftEdit,
   onBackToExplorer,
@@ -3204,6 +3210,9 @@ function SourceViewerPanel({
   preview: SourceFilePreview | null;
   worktreeId?: string;
   onOpenFile: (path: string) => void;
+  onChangeEntry: ChangeEntry;
+  changingPath: string | null;
+  onSavingChange: (path: string | null) => void;
   onPreviewSaved?: (saved: { path: string; relativePath: string; content: string; savedAt: string }) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onDraftEdit?: () => void;
@@ -3248,13 +3257,14 @@ function SourceViewerPanel({
       <div className="flex min-h-0 flex-1">
         <div className={`${mobileView === "explorer" ? "flex-1" : "hidden"} min-w-0 overflow-y-auto bg-muted/10 py-2 md:block md:w-56 md:flex-none md:border-r md:border-border`}>
           <FileTree
+            onChangeEntry={onChangeEntry}
             activePath={displayedPreview?.file.path}
             onOpenFile={onOpenFile}
             projectId={projectId}
             worktreeId={worktreeId}
           />
         </div>
-        <div className={`${mobileView === "editor" ? "flex" : "hidden"} min-w-0 flex-1 flex-col md:flex`}>
+        <div inert={includesPath(changingPath, displayedPreview?.file.path)} className={`${mobileView === "editor" ? "flex" : "hidden"} min-w-0 flex-1 flex-col md:flex`}>
           <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
             <button
               type="button"
@@ -3291,6 +3301,7 @@ function SourceViewerPanel({
               lineNavigationId={preview?.navigationId}
               onDirtyChange={onDirtyChange}
               onDraftEdit={onDraftEdit}
+              onSavingChange={onSavingChange}
               onSaved={(saved) => {
                 // Refresh the parent cache so the file-tree active
                 // marker and the Files tab title both reflect the
@@ -3319,172 +3330,6 @@ function SourceViewerPanel({
     </div>
   );
 }
-
-const FileTree = memo(function FileTree({
-  activePath,
-  onOpenFile,
-  projectId,
-  worktreeId,
-}: {
-  activePath?: string;
-  onOpenFile: (path: string) => void;
-  projectId: string;
-  worktreeId?: string;
-}) {
-  const [entriesByPath, setEntriesByPath] = useState<Record<string, SourceDirectoryEntry[]>>({});
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set([""]));
-  const [loadingPaths, setLoadingPaths] = useState<Set<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
-  const entriesByPathRef = useRef(entriesByPath);
-  const loadingPathsRef = useRef(loadingPaths);
-
-  useEffect(() => {
-    entriesByPathRef.current = entriesByPath;
-  }, [entriesByPath]);
-
-  useEffect(() => {
-    loadingPathsRef.current = loadingPaths;
-  }, [loadingPaths]);
-
-  const loadDirectory = (dirPath: string) => {
-    if (entriesByPathRef.current[dirPath] || loadingPathsRef.current.has(dirPath)) return;
-    setError(null);
-    setLoadingPaths((current) => new Set(current).add(dirPath));
-    fetchSourceDirectory(projectId, dirPath || undefined, worktreeId)
-      .then((entries) => {
-        setEntriesByPath((current) => ({ ...current, [dirPath]: entries }));
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : "Failed to list files");
-      })
-      .finally(() => {
-        setLoadingPaths((current) => {
-          const next = new Set(current);
-          next.delete(dirPath);
-          return next;
-        });
-      });
-  };
-
-  // Re-fetch every directory the user currently has expanded while keeping
-  // their navigation state intact. Issue #177.
-  const refresh = useCallback(() => {
-    setError(null);
-    setEntriesByPath({});
-    setLoadingPaths(new Set());
-    entriesByPathRef.current = {};
-    loadingPathsRef.current = new Set();
-    setExpandedPaths((current) => {
-      current.forEach((path) => loadDirectory(path));
-      return current;
-    });
-  }, []);
-
-  useEffect(() => {
-    entriesByPathRef.current = {};
-    loadingPathsRef.current = new Set();
-    setEntriesByPath({});
-    setExpandedPaths(new Set([""]));
-    setLoadingPaths(new Set());
-    setError(null);
-  }, [projectId, worktreeId]);
-
-  useEffect(() => {
-    loadDirectory("");
-  }, [projectId, worktreeId]);
-
-  const toggleDirectory = (entry: SourceDirectoryEntry) => {
-    const dirPath = entry.path;
-    setExpandedPaths((current) => {
-      const next = new Set(current);
-      if (next.has(dirPath)) {
-        next.delete(dirPath);
-      } else {
-        next.add(dirPath);
-        loadDirectory(dirPath);
-      }
-      return next;
-    });
-  };
-
-  const renderEntries = (dirPath: string, depth: number): React.ReactNode => {
-    const entries = entriesByPath[dirPath] ?? [];
-    if (loadingPaths.has(dirPath) && entries.length === 0) {
-      return (
-        <div className="px-3 py-1.5 text-xs text-muted-foreground">
-          Loading...
-        </div>
-      );
-    }
-
-    return entries.map((entry) => {
-      const isDirectory = entry.type === "directory";
-      const expanded = isDirectory && expandedPaths.has(entry.path);
-      const active = !isDirectory && activePath === entry.path;
-      return (
-        <div key={entry.path}>
-          <button
-            type="button"
-            onClick={() => {
-              if (isDirectory) {
-                toggleDirectory(entry);
-              } else {
-                onOpenFile(entry.path);
-              }
-            }}
-            className={`flex h-7 w-full min-w-0 items-center gap-1.5 px-2 pr-3 text-left text-xs transition-colors ${
-              active
-                ? "bg-accent/40 text-foreground"
-                : "text-muted-foreground hover:bg-muted/40 hover:text-foreground"
-            }`}
-            style={{ paddingLeft: `${8 + depth * 14}px` }}
-            title={entry.relativePath}
-          >
-            {isDirectory ? (
-              expanded ? (
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <Folder className="h-3.5 w-3.5 shrink-0" />
-              )
-            ) : (
-              <FileText className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="min-w-0 truncate">{entry.name}</span>
-          </button>
-          {expanded ? renderEntries(entry.path, depth + 1) : null}
-        </div>
-      );
-    });
-  };
-
-  const isLoading = loadingPaths.size > 0;
-
-  return (
-    <div>
-      <div className="flex items-center justify-between px-3 pb-2">
-        <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground/70">
-          Explorer
-        </div>
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={isLoading}
-          className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-accent/20 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-          title="Refresh file tree"
-          aria-label="Refresh file tree"
-        >
-          <RefreshCw className={`h-3 w-3 ${isLoading ? "animate-spin" : ""}`} />
-        </button>
-      </div>
-      {error ? (
-        <div className="mx-2 mb-2 rounded border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
-          {error}
-        </div>
-      ) : null}
-      {renderEntries("", 0)}
-    </div>
-  );
-});
 
 /*
  * Preview chrome (URL bar, status, empty state). The live `<webview>` itself is
@@ -4160,6 +4005,8 @@ export function SessionView({
   const [continuingOnMain, setContinuingOnMain] = useState(false);
   const [sourcePreview, setSourcePreview] = useState<SourceFilePreview | null>(null);
   const sourceNavigationIdRef = useRef(0);
+  const [changingPath, setChangingPath] = useState<string | null>(null);
+  const [savingPath, setSavingPath] = useState<string | null>(null);
   // True while the SourceEditor (Files tab) has unsaved edits.
   // Drives the browser, Files tab, and app navigation guards.
   const [sourceEditorDirty, setSourceEditorDirty] = useState(false);
@@ -7049,15 +6896,17 @@ export function SessionView({
   }, [sourceEditorDirty, leaveFilesWarning]);
 
   const openSourcePath = useCallback((path: string, line?: number, errorLabel = path) => {
+    if (includesPath(changingPath, path)) return;
+    const navigationId = ++sourceNavigationIdRef.current;
     fetchSourceFile(projectId, path, worktreeId)
       .then((file) => {
+        if (navigationId !== sourceNavigationIdRef.current) return;
         const lineCount = file.content.split("\n").length;
         const selectedLine =
           typeof line === "number"
             ? Math.min(Math.max(line, 1), lineCount)
             : undefined;
-        sourceNavigationIdRef.current += 1;
-        setSourcePreview({ file, line: selectedLine, navigationId: sourceNavigationIdRef.current });
+        setSourcePreview({ file, line: selectedLine, navigationId });
         setTerminalOpen(true);
         setRightTab("files");
         // `mobilePanel` is a mobile-only concept: on phones it picks
@@ -7094,7 +6943,55 @@ export function SessionView({
       .catch((err) => {
         toast.error(err instanceof Error ? err.message : `Could not open ${errorLabel}`);
       });
-  }, [projectId, worktreeId]);
+  }, [projectId, worktreeId, changingPath]);
+
+  const changeEntry: ChangeEntry = async (entry, newName) => {
+    if (changingPath || includesPath(entry.path, savingPath)) {
+      throw new Error("Wait for the current file operation to finish.");
+    }
+    const activePath = sourcePreview?.file.path;
+    const active = includesPath(entry.path, activePath);
+    if (active && !confirmLeaveFilesIfDirty()) return false;
+
+    // Invalidate pending reads of the old path. Keep the editor mounted
+    // but inert until success so a failed operation leaves its draft intact.
+    sourceNavigationIdRef.current += 1;
+    setChangingPath(entry.path);
+    try {
+      const directory = entry.relativePath.slice(0, -(entry.name.length + 1));
+      const renamed = await mutateSourceEntry(
+        projectId, newName === undefined ? "delete" : "rename",
+        { directory, name: entry.name, newName, type: entry.type }, worktreeId
+      );
+      setRecentFilePaths((paths) => paths.flatMap((path) =>
+        remapPath(path, entry.path, renamed?.path) ?? []
+      ));
+      if (active && activePath) {
+        const nextPath = remapPath(activePath, entry.path, renamed?.path);
+        // Re-read to detect a changed preview type or external edits. Never
+        // navigate away from a different file selected while this was pending.
+        const file = nextPath ? await fetchSourceFile(projectId, nextPath, worktreeId).catch((err) => {
+          toast.error(err instanceof Error ? err.message : "Could not open renamed file");
+          return null;
+        }) : null;
+        setSourcePreview((current) => current?.file.path === activePath
+          ? file ? { file } : null
+          : current);
+      }
+      return renamed;
+    } catch (err) {
+      if (err instanceof PartialDeleteError) {
+        const removed = await removedExplorerPaths(entry.path, activePath, recentFilePaths,
+          (parent) => fetchSourceDirectory(projectId, parent, worktreeId, { missingAsEmpty: true })
+        );
+        setRecentFilePaths(paths => paths.filter(path => !removed.has(path)));
+        setSourcePreview(current => current && removed.has(current.file.path) ? null : current);
+      }
+      throw err;
+    } finally {
+      setChangingPath(null);
+    }
+  };
 
   // Open a different source file. Gates on the dirty-check so the
   // user gets a chance to save first. The agent still keeps
@@ -9407,13 +9304,19 @@ export function SessionView({
               {rightTab === "files" && (
                 <div className="absolute inset-0 overflow-hidden bg-background">
                   <SourceViewerPanel
+                    onChangeEntry={changeEntry}
+                    changingPath={changingPath}
+                    onSavingChange={setSavingPath}
                     onOpenFile={requestOpenSourcePath}
                     onBackToExplorer={confirmLeaveFilesIfDirty}
                     onDirtyChange={(dirty) => {
                       setSourceEditorDirty(dirty);
                       onSourceEditorDirtyChange?.(dirty);
                     }}
-                    onDraftEdit={onSourceEditorDraftEdit}
+                    onDraftEdit={() => {
+                      sourceNavigationIdRef.current += 1;
+                      onSourceEditorDraftEdit?.();
+                    }}
                     onPreviewSaved={(saved) => {
                       // Keep the parent's `sourcePreview` cache
                       // in sync with the editor's saved content

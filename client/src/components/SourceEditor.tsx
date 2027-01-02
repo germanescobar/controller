@@ -96,6 +96,7 @@ export interface SourceEditorProps {
   onDirtyChange?: (dirty: boolean) => void;
   /** Called synchronously for each CodeMirror edit, including edits while a parent action awaits. */
   onDraftEdit?: () => void;
+  onSavingChange?: (path: string | null) => void;
   onOpenFile: (path: string) => void;
 }
 
@@ -108,6 +109,7 @@ export function SourceEditor({
   onSaved,
   onDirtyChange,
   onDraftEdit,
+  onSavingChange,
   onOpenFile,
 }: SourceEditorProps) {
   const cmRef = useRef<ReactCodeMirrorRef | null>(null);
@@ -234,6 +236,7 @@ export function SourceEditor({
     // file prop between the user's click and now.
     const submittedMtime = baseMtimeRef.current;
     setSaving(true);
+    onSavingChange?.(file.path);
     try {
       const saved = await saveSourceFile(
         projectId,
@@ -326,8 +329,9 @@ export function SourceEditor({
       toast.error(message);
     } finally {
       setSaving(false);
+      onSavingChange?.(null);
     }
-  }, [saving, dirty, projectId, file.path, draft, worktreeId, onSaved]);
+  }, [saving, dirty, projectId, file.path, draft, worktreeId, onSaved, onSavingChange]);
 
   const discard = useCallback(() => {
     if (!dirty) return;
