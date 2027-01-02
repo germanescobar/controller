@@ -7,6 +7,7 @@ import { SessionProviderIcon } from "@/components/provider-icon";
 import { PullRequestBadge } from "@/components/PullRequestBadge";
 import { TaskComments } from "./TaskComments.tsx";
 import { fetchTask, retryVerification, updateTask, type TaskView } from "../api.ts";
+import { taskSessionLabels } from "../lib/task-session-label.ts";
 import { useTasks } from "../lib/useTasks.tsx";
 import { TASK_STATUS_LABELS, type SessionActivityState } from "../../../shared/tasks.ts";
 
@@ -36,6 +37,7 @@ export function TaskDetailsPanel({
   onOpenSession,
   onNewSession,
 }: TaskDetailsPanelProps) {
+  const labels = taskSessionLabels(task);
   const [retrying, setRetrying] = useState(false);
   const retry = async () => {
     if (!task.verificationFailure || retrying) return;
@@ -150,7 +152,7 @@ export function TaskDetailsPanel({
           >
             <SessionProviderIcon provider={session.provider} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">
-              {session.title || "Untitled conversation"}
+              {labels.get(session.id) ?? (session.title || "Main")}
               {session.id === task.primarySessionId ? <span className="text-muted-foreground"> · primary</span> : null}
             </span>
             <SessionStateLabel state={session.state} />

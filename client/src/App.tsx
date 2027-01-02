@@ -248,9 +248,11 @@ function AppBody() {
 
   const closeSidebar = () => setSidebarOpen(false);
 
-  /** Open a task's primary session; returns false when navigation was cancelled. */
+  const selectedByTask = useRef(new Map<string, string>());
   const openTask = useCallback((task: TaskView, confirmed = false) => {
-    const sessionId = task.primarySessionId ?? task.sessionIds[0];
+    const selected = selectedByTask.current.get(task.id);
+    const sessionId = selected && task.sessions.some(s => s.id === selected)
+      ? selected : task.primarySessionId ?? task.sessionIds[0];
     if (!setView({ page: "session", projectId: task.projectId, worktreeId: task.worktreeId, sessionId }, confirmed)) {
       return false;
     }
@@ -353,6 +355,9 @@ function AppBody() {
   const eventsDebounceRef = useRef<number | null>(null);
   const pendingProjectsRef = useRef(false);
   const scheduleEventsRefetch = useCallback((event: ProjectEvent) => {
+    if (event.type === "session_added" || event.type === "session_removed") {
+      void tasksStore.refresh().catch(() => {});
+    }
     if (["project_added", "project_updated", "project_removed", "coordinator_activity"].includes(event.type)) pendingProjectsRef.current = true;
     if (eventsDebounceRef.current !== null) window.clearTimeout(eventsDebounceRef.current);
     eventsDebounceRef.current = window.setTimeout(() => {
@@ -361,7 +366,7 @@ function AppBody() {
       pendingProjectsRef.current = false;
       bumpRelationshipsRefresh();
     }, 50);
-  }, [loadProjects]);
+  }, [loadProjects, tasksStore.refresh]);
   const eventsProjectId = activeProjectId ?? projects[0]?.id;
   useEffect(() => {
     if (!eventsProjectId) return;
@@ -467,6 +472,10 @@ function AppBody() {
   // another view) marks it seen, so its unseen dot clears once you have
   // looked at it. Merely opening a task does not.
   const currentTaskId = currentTask?.id;
+  const selectedSessionId = activeView.page === "session" ? activeView.sessionId : undefined;
+  useEffect(() => {
+    if (currentTaskId && selectedSessionId) selectedByTask.current.set(currentTaskId, selectedSessionId);
+  }, [currentTaskId, selectedSessionId]);
   const previousTaskIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const previousTaskId = previousTaskIdRef.current;
@@ -611,9 +620,12 @@ function AppBody() {
   /* "New session on this task": an empty session already attached to it. */
   const handleNewTaskSession = async (task: TaskView) => {
     try {
+      const origin = viewRef.current;
       const created = await createTaskSession(task.id);
-      handleSelectSession(created.projectId, created.sessionId, created.worktreeId);
-      void tasksStore.refresh();
+      if (viewRef.current === origin) {
+        handleSelectSession(created.projectId, created.sessionId, created.worktreeId);
+      }
+      void tasksStore.refresh().catch(() => {});
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to start a session on the task");
     }
@@ -930,7 +942,7 @@ function AppBody() {
             task={currentTask}
             onTaskChange={tasksStore.applyTask}
             onReopenTask={(task) => void handleReopenTask(task)}
-            onNewTaskSession={(task) => void handleNewTaskSession(task)}
+            onNewTaskSession={handleNewTaskSession}
             onOpenConversation={handleOpenConversation}
             onArchive={handleArchiveCurrentSession}
             onDiffSummary={setMobileDiffSummary}
